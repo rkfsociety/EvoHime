@@ -386,17 +386,26 @@ pub(super) fn owner_request(database: &LocalDatabase, owner: &str) -> Result<Val
     )
 }
 
+struct OwnerRowLease<'a> {
+    operation: &'a str,
+    lease: &'a str,
+    generation: &'a str,
+}
+
 fn owner_row(
     db: &Connection,
     owner: &str,
     connection: &str,
     revision: u64,
-    operation: &str,
-    lease: &str,
-    generation: &str,
+    binding: OwnerRowLease<'_>,
     state: &str,
     current: i64,
 ) -> Result<Row, &'static str> {
+    let OwnerRowLease {
+        operation,
+        lease,
+        generation,
+    } = binding;
     schema(db)?;
     expire(db, current)?;
     let row = load(db, connection, operation)?.ok_or("snapshot_not_available")?;
@@ -427,9 +436,11 @@ pub(super) fn owner_authorize(
         owner,
         connection,
         revision,
-        &input.operation_id,
-        &input.lease,
-        &input.view_generation,
+        OwnerRowLease {
+            operation: &input.operation_id,
+            lease: &input.lease,
+            generation: &input.view_generation,
+        },
         "leased",
         current,
     )?;
@@ -458,9 +469,11 @@ pub(super) fn owner_begin(
         owner,
         connection,
         revision,
-        &input.operation_id,
-        &input.lease,
-        &input.view_generation,
+        OwnerRowLease {
+            operation: &input.operation_id,
+            lease: &input.lease,
+            generation: &input.view_generation,
+        },
         "authorized",
         current,
     )?;
@@ -513,9 +526,11 @@ pub(super) fn owner_chunk(
         owner,
         connection,
         revision,
-        &input.operation_id,
-        &input.lease,
-        &input.view_generation,
+        OwnerRowLease {
+            operation: &input.operation_id,
+            lease: &input.lease,
+            generation: &input.view_generation,
+        },
         "authorized",
         current,
     )?;
@@ -551,11 +566,12 @@ pub(super) fn owner_chunk(
         change(db, &row, "unknown")?;
         return Err(code);
     }
-    if input.final_chunk {
-        if db.execute("UPDATE local_assistant_ui_snapshots SET state='captured' WHERE connection_id=?1 AND operation_id=?2 AND state='authorized'",
-            params![row.connection,row.operation]).map_err(|_|"storage_failed")?!=1 {
-            *slot=None;return Err("snapshot_stale");
-        }
+    if input.final_chunk
+        && db.execute("UPDATE local_assistant_ui_snapshots SET state='captured' WHERE connection_id=?1 AND operation_id=?2 AND state='authorized'",
+            params![row.connection,row.operation]).map_err(|_|"storage_failed")?!=1
+    {
+        *slot = None;
+        return Err("snapshot_stale");
     }
     Ok(project(
         &load(db, &row.connection, &row.operation)?.ok_or("storage_failed")?,
@@ -580,9 +596,11 @@ pub(super) fn owner_finish(
         owner,
         connection,
         revision,
-        &input.operation_id,
-        &input.lease,
-        &input.view_generation,
+        OwnerRowLease {
+            operation: &input.operation_id,
+            lease: &input.lease,
+            generation: &input.view_generation,
+        },
         "authorized",
         current,
     )
@@ -592,9 +610,11 @@ pub(super) fn owner_finish(
             owner,
             connection,
             revision,
-            &input.operation_id,
-            &input.lease,
-            &input.view_generation,
+            OwnerRowLease {
+                operation: &input.operation_id,
+                lease: &input.lease,
+                generation: &input.view_generation,
+            },
             "leased",
             current,
         )

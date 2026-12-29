@@ -167,7 +167,7 @@ pub(crate) fn enqueue_in_transaction(
     }
     let digest = crate::sha256_hex(&bytes);
     if crate::local_assistant_chat_lifecycle::admission_fenced(
-        &tx,
+        tx,
         Some(&turn.conversation_id),
         &turn.task_id,
     )
@@ -188,7 +188,7 @@ pub(crate) fn enqueue_in_transaction(
         let resume = (state == "queued" && owner != owner_generation) || state == "paused";
         let sequence = if resume {
             err(tx.execute("UPDATE ordinary_chat_turn_queue SET generation=?3,state='queued',lease=NULL,owner_session=NULL,lease_expires=NULL WHERE conversation_id=?1 AND client_message_id=?2 AND state IN ('queued','paused')",params![turn.conversation_id,turn.client_message_id,owner_generation]))?;
-            Some(event_tx(&tx, turn, "task_queued", "queued")?)
+            Some(event_tx(tx, turn, "task_queued", "queued")?)
         } else {
             None
         };
@@ -223,7 +223,7 @@ pub(crate) fn enqueue_in_transaction(
     }
     err(tx.execute("INSERT INTO ordinary_chat_turn_queue(conversation_id,task_id,client_message_id,intent_json,intent_digest,generation,state)
       VALUES(?1,?2,?3,?4,?5,?6,'queued')",params![turn.conversation_id,turn.task_id,turn.client_message_id,bytes,digest,owner_generation]))?;
-    let sequence = event_tx(&tx, turn, "task_queued", "queued")?;
+    let sequence = event_tx(tx, turn, "task_queued", "queued")?;
     Ok(Admission {
         state: "queued".into(),
         sequence: Some(sequence),
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn exact_queue_idempotency_fifo_and_restart_explicit_resume() {
         let dir = tempfile::tempdir().unwrap();
-        let db = LocalDatabase::open(&dir.path().join("journal.db")).unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
         let c = db.connection();
         let first = turn("one");
         let second = turn("two");
@@ -903,7 +903,7 @@ mod tests {
     #[test]
     fn only_exact_terminal_outcome_unblocks_next() {
         let dir = tempfile::tempdir().unwrap();
-        let db = LocalDatabase::open(&dir.path().join("journal.db")).unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
         let c = db.connection();
         let first = turn("one");
         let second = turn("two");

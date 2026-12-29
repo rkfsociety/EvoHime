@@ -25,34 +25,6 @@ fn manual_probe_mode_matches_profile(
     }
 }
 
-#[cfg(test)]
-mod manual_probe_mode_tests {
-    use super::*;
-    use evohime_model_gateway::ProviderProfileId;
-
-    #[test]
-    fn catalog_consent_cannot_dispatch_legacy_inference_after_profile_switch() {
-        assert!(manual_probe_mode_matches_profile(
-            true,
-            Some(ProviderProfileId::Rout)
-        ));
-        assert!(!manual_probe_mode_matches_profile(
-            true,
-            Some(ProviderProfileId::OpenRouter)
-        ));
-        assert!(!manual_probe_mode_matches_profile(true, None));
-        assert!(manual_probe_mode_matches_profile(
-            false,
-            Some(ProviderProfileId::OpenRouter)
-        ));
-        assert!(!manual_probe_mode_matches_profile(
-            false,
-            Some(ProviderProfileId::Rout)
-        ));
-        assert!(!manual_probe_mode_matches_profile(false, None));
-    }
-}
-
 impl IpcBridge {
     pub(crate) fn image_generation_runtime(
         &self,
@@ -1428,5 +1400,33 @@ impl IpcBridge {
                 episode_id: episode_id.to_owned(),
             })
             .await;
+    }
+}
+
+#[cfg(test)]
+mod manual_probe_mode_tests {
+    use super::*;
+    use evohime_model_gateway::ProviderProfileId;
+
+    #[test]
+    fn catalog_consent_cannot_dispatch_legacy_inference_after_profile_switch() {
+        assert!(manual_probe_mode_matches_profile(
+            true,
+            Some(ProviderProfileId::Rout)
+        ));
+        assert!(!manual_probe_mode_matches_profile(
+            true,
+            Some(ProviderProfileId::OpenRouter)
+        ));
+        assert!(!manual_probe_mode_matches_profile(true, None));
+        assert!(manual_probe_mode_matches_profile(
+            false,
+            Some(ProviderProfileId::OpenRouter)
+        ));
+        assert!(!manual_probe_mode_matches_profile(
+            false,
+            Some(ProviderProfileId::Rout)
+        ));
+        assert!(!manual_probe_mode_matches_profile(false, None));
     }
 }

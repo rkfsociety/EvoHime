@@ -185,10 +185,12 @@ pub(super) async fn submit(
     let guard = bridge.signed_followup_liveness(
         &authority,
         chat,
-        project,
-        &identity.identity_digest,
-        identity.project_version,
-        &workspace,
+        provenance::LivenessProject {
+            project_id: project,
+            identity_digest: &identity.identity_digest,
+            project_version: identity.project_version,
+            workspace_path: &workspace,
+        },
         gateway.clone(),
     )?;
     // Bounded metadata-only refresh under exact current owner/project/route gate.
@@ -329,10 +331,12 @@ async fn resume(
     let guard = bridge.signed_followup_liveness(
         a,
         chat,
-        project,
-        &turn.identity_digest,
-        turn.project_version,
-        &turn.workspace_path,
+        provenance::LivenessProject {
+            project_id: project,
+            identity_digest: &turn.identity_digest,
+            project_version: turn.project_version,
+            workspace_path: &turn.workspace_path,
+        },
         gateway.clone(),
     )?;
     gateway

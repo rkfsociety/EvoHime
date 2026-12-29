@@ -1404,10 +1404,7 @@ impl IpcBridge {
         &self,
         a: &crate::local_assistant_followup::Authority,
         chat: &str,
-        project: &str,
-        digest: &str,
-        version: i64,
-        workspace: &str,
+        project_scope: crate::local_assistant_followup::LivenessProject<'_>,
         source: std::sync::Arc<evohime_model_gateway::ModelGateway>,
     ) -> Result<crate::local_assistant_followup::Liveness, &'static str> {
         let shared = self
@@ -1417,11 +1414,12 @@ impl IpcBridge {
         let config = self.gateway_config.clone();
         let selection = self.selected_model.clone();
         let a = a.clone();
+        let version = project_scope.project_version;
         let (chat, project, digest, workspace) = (
             chat.to_owned(),
-            project.to_owned(),
-            digest.to_owned(),
-            workspace.to_owned(),
+            project_scope.project_id.to_owned(),
+            project_scope.identity_digest.to_owned(),
+            project_scope.workspace_path.to_owned(),
         );
         let journal = self.journal.clone();
         let gate: crate::local_assistant_followup::Liveness = std::sync::Arc::new(move || {

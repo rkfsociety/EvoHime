@@ -62,6 +62,7 @@ function validRegion(input: Input, region: AppearanceSnapshotRegion): boolean {
     && region.viewGeneration === input.viewGeneration
     && typeof region.presentationEpoch === 'string' && region.presentationEpoch.length > 0
     && region.presentationEpoch.length <= 128
+    && typeof width === 'number' && typeof height === 'number'
     && [rect.x, rect.y, rect.width, rect.height, width, height].every(Number.isSafeInteger)
     && rect.x >= 0 && rect.y >= 0 && rect.width >= 32 && rect.height >= 32
     && rect.width <= MAX_SOURCE_WIDTH && rect.height <= MAX_SOURCE_HEIGHT

@@ -216,17 +216,17 @@ fn finish(
     ))
 }
 fn mark_unknown(db: &Connection, row: &Row, current: i64) -> Result<Value, &'static str> {
-    if row.state == "authorized" && row.fenced {
-        if !fence::mark_unknown(
+    if row.state == "authorized"
+        && row.fenced
+        && !fence::mark_unknown(
             db,
             &row.seed.chat_id,
             row.generation.as_deref().ok_or("storage_failed")?,
             row.owner.as_deref().ok_or("storage_failed")?,
         )
         .map_err(|_| "storage_failed")?
-        {
-            return Err("storage_failed");
-        }
+    {
+        return Err("storage_failed");
     }
     finish(db, row, "unknown", None, row.fenced, current)
 }

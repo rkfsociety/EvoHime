@@ -20,6 +20,14 @@ pub(crate) struct Authority {
     pub route_identity: String,
 }
 
+/// Exact registered project fields bound by a signed follow-up liveness guard.
+pub(crate) struct LivenessProject<'a> {
+    pub project_id: &'a str,
+    pub identity_digest: &'a str,
+    pub project_version: i64,
+    pub workspace_path: &'a str,
+}
+
 fn canonical_uuid(value: &str) -> bool {
     uuid::Uuid::parse_str(value).is_ok_and(|id| {
         id.get_version_num() == 4
@@ -103,7 +111,6 @@ pub(crate) fn lineage(
         project,
         digest,
         version,
-        &origin,
         &initial_message,
     )
 }
@@ -114,7 +121,6 @@ fn lineage_membership(
     project: &str,
     digest: &str,
     version: i64,
-    origin: &str,
     initial_message: &str,
 ) -> bool {
     // The following anti-join also rejects unknown/foreign/malformed history.
@@ -123,7 +129,7 @@ fn lineage_membership(
       SELECT 1 FROM local_assistant_followup_requests f JOIN ordinary_chat_turn_queue q ON q.task_id=f.task_id
       WHERE f.chat_id=?1 AND f.task_id=b.task_id AND f.message_id=b.client_message_id
       AND f.connection_id=?4 AND f.grant_revision=?5 AND f.project_id=?6 AND f.identity_digest=?7 AND f.project_version=?8
-      AND f.origin_task_id=?2 AND q.conversation_id=?1 AND q.client_message_id=b.client_message_id AND q.state IN ('dispatched','settled')))",params![chat,origin,initial_message,authority.connection_id,authority.grant_revision,project,digest,version],|r|r.get::<_,bool>(0)).unwrap_or(false)
+      AND f.origin_task_id=?2 AND q.conversation_id=?1 AND q.client_message_id=b.client_message_id AND q.state IN ('dispatched','settled')))",params![chat,authority.origin_task_id,initial_message,authority.connection_id,authority.grant_revision,project,digest,version],|r|r.get::<_,bool>(0)).unwrap_or(false)
 }
 
 pub(crate) fn row_matches(
@@ -260,11 +266,8 @@ mod lineage_tests {
             [],
         )
         .unwrap();
-        let allowed = || {
-            lineage_membership(
-                &db, &authority, "chat", "project", "identity", 4, "origin", "initial",
-            )
-        };
+        let allowed =
+            || lineage_membership(&db, &authority, "chat", "project", "identity", 4, "initial");
         assert!(allowed());
         db.execute("INSERT INTO local_assistant_followup_requests VALUES('grant','op',3,'project','identity',4,'origin','chat','next','next-message','hash','rout','qwen/qwen4-35b','digest')",[]).unwrap();
         db.execute("INSERT INTO ordinary_chat_turn_queue(conversation_id,task_id,client_message_id,intent_json,intent_digest,generation,state) VALUES('chat','next','next-message',X'','hash','generation','queued')",[]).unwrap();
