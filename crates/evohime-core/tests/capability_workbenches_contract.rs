@@ -47,8 +47,7 @@ fn bounds_and_dynamic_capability_filter_are_enforced() {
         capability: "repo.write".into(),
         title: "Write".into(),
     });
-    let mut instance =
-        WorkbenchInstance::new("instance".into(), "owner".into(), valid, 1).unwrap();
+    let mut instance = WorkbenchInstance::new("instance".into(), "owner".into(), valid, 1).unwrap();
     instance.transition(Lifecycle::Starting, 1).unwrap();
     instance.transition(Lifecycle::Ready, 2).unwrap();
 

@@ -330,8 +330,14 @@ mod tests {
     fn denies_non_https_credentials_and_unlisted_domains() {
         let p = policy();
         assert_denied(p.evaluate(&request("http://example.com")), "https_required");
-        assert_denied(p.evaluate(&request("https://user@example.com")), "url_credentials_denied");
-        assert_denied(p.evaluate(&request("https://other.example")), "domain_not_allowlisted");
+        assert_denied(
+            p.evaluate(&request("https://user@example.com")),
+            "url_credentials_denied",
+        );
+        assert_denied(
+            p.evaluate(&request("https://other.example")),
+            "domain_not_allowlisted",
+        );
     }
 
     #[test]
@@ -345,7 +351,10 @@ mod tests {
             RefreshPolicy::Never,
         )
         .unwrap();
-        assert_denied(p.evaluate(&request("https://localhost")), "ssrf_target_denied");
+        assert_denied(
+            p.evaluate(&request("https://localhost")),
+            "ssrf_target_denied",
+        );
         let p = NetworkCapabilityPolicy::new(
             ["example.com".to_owned()],
             1024,
@@ -355,7 +364,10 @@ mod tests {
             RefreshPolicy::Never,
         )
         .unwrap();
-        assert_denied(p.evaluate(&request("https://127.0.0.1")), "ssrf_target_denied");
+        assert_denied(
+            p.evaluate(&request("https://127.0.0.1")),
+            "ssrf_target_denied",
+        );
     }
 
     #[test]

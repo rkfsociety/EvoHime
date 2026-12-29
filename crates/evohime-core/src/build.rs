@@ -759,12 +759,10 @@ mod tests {
 
         std::os::unix::fs::symlink(&target, root.join("src/linked.rs"))
             .expect("test must create a real symlink");
-        assert!(
-            fs::symlink_metadata(root.join("src/linked.rs"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(fs::symlink_metadata(root.join("src/linked.rs"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
 
         let change = BuildChange {
             relative_path: "src/linked.rs".into(),

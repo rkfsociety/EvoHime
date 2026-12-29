@@ -963,7 +963,20 @@ impl HiveSettings {
         };
         let config = configs.entry(key).or_default();
         let selected = if let Some(model) = model {
-            let selected = settings;
+            let mut selected = settings;
+            // A legacy active snapshot without an explicit quota must not erase
+            // a positive quota already saved for this exact provider and model.
+            // An explicitly configured zero (unlimited) remains authoritative.
+            if let Some(saved) = config.model_settings.get(&model).filter(|saved| {
+                !selected.token_quota_configured
+                    && selected.daily_token_quota == 0
+                    && saved.daily_token_quota > 0
+            }) {
+                selected.daily_token_quota = saved.daily_token_quota;
+                selected.quota_reset_utc_midnight = saved.quota_reset_utc_midnight;
+                selected.reset_schedule = saved.reset_schedule;
+                selected.token_quota_configured = saved.token_quota_configured;
+            }
             config.model_settings.insert(model.clone(), selected);
             config.model = Some(model);
             selected
@@ -2403,7 +2416,11 @@ mod tests {
 
     #[test]
     fn explicit_model_values_equal_to_provider_defaults_are_still_saved_as_override() {
-        let mut route = HiveProviderRouteSettings {
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_profile = Some("rout".into());
+        settings.hive_model = Some("model-a".into());
+        let defaults = HiveProviderRouteSettings {
+            model: Some("model-a".into()),
             limits: ProviderLimits {
                 rpm: 10,
                 ..ProviderLimits::default()
@@ -2412,16 +2429,23 @@ mod tests {
             token_quota_configured: true,
             ..HiveProviderRouteSettings::default()
         };
-        let model_settings = HiveProviderModelSettings {
-            limits: route.limits,
-            daily_token_quota: route.daily_token_quota,
-            token_quota_configured: true,
-            ..HiveProviderModelSettings::default()
-        };
+        settings
+            .hive_provider_configs
+            .insert("rout".into(), defaults);
+        settings.apply_active_model_settings(false);
+        settings.sync_active_to_provider_config(false);
+        assert!(settings.hive_provider_configs["rout"].model_settings.is_empty());
 
-        route.save_model_settings("model-a", model_settings);
+        settings.save_active_model_limits(false);
+        let route = &settings.hive_provider_configs["rout"];
+        assert_eq!(route.model_settings["model-a"].limits.rpm, 10);
+        assert_eq!(route.model_settings["model-a"].daily_token_quota, 100);
+        assert!(route.model_settings["model-a"].token_quota_configured);
 
-        assert_eq!(route.model_settings["model-a"], model_settings);
+        let route = settings.hive_provider_configs.get_mut("rout").unwrap();
+        route.limits.rpm = 20;
+        settings.apply_active_model_settings(false);
+        assert_eq!(settings.hive_provider_limits.rpm, 10);
     }
 
     #[test]
@@ -2523,6 +2547,22 @@ mod tests {
         assert_eq!(settings.hive_daily_token_quota, 1000);
         assert_eq!(settings.hive_fallback_provider_limits.rpm, 4);
         assert_eq!(settings.hive_fallback_daily_token_quota, 600);
+
+        // A legacy explicit zero is distinct from an absent/default flat quota.
+        payload["hive_daily_token_quota"] = serde_json::json!(0);
+        payload["hive_token_quota_configured"] = serde_json::json!(true);
+        let explicit_zero = HiveSettings::from_json(
+            &serde_json::to_vec(&payload).expect("serialize explicit zero"),
+        )
+        .expect("migrate explicit zero");
+        assert_eq!(explicit_zero.hive_daily_token_quota, 0);
+        assert!(explicit_zero.hive_token_quota_configured);
+        assert_eq!(
+            explicit_zero.hive_provider_configs["rout"].model_settings["model-a"]
+                .daily_token_quota,
+            0
+        );
+        assert_eq!(explicit_zero.hive_fallback_daily_token_quota, 600);
     }
 
     #[test]

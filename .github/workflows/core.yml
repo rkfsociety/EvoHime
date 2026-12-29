@@ -74,7 +74,7 @@ jobs:
           set -euo pipefail
           for name in \
             build::tests::symlinked_path_is_rejected_not_followed \
-            hive_delegation::tests::scoped_paths_reject_links_to_other_agent_directories \
+            core_agent::hive_delegation::tests::scoped_paths_reject_links_to_other_agent_directories \
             workspace_sets::tests::search_never_follows_a_symlink_to_another_root \
             unix_pipe_server::tests::creates_owner_only_socket_and_session_context
           do

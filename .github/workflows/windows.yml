@@ -90,7 +90,10 @@ jobs:
 
           # Не запускаем дублирующий targeted graph при обычной публикации.
           # Если базовый SHA неизвестен, проверяем всё вместо молчаливого пропуска.
-          $sourceValidation = '${{ github.event_name }}' -eq 'push' -and ($all -or -not (Match '^release-versions/'))
+          # A mixed release must still validate Electron tests when the UI
+          # module itself is not being published by the router.
+          $unreleasedUiTests = (Match '^desktop/evohime-electron/tests/') -and -not (Match '^release-versions/ui-bundle\.txt$')
+          $sourceValidation = '${{ github.event_name }}' -eq 'push' -and ($all -or -not (Match '^release-versions/') -or $unreleasedUiTests)
           $automationGate = Match '^scripts/(automation-release-gate\.tests\.ps1|release-evidence\.tests\.ps1|cargo-lib-test-gate(\.tests)?\.ps1)$'
           $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
@@ -225,7 +228,7 @@ jobs:
           set -euo pipefail
           for name in \
             build::tests::symlinked_path_is_rejected_not_followed \
-            hive_delegation::tests::scoped_paths_reject_links_to_other_agent_directories \
+            core_agent::hive_delegation::tests::scoped_paths_reject_links_to_other_agent_directories \
             workspace_sets::tests::search_never_follows_a_symlink_to_another_root \
             unix_pipe_server::tests::creates_owner_only_socket_and_session_context
           do

@@ -1151,9 +1151,14 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     // Require every route class under test before checking its endpoints.
     expect(world.activeDispatches).toHaveLength(5)
     expect(new Set(world.activeDispatches.map((dispatch) => dispatch.agentId)).size).toBe(5)
-    expect(world.activeDispatches.map((dispatch) => dispatch.pulseKind)).toEqual(
-      expect.arrayContaining(['task', 'report', 'file_access', 'decision'])
+    expect(world.activeDispatches.map((dispatch) => dispatch.pulseKind).sort()).toEqual(
+      ['analysis', 'decision', 'file_access', 'task', 'task']
     )
+    const reply = world.activeDispatches.find((dispatch) => dispatch.pulseKind === 'analysis')!
+    // A report uses the same explicit agent-to-queen endpoints as an analysis reply.
+    expect(buildJourney({ ...reply, pulseKind: 'report' }, layout.primary)?.legs.map((leg) => leg.kind)).toEqual([
+      'agent_to_queen'
+    ])
 
     for (const dispatch of world.activeDispatches) {
       const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
