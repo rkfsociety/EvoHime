@@ -521,7 +521,7 @@ mod tests {
         runtime.block_on(async {
             let registry = evohime_core::module_registry::ModuleRegistry::linked_portable().unwrap();
             let mut hive = HoneycombEngine::open_logical_world(
-                evohime_hive::honeycomb_db::HiveDatabase::open(hive_path).unwrap(),
+                evohime_hive::honeycomb_db::HiveDatabase::open(&hive_path).unwrap(),
             ).unwrap();
             let journal = EventJournal::open(&db_path).unwrap();
 

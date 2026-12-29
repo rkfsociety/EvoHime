@@ -652,6 +652,7 @@ pub(super) fn owner_request(
 }
 
 struct OwnerRowLease<'a> {
+    supports_window: bool,
     operation: &'a str,
     lease: &'a str,
     generation: Option<&'a str>,
@@ -660,7 +661,6 @@ struct OwnerRowLease<'a> {
 fn owner_row(
     db: &Connection,
     owner: &str,
-    supports_window: bool,
     connection: &str,
     revision: u64,
     binding: OwnerRowLease<'_>,
@@ -668,6 +668,7 @@ fn owner_row(
     current: i64,
 ) -> Result<Row, &'static str> {
     let OwnerRowLease {
+        supports_window,
         operation,
         lease,
         generation,
@@ -709,10 +710,10 @@ pub(super) fn owner_authorize(
     let row = owner_row(
         db,
         owner,
-        supports_window,
         connection,
         revision,
         OwnerRowLease {
+            supports_window,
             operation: &input.operation_id,
             lease: &input.lease,
             generation: input.view_generation.as_deref(),
@@ -759,10 +760,10 @@ pub(super) fn owner_begin(
     let row = owner_row(
         db,
         owner,
-        supports_window,
         connection,
         revision,
         OwnerRowLease {
+            supports_window,
             operation: &input.operation_id,
             lease: &input.lease,
             generation: input.view_generation.as_deref(),
@@ -818,10 +819,10 @@ pub(super) fn owner_chunk(
     let row = owner_row(
         db,
         owner,
-        supports_window,
         connection,
         revision,
         OwnerRowLease {
+            supports_window,
             operation: &input.operation_id,
             lease: &input.lease,
             generation: input.view_generation.as_deref(),
@@ -897,10 +898,10 @@ pub(super) fn owner_finish(
     let row = owner_row(
         db,
         owner,
-        supports_window,
         connection,
         revision,
         OwnerRowLease {
+            supports_window,
             operation: &input.operation_id,
             lease: &input.lease,
             generation: input.view_generation.as_deref(),
@@ -912,10 +913,10 @@ pub(super) fn owner_finish(
         owner_row(
             db,
             owner,
-            supports_window,
             connection,
             revision,
             OwnerRowLease {
+                supports_window,
                 operation: &input.operation_id,
                 lease: &input.lease,
                 generation: input.view_generation.as_deref(),

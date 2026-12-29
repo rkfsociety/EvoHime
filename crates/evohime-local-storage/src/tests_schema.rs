@@ -916,24 +916,49 @@ fn restores_backup_when_migration_fails() {
 
 #[test]
 fn migrates_schema_189_to_device_hub_schema_191_with_backup_and_no_blob_columns() {
-    let path = temp_database_path("migration-189-to-191-device-hub");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("migration-189-to-191-device-hub.db");
     let backup = path.with_extension("db.bak");
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(&backup);
+    // Versions 190 and 191 add tables only. Start from the complete installed
+    // schema, then remove exactly those additions to recreate the v189 layout.
+    // Marking an otherwise empty database v189 would skip required migrations.
+    let database = LocalDatabase::open(&path).expect("complete schema opens");
+    drop(database);
     {
         let connection = rusqlite::Connection::open(&path).expect("legacy db opens");
         connection
             .execute_batch(
-                "CREATE TABLE legacy_marker(id INTEGER);
+                "PRAGMA journal_mode = DELETE;
+                 DROP TABLE device_hub_idempotency;
+                 DROP TABLE device_hub_grants;
+                 DROP TABLE device_hub_journal;
+                 DROP TABLE device_hub_discovery_candidates;
+                 DROP TABLE device_hub_settings;
+                 DROP TABLE device_hub_devices;
+                 DROP TABLE model_rate_limit_estimates;
+                 CREATE TABLE legacy_marker(id INTEGER);
                  INSERT INTO legacy_marker(id) VALUES (210);
                  PRAGMA user_version = 189;",
             )
-            .expect("v189 schema seeds");
+            .expect("recreate v189 schema");
     }
+    assert!(!backup.exists(), "no migration backup before upgrade");
 
     let database = LocalDatabase::open(&path).expect("migration succeeds");
     assert_eq!(database.schema_version().unwrap(), SCHEMA_VERSION);
     assert!(backup.exists(), "pre-migration backup must be retained");
+    let before =
+        rusqlite::Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("pre-upgrade backup opens");
+    let before_version: u32 = before
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("backup has schema version");
+    assert_eq!(before_version, 189);
+    let before_marker: i64 = before
+        .query_row("SELECT id FROM legacy_marker", [], |row| row.get(0))
+        .expect("backup preserves legacy marker");
+    assert_eq!(before_marker, 210);
+    drop(before);
     let preserved: i64 = database
         .connection()
         .query_row("SELECT id FROM legacy_marker", [], |row| row.get(0))

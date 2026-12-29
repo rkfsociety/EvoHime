@@ -828,14 +828,26 @@ async fn identity_rotation_invalidates_grants_and_discovery_candidates_cannot_be
         kind: GrantPrincipalKind::User,
         id: "owner".into(),
     };
+    let candidate_action = sample_action(&candidate_id, 1, owner.clone());
     assert_eq!(
         service
-            .fixture_authorize_policy(
-                &sample_action(&candidate_id, 1, owner.clone()),
-                DeviceOperation::Read,
-                "status",
-                250,
-            )
+            .fixture_authorize_policy(&candidate_action, DeviceOperation::Read, "status", 240)
+            .await,
+        Err(DeviceRefusalReason::ExecutionDisabled)
+    );
+    // Enable only the isolated policy fixture to test the discovery boundary.
+    // The production gate remains unavailable even for synthetic trust.
+    {
+        let database = service.journal.database().lock().await;
+        database.connection().execute(
+            "INSERT INTO device_hub_settings(singleton_id,emergency_stop,execution_enabled,updated_at_ms)
+             VALUES(1,0,1,?1) ON CONFLICT(singleton_id) DO UPDATE SET execution_enabled=1",
+            [245],
+        ).unwrap();
+    }
+    assert_eq!(
+        service
+            .fixture_authorize_policy(&candidate_action, DeviceOperation::Read, "status", 250)
             .await,
         Err(DeviceRefusalReason::DeviceNotFound)
     );
