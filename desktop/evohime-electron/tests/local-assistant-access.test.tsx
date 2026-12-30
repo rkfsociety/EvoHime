@@ -627,8 +627,8 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(within(modal).getByText('Все разрешения и ограничения'))
     expect(within(modal).getByText('Снимки оформления показывают только карточки тем.')).toBeTruthy()
     expect(within(modal).getByText(/Архивируются и восстанавливаются только новые завершённые тестовые API-чаты/)).toBeTruthy()
-    expect(within(modal).getByText(/Удаление скрывает из списка только явно выбранный завершённый тестовый API-чат/)).toBeTruthy()
-    expect(within(modal).getByText(/технические журналы сохраняются; обычные чаты не включены\./)).toBeTruthy()
+    expect(within(modal).getByText(/Удаление скрывает из списка только явно выбранный завершённый API-тест-чат/)).toBeTruthy()
+    expect(within(modal).getByText(/технические журналы сохраняются\. Обычные чаты не включены\./)).toBeTruthy()
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
     const verified=within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement
     const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement

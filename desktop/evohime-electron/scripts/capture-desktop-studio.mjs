@@ -176,7 +176,7 @@ async function verifyLocalAssistantConsentLayout(page, origin, width, height, la
   await page.goto(`${origin}/consent-layout-studio.html?lang=${language}`, { waitUntil: 'domcontentloaded' })
   const dialog = page.getByRole('dialog', { name: language === 'en' ? 'Connect a local assistant?' : 'Подключить локального ассистента?' })
   await dialog.waitFor({ state: 'visible' })
-  const fullAccess = page.getByRole('radio', { name: language === 'en' ? 'Full access' : 'Полный доступ' })
+  const fullAccess = dialog.getByRole('radio', { name: language === 'en' ? 'Full access' : 'Полный доступ', exact: true })
   await fullAccess.click()
   const sticky = dialog.getByTestId('local-assistant-pairing-sticky')
   const fingerprint = sticky.locator('.local-assistant-fingerprint')
