@@ -339,7 +339,7 @@ pub enum ProviderError {
         /// Bounded provider metadata retained for Core's redacted trace projection.
         diagnostics: Box<ProviderErrorDiagnostic>,
         /// Opaque internal witness from the exact provider cooldown registry.
-        deferred_cooldown: Option<crate::rate_limit_signal::VerifiedRequestCooldown>,
+        deferred_cooldown: Option<Box<crate::rate_limit_signal::VerifiedRequestCooldown>>,
     },
     /// Provider output stream failed or was malformed.
     #[error("streaming error: {0}")]
@@ -517,7 +517,7 @@ impl ProviderError {
             deferred_cooldown, ..
         } = &mut error
         {
-            *deferred_cooldown = witness;
+            *deferred_cooldown = witness.map(Box::new);
         }
         error
     }
