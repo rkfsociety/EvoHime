@@ -469,12 +469,14 @@ async function captureFocusedObject(page, origin, kind, role = null) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(origin + '/hive-studio.html?sceneCapture=1', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'standard', 5)
+  stage = 'close-up ' + kind + (role ? ':' + role : '')
   const canvas = page.getByTestId('hive-city-canvas')
   await canvas.waitFor({ state: 'visible' })
-  // Studio applies the real appearance preference as this dataset; OS media
-  // emulation alone does not reach the canvas. Freeze only station material
-  // portraits, using the same reduced-motion render path as the live UI.
-  if (role !== null) {
+  // The planet orbit now moves in ordinary motion mode, so a static material
+  // portrait must use the same reduced-motion render path as station portraits.
+  // Other overview, zoom and cadence captures still exercise normal motion.
+  const freezePortrait = kind === 'cluster' || role !== null
+  if (freezePortrait) {
     await page.evaluate(() => { document.documentElement.dataset.reduceMotion = 'true' })
     await page.getByRole('button', { name: 'Вписать карту' }).click()
     await page.waitForTimeout(250)
@@ -498,16 +500,16 @@ async function captureFocusedObject(page, origin, kind, role = null) {
     } catch { return false }
   }, { expected: kind, role })
   const initial = await readTargets()
-  if (role !== null) {
-    // Confirm the actual painted station positions are stable, rather than
-    // treating the requested preference itself as a capture receipt.
+  if (freezePortrait) {
+    // Confirm actual painted body positions are stable, rather than treating
+    // the requested preference itself as a capture receipt.
     await page.waitForTimeout(200)
     const settled = await readTargets()
-    const stations = initial.targets.filter(item => item.kind === 'station')
-    if (!stations.length || settled.zoom !== initial.zoom || stations.some(item => {
-      const current = settled.targets.find(t => t.kind === 'station' && t.id === item.id && t.role === item.role)
+    const bodies = initial.targets.filter(item => item.kind === kind)
+    if (!bodies.length || settled.zoom !== initial.zoom || bodies.some(item => {
+      const current = settled.targets.find(t => t.kind === kind && t.id === item.id && t.role === item.role)
       return !current || Math.hypot(current.x - item.x, current.y - item.y) > 0.05
-    })) throw new Error('Station material portrait motion did not settle')
+    })) throw new Error(kind + ' material portrait motion did not settle')
   }
   const candidates = initial.targets.filter(item => item.kind === kind && (role === null || item.role === role) && typeof item.id === 'string' && visible(initial, item)
     // Avoid choosing a body too large to fit at the intended close-up scale.
@@ -533,7 +535,10 @@ async function captureFocusedObject(page, origin, kind, role = null) {
       finally { await page.mouse.up({ button: 'middle' }) }
       await page.waitForTimeout(85)
     }
-    throw new Error('Could not center actual painted ' + kind)
+    const { report, item, dx, dy } = await point()
+    throw new Error('Could not center actual painted ' + kind + ': ' + JSON.stringify({
+      targetId: item.id, zoom: report.zoom, dx, dy
+    }))
   }
   for (let step = 0; step < 30; step += 1) {
     await center()
@@ -559,7 +564,8 @@ async function captureFocusedObject(page, origin, kind, role = null) {
   if (!visible(after.report, after.item) || Math.hypot(after.dx, after.dy) > 80) throw new Error('Close-up target drifted out of frame')
   return {
     file: name + '.png', kind, targetId: target.id, zoomPercent: zoomHud,
-    ...(role ? { role, radiusMeaning: final.item.radiusMeaning, motion: 'reduced' } : {}),
+    ...(freezePortrait ? { motion: 'reduced' } : {}),
+    ...(role ? { role, radiusMeaning: final.item.radiusMeaning } : {}),
     viewport: { width: 1440, height: 900 }, canvas: { width: final.report.width, height: final.report.height },
     target: { x: final.item.x, y: final.item.y, radius: final.item.radius },
     afterCapture: { x: after.item.x, y: after.item.y, radius: after.item.radius }
@@ -750,9 +756,13 @@ try {
   console.info('Hive Studio phase profile: ' + JSON.stringify(phaseProfile))
   const closeUps = []
   for (const kind of ['queen', 'cluster']) {
-    const receipt = await captureFocusedObject(page, origin, kind)
-    closeUps.push(receipt)
-    console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
+    try {
+      const receipt = await captureFocusedObject(page, origin, kind)
+      closeUps.push(receipt)
+      console.info('Hive Studio close-up: ' + JSON.stringify(receipt))
+    } finally {
+      await page.evaluate(() => { document.documentElement.dataset.reduceMotion = 'false' })
+    }
   }
   for (const role of ['executor', 'analyst', 'strategist', 'decision_coordinator']) {
     try {
