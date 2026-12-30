@@ -370,7 +370,7 @@ fn followup_lineage_valid(db: &Connection, turn: &Turn) -> bool {
     })
 }
 fn same_project(db: &LocalDatabase, turn: &Turn) -> bool {
-    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+    if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
         db.connection(),
         &turn.project_id,
     )

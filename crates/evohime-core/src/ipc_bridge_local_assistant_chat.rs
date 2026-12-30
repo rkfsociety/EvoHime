@@ -209,7 +209,7 @@ where
 {
     let database = bridge.journal.database().lock().await;
     authorize(database.connection())?;
-    crate::ipc_bridge_local_assistant::project_create_control::schema(database.connection())?;
+    super::project_create_control::schema(database.connection())?;
     let mut statement = database
         .connection()
         .prepare(
@@ -374,7 +374,7 @@ fn project(
     if !shell_project_id(id) {
         return Err("project_not_available");
     }
-    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+    if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
         db.connection(),
         id,
     )? {

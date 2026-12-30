@@ -237,7 +237,7 @@ fn project_binding(
         .optional()
         .map_err(|_| "chat_not_available")?
         .ok_or("chat_not_available")?;
-    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+    if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
         db.connection(),
         &binding.project,
     )

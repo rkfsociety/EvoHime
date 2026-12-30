@@ -168,12 +168,16 @@ pub enum Command {
     },
     /// Creates one owner-authorized ordinary Shell project from a path intent.
     BridgeOrdinaryProjectCreate {
+        /// Exact owner-approved connection identifier.
         connection_id: String,
+        /// Stable operation UUID.
         operation_id: String,
     },
     /// Reads an exact ordinary creation receipt without repeating its mutation.
     BridgeOrdinaryCreateStatus {
+        /// Exact owner-approved connection identifier.
         connection_id: String,
+        /// Stable operation UUID.
         operation_id: String,
     },
     /// Reads exact project-bound schedule metadata.

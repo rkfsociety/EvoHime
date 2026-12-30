@@ -121,6 +121,8 @@ mod receipts;
 mod tasks_children;
 #[path = "ipc_bridge_ambient_workspace_contracts.rs"]
 mod workspace_contracts;
+
+pub(crate) use workspace_contracts::local_assistant_project_admitted;
 #[path = "ipc_bridge_ambient_workspace_memory.rs"]
 mod workspace_memory;
 

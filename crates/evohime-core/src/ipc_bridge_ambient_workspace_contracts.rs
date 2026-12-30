@@ -3,6 +3,8 @@ use super::*;
 #[path = "ipc_bridge_local_assistant.rs"]
 mod local_assistant;
 
+pub(crate) use local_assistant::project_create_control::project_admitted as local_assistant_project_admitted;
+
 /// A declared packet actor or envelope client ID is not a principal. Only
 /// the authenticated local Shell connection controls handoff metadata.
 fn handoff_ipc_principal(

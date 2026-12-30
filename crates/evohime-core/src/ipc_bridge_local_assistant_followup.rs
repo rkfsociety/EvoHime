@@ -139,7 +139,7 @@ pub(super) async fn submit(
         authorize_ordinary_task_grant(db.connection(), grant)?;
         provenance::schema(db.connection()).map_err(|_| "storage_failed")?;
         queue::schema(db.connection()).map_err(|_| "storage_failed")?;
-        if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
             db.connection(),
             project,
         )? {
@@ -260,7 +260,7 @@ pub(super) async fn submit(
         .ok_or("task_runtime_unavailable")?;
     let db = bridge.journal.database().lock().await;
     authorize_ordinary_task_grant(db.connection(), grant)?;
-    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+    if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
         db.connection(),
         project,
     )? {
@@ -382,7 +382,7 @@ async fn resume(
         .ok_or("task_runtime_unavailable")?;
     let db = bridge.journal.database().lock().await;
     authorize_ordinary_task_grant(db.connection(), grant)?;
-    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+    if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
         db.connection(),
         project,
     )? {
