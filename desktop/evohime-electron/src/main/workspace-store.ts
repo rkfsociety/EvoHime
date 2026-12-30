@@ -124,6 +124,7 @@ export interface WorkspaceEntry {
   readonly path: string
   readonly lastUsedMs: number
   readonly name?: string
+  readonly ownerDirectoryIdentity?: string
   readonly permissionMode?: PermissionMode
   readonly referenceSet?: ProjectReferenceSet
   readonly coreProject?: CoreProjectBinding
@@ -188,18 +189,22 @@ export class WorkspaceStore {
   }
 
   /** Records `path` as the current selection and moves it to the front. */
-  select(path: string | null): WorkspaceState {
+  select(path: string | null, ownerDirectoryIdentity?: string | null): WorkspaceState {
     if (path === null) {
       const next = { ...this.read(), selected: null }
       this.write(next)
       return next
     }
     const normalized = normalizeWorkspacePath(path)
-    if (normalized === null) {
+    if (normalized === null || (ownerDirectoryIdentity !== undefined && ownerDirectoryIdentity !== null
+      && !/^(?:windows:\d+:\d+:\d+:\d+:\d+|unix:\d+:\d+:\d+:\d+)$/.test(ownerDirectoryIdentity))) {
       return this.read()
     }
     const current = this.read()
     const previous = current.recent.find((entry) => samePath(entry.path, normalized))
+    const rememberedIdentity = ownerDirectoryIdentity === undefined
+      ? previous?.ownerDirectoryIdentity
+      : ownerDirectoryIdentity ?? undefined
     const others = current.recent.filter((entry) => !samePath(entry.path, normalized))
     const next: WorkspaceState = {
       ...current,
@@ -209,6 +214,9 @@ export class WorkspaceStore {
           path: normalized,
           lastUsedMs: this.now(),
           ...(previous?.name ? { name: previous.name } : {}),
+          ...(rememberedIdentity
+            ? { ownerDirectoryIdentity: rememberedIdentity }
+            : {}),
           ...(previous?.referenceSet ? { referenceSet: previous.referenceSet } : {}),
           ...(previous?.coreProject ? { coreProject: previous.coreProject, coreProjectVerified: previous.coreProjectVerified === true } : {}),
           ...(previous?.permissionMode === undefined
@@ -223,6 +231,17 @@ export class WorkspaceStore {
     return next
   }
 
+  /** Records a path after an explicit owner chooser without evicting a
+   * remembered workspace when the bounded list is full. */
+  selectOwnerConfirmed(path: string, ownerDirectoryIdentity: string): boolean {
+    const normalized = normalizeWorkspacePath(path)
+    if (!normalized || !/^(?:windows:\d+:\d+:\d+:\d+:\d+|unix:\d+:\d+:\d+:\d+)$/.test(ownerDirectoryIdentity)) return false
+    const current = this.read()
+    if (!current.recent.some(entry => samePath(entry.path, normalized)) && current.recent.length >= MAX_RECENT_WORKSPACES) return false
+    this.select(normalized, ownerDirectoryIdentity)
+    return this.read().recent.some(entry => samePath(entry.path, normalized))
+  }
+
   setName(path: string, name: string): WorkspaceState {
     const current = this.read()
     const recent = current.recent.map(entry => samePath(entry.path, path) && entry.name !== name.trim()
@@ -233,12 +252,14 @@ export class WorkspaceStore {
   }
 
   /** Persists the verified config and name together after the correlated Core receipt. */
-  saveProjectEntry(path: string, name: string, select: boolean, referenceSet?: ProjectReferenceSet): WorkspaceState {
+  saveProjectEntry(path: string, name: string, select: boolean, referenceSet?: ProjectReferenceSet, ownerDirectoryIdentity?: string): WorkspaceState {
     const current = this.read()
     const previous = current.recent.find(entry => samePath(entry.path, path))
+    const directoryIdentity = ownerDirectoryIdentity ?? previous?.ownerDirectoryIdentity
     const entry: WorkspaceEntry = {
       path, lastUsedMs: this.now(), name: name.trim(),
       ...(previous?.permissionMode ? { permissionMode: previous.permissionMode } : {}),
+      ...(directoryIdentity ? { ownerDirectoryIdentity: directoryIdentity } : {}),
       ...(referenceSet ? { referenceSet } : {}),
       ...(previous?.coreProject ? { coreProject: previous.coreProject, coreProjectVerified: false } : {})
     }
@@ -270,6 +291,34 @@ export class WorkspaceStore {
         sourceWritePolicyStamp: entry.coreProjectVerified && entry.coreProject?.version === parsed.version
           && entry.coreProject?.identityDigest === parsed.identityDigest ? entry.sourceWritePolicyStamp : undefined } : entry)
     this.write({ ...current, recent }, true)
+  }
+
+  /** Atomically saves a newly created project's exact name and Core receipt
+   * without moving or evicting any remembered workspace. */
+  saveOwnerCreatedProject(path: string, name: string, binding: CoreProjectBinding): CoreProjectBinding {
+    const normalized = normalizeWorkspacePath(path)
+    const current = this.read()
+    const index = normalized ? current.recent.findIndex(entry => samePath(entry.path, normalized)) : -1
+    if (!normalized || index < 0 || !name.trim() || name.trim() !== name || name.length > 120) {
+      throw new Error('project-registration-rejected')
+    }
+    const previous = current.recent[index]!
+    const parsed = parseCoreProjectBinding(binding, normalized)
+    if (!parsed || binding.title !== name || (previous.name && previous.name !== name)
+      || (previous.coreProject && (previous.coreProject.projectId !== parsed.projectId
+        || previous.coreProject.version !== parsed.version
+        || previous.coreProject.identityDigest !== parsed.identityDigest))) {
+      throw new Error('project-registration-rejected')
+    }
+    const recent = [...current.recent]
+    recent[index] = { ...previous, name, coreProject: parsed, coreProjectVerified: true, sourceWritePolicyStamp: undefined }
+    this.write({ ...current, recent }, true)
+    const readback = this.read().recent.find(entry => samePath(entry.path, normalized))?.coreProject
+    if (!readback || readback.projectId !== parsed.projectId || readback.title !== parsed.title
+      || readback.version !== parsed.version || readback.identityDigest !== parsed.identityDigest) {
+      throw new Error('project-registration-readback-failed')
+    }
+    return readback
   }
 
   /** Usable only following an exact receipt; launch must revalidate in Core. */
@@ -395,10 +444,14 @@ export class WorkspaceStore {
       const permissionMode = entry['permissionMode']
       const referenceSet = parseReferenceSet(entry['referenceSet'])
       const coreProject = parseCoreProjectBinding(entry['coreProject'], path)
+      const ownerDirectoryIdentity = typeof entry['ownerDirectoryIdentity'] === 'string'
+        && /^(?:windows:\d+:\d+:\d+:\d+:\d+|unix:\d+:\d+:\d+:\d+)$/.test(entry['ownerDirectoryIdentity'])
+        ? entry['ownerDirectoryIdentity'] : undefined
       const parsedEntry: WorkspaceEntry = {
         path,
         lastUsedMs: Number.isFinite(lastUsedMs) ? lastUsedMs : 0,
         ...(typeof entry['name'] === 'string' && entry['name'].length <= 120 ? { name: entry['name'] } : {}),
+        ...(ownerDirectoryIdentity ? { ownerDirectoryIdentity } : {}),
         ...(referenceSet ? { referenceSet } : {}),
         ...(coreProject ? { coreProject, coreProjectVerified: entry['coreProjectVerified'] === true && coreProject.title === entry['name'] } : {}),
         ...(permissionMode === 'ask' || permissionMode === 'read_only' || permissionMode === 'full'

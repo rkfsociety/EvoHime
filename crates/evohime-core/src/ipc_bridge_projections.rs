@@ -931,6 +931,7 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "task_activity".into(),
             "local_assistant_ordinary_tasks".into(),
             "ordinary_chat_turn_queue".into(),
+            "ordinary_project_create_queue".into(),
             "antigravity_metadata_probe_v1".into(),
             "ordinary_chat_signed_followup".into(),
             "ordinary_chat_selected_seed".into(),
@@ -949,5 +950,16 @@ pub(crate) fn core_info() -> generated::CoreInfo {
         max_frame_bytes: evohime_desktop_ipc::MAX_FRAME_BYTES as u32,
         max_replay_events: evohime_desktop_ipc::MAX_REPLAY_EVENTS as u32,
         max_snapshot_bytes: evohime_desktop_ipc::MAX_RESYNC_SNAPSHOT_BYTES as u32,
+    }
+}
+
+#[cfg(test)]
+mod project_create_capability_tests {
+    #[test]
+    fn advertises_project_create_only_with_registered_core_runtime_support() {
+        assert!(super::core_info()
+            .capabilities
+            .iter()
+            .any(|capability| capability == "ordinary_project_create_queue"));
     }
 }

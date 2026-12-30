@@ -83,7 +83,7 @@ type ICommandEnvelope = evohime.desktop.v1.ICommandEnvelope
  * (plan 0, stage 1).
  */
 
-export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_ui_window_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup', 'ordinary_chat_selected_seed', 'antigravity_metadata_probe_v1'] as const
+export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_ui_window_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup', 'ordinary_chat_selected_seed', 'ordinary_project_create_queue', 'antigravity_metadata_probe_v1'] as const
 // Old Core versions do not advertise capabilities. Never infer new owner-only operations.
 const LEGACY_CORE_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder'] as const
 
@@ -123,6 +123,7 @@ export interface PipeClientEvents {
   'core-event': [CoreEvent]
   'project-specialists-result': [string]
   'antigravity-metadata-result': [string]
+  'owner-project-create-result': [string]
 }
 
 export class CorePipeClient extends EventEmitter<PipeClientEvents> {
@@ -586,6 +587,21 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
         && Number(event.sequenceId ?? 0) === 0) {
         const payload = decodePayload(event.payload)
         if (Buffer.byteLength(payload, 'utf8') <= 96 * 1024) this.emit('antigravity-metadata-result', payload)
+      }
+      return
+    }
+    // Project-create leases and receipts are private owner replies. Never send
+    // their paths or lease material to general event subscribers or renderer.
+    if (event.eventType === 'local_assistant_owner_project_create.result') {
+      if (this.isEpochChanged(event)) {
+        this.onEpochChanged(event)
+        return
+      }
+      if (this.authenticated && this.connection === 'connected' && this.coreInstanceId.length > 0 && this.sessionEpoch > 0
+        && event.coreInstanceId === this.coreInstanceId && Number(event.sessionEpoch ?? 0) === this.sessionEpoch
+        && Number(event.sequenceId ?? 0) === 0) {
+        const payload = decodePayload(event.payload)
+        if (Buffer.byteLength(payload, 'utf8') <= 32 * 1024) this.emit('owner-project-create-result', payload)
       }
       return
     }

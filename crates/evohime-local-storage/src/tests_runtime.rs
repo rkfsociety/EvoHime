@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn shell_project_creation_is_idempotent_and_preserves_legacy_conflicts() {
+    let path = temp_database_path("shell-project-create");
+    let _ = std::fs::remove_file(&path);
+    let db = LocalDatabase::open(&path).unwrap();
+    let workspace = std::env::temp_dir()
+        .join(format!("evohime-shell-create-{}", std::process::id()))
+        .to_string_lossy()
+        .into_owned();
+    let id_for = |path: &str| {
+        format!(
+            "shell-project-{}",
+            crate::device_hub_store::sha256_hex(path.to_lowercase().replace('\\', "/").as_bytes())
+        )
+    };
+    let id = id_for(&workspace);
+    let fingerprint = format!("shell-native-directory:v1:{}", "b".repeat(64));
+
+    let created = db
+        .create_shell_project_idempotent(&id, "Project", &workspace, &fingerprint)
+        .unwrap();
+    assert_eq!(created.version, 1);
+    assert_eq!(
+        db.create_shell_project_idempotent(&id, "Project", &workspace, &fingerprint)
+            .unwrap(),
+        created
+    );
+    assert!(db
+        .create_shell_project_idempotent(&id, "Renamed", &workspace, &fingerprint)
+        .is_err());
+    assert!(db
+        .create_shell_project_idempotent(
+            &id_for(&format!("{workspace}-other")),
+            "Other",
+            &workspace,
+            &fingerprint,
+        )
+        .is_err());
+    assert!(db
+        .create_shell_project_idempotent(&id, "Project", &workspace, "not-a-fingerprint")
+        .is_err());
+    let legacy_workspace = format!("{workspace}-legacy");
+    let legacy = db
+        .create_project(
+            "legacy-ordinary-project",
+            "Legacy project",
+            &legacy_workspace,
+            None,
+        )
+        .unwrap();
+    assert!(db
+        .create_shell_project_idempotent(
+            &id_for(&legacy_workspace),
+            "New shell title",
+            &legacy_workspace,
+            &fingerprint,
+        )
+        .is_err());
+    assert_eq!(
+        db.get_project("legacy-ordinary-project").unwrap(),
+        Some(legacy)
+    );
+    assert!(db
+        .get_project(&id_for(&legacy_workspace))
+        .unwrap()
+        .is_none());
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn appends_and_replays_events_by_sequence() {
     let path = temp_database_path("events");
     let _ = std::fs::remove_file(&path);

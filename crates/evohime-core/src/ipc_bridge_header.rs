@@ -721,6 +721,13 @@ pub(crate) struct AuthenticatedIpcClient {
 }
 
 impl AuthenticatedIpcClient {
+    /// Whether this authenticated connection negotiated the exact capability.
+    pub(crate) fn has_capability(&self, capability: &str) -> bool {
+        self.client_capabilities
+            .iter()
+            .any(|value| value == capability)
+    }
+
     /// Whether this connection belongs to the standalone Hive observation daemon.
     pub(crate) fn is_hive_daemon(&self) -> bool {
         self.client_capabilities

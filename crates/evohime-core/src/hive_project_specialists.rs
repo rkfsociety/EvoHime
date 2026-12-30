@@ -147,7 +147,7 @@ fn valid_operation_id(value: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn native_directory_identity(path: &Path) -> Result<String, &'static str> {
+pub(crate) fn native_directory_identity(path: &Path) -> Result<String, &'static str> {
     use std::{
         mem::MaybeUninit,
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -192,7 +192,7 @@ fn native_directory_identity(path: &Path) -> Result<String, &'static str> {
 }
 
 #[cfg(unix)]
-fn native_directory_identity(path: &Path) -> Result<String, &'static str> {
+pub(crate) fn native_directory_identity(path: &Path) -> Result<String, &'static str> {
     use std::os::unix::fs::MetadataExt;
     let file = std::fs::File::open(path).map_err(|_| "project_identity_unavailable")?;
     let metadata = file
@@ -225,7 +225,7 @@ fn native_directory_identity(path: &Path) -> Result<String, &'static str> {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn native_directory_identity(_path: &Path) -> Result<String, &'static str> {
+pub(crate) fn native_directory_identity(_path: &Path) -> Result<String, &'static str> {
     Err("project_identity_unavailable")
 }
 

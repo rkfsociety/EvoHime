@@ -237,6 +237,14 @@ fn project_binding(
         .optional()
         .map_err(|_| "chat_not_available")?
         .ok_or("chat_not_available")?;
+    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        db.connection(),
+        &binding.project,
+    )
+    .map_err(|_| "chat_not_available")?
+    {
+        return Err("chat_not_available");
+    }
     let record = db
         .get_project(&binding.project)
         .map_err(|_| "chat_not_available")?

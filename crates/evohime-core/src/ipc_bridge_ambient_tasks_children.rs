@@ -493,6 +493,12 @@ impl IpcBridge {
                         );
                         let identity = {
                             let db = self.journal.database().lock().await;
+                            if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+                                db.connection(),
+                                &project_id,
+                            )? {
+                                return Err("project_not_available");
+                            }
                             let record = db
                                 .get_project(&project_id)
                                 .map_err(|_| "storage_failed")?

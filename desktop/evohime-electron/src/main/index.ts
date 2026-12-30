@@ -31,6 +31,7 @@ import { RepairService } from './repair-service'
 import { ReloadLimiter } from './recovery'
 import { hardenProcess, hardenSession, isProduction, type HardeningOptions } from './security'
 import { broadcast, registerShellBridge, startSavedProjectRegistration } from './shell-bridge'
+import { OrdinaryProjectCreateQueue } from './ordinary-project-create-queue'
 import { supervisorEnvironment } from './supervisor-env'
 import { createTray, type TrayController } from './tray'
 import { BuildLog } from './update/build-log'
@@ -94,6 +95,7 @@ let client: CorePipeClient | null = null
 let shellChats: ChatStore | null = null
 let ordinaryTasks: LocalAssistantOrdinaryTasks | null = null
 let ordinaryQueue: OrdinaryChatQueue | null = null
+let ordinaryProjectCreateQueue: OrdinaryProjectCreateQueue | null = null
 let ownerUiView: LocalAssistantUiView | null = null
 let ownerUiSnapshot: LocalAssistantUiSnapshot | null = null
 let ownerChatLifecycle: LocalAssistantChatLifecycle | null = null
@@ -480,6 +482,10 @@ if (process.argv.includes('--evohime-browser-backend')) {
       ordinaryTasks.start()
       ordinaryQueue = new OrdinaryChatQueue(client,workspaces,shellChats,()=>providers!.summary(),()=>codex?.getStatus()??Promise.resolve(null))
       ordinaryQueue.start()
+      ordinaryProjectCreateQueue = new OrdinaryProjectCreateQueue(client, workspaces, () => {
+        broadcast({ kind: 'ordinary-project-created' })
+      })
+      ordinaryProjectCreateQueue.start()
       ownerUiView = new LocalAssistantUiView(client, workspaces, shellChats, () => mainWindow)
       ownerUiView.start()
       ownerUiSnapshot = new LocalAssistantUiSnapshot(client, ownerUiView, () => mainWindow)
@@ -570,6 +576,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
     ownerUiSnapshot = null
     ordinaryQueue?.stop()
     ordinaryQueue=null
+    ordinaryProjectCreateQueue?.stop()
+    ordinaryProjectCreateQueue=null
     ownerUiView?.stop()
     ownerUiView = null
     ownerChatLifecycle?.stop()

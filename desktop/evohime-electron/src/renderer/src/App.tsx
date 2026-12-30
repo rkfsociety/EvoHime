@@ -368,6 +368,11 @@ function AppContent(): React.JSX.Element {
         if (chatLifecycleGuardRef.current(event.chatId)) void ordinaryChatNavigator.open(event.chatId)
         return
       }
+      if (event.kind === 'ordinary-project-created') {
+        // Refresh after receipt acknowledgement or owner transport reconnect.
+        setChatRevision(value => value + 1)
+        return
+      }
       if (event.kind === 'state') {
         setState(event.state)
         return

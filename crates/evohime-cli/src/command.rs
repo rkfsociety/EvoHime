@@ -166,6 +166,16 @@ pub enum Command {
         /// Exact owner-approved connection identifier.
         connection_id: String,
     },
+    /// Creates one owner-authorized ordinary Shell project from a path intent.
+    BridgeOrdinaryProjectCreate {
+        connection_id: String,
+        operation_id: String,
+    },
+    /// Reads an exact ordinary creation receipt without repeating its mutation.
+    BridgeOrdinaryCreateStatus {
+        connection_id: String,
+        operation_id: String,
+    },
     /// Reads exact project-bound schedule metadata.
     BridgeScheduleInventory {
         /// Exact owner-approved connection identifier.
@@ -269,6 +279,8 @@ impl Command {
                 | Self::BridgeTaskStatus { .. }
                 | Self::BridgeTaskFollowup { .. }
                 | Self::BridgeProjectInventory { .. }
+                | Self::BridgeOrdinaryProjectCreate { .. }
+                | Self::BridgeOrdinaryCreateStatus { .. }
                 | Self::BridgeScheduleInventory { .. }
                 | Self::BridgeScheduleSetEnabled { .. }
                 | Self::BridgeUpdateRequest { .. }
@@ -285,7 +297,9 @@ impl Command {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ParseError {
     /// Arguments do not match a supported command form.
-    #[error("usage: eva run [<prompt>] [--workflow <id>] [--workspace <path>] [--stdin] [--json] [--detach]")]
+    #[error(
+        "usage: eva run [<prompt>] [--workflow <id>] [--workspace <path>] [--stdin] [--json] [--detach]"
+    )]
     Usage,
     /// Command or option name is not supported.
     #[error("unknown command or option")]

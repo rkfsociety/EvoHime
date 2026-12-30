@@ -283,6 +283,26 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     connection_id: args[2].clone(),
                 })
             }
+            Some("ordinary-project-create")
+                if args.len() == 4
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3]) =>
+            {
+                Ok(Command::BridgeOrdinaryProjectCreate {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                })
+            }
+            Some("ordinary-create-status")
+                if args.len() == 4
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3]) =>
+            {
+                Ok(Command::BridgeOrdinaryCreateStatus {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                })
+            }
             Some("schedule-inventory")
                 if args.get(2).is_some_and(|id| valid_bridge_connection(id)) =>
             {

@@ -305,6 +305,53 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeOrdinaryProjectCreate {
+            connection_id,
+            operation_id,
+        } => match read_bridge_stdin(8192) {
+            Ok(input) => {
+                let parsed = serde_json::from_str::<OrdinaryProjectCreateInput>(&input);
+                input.into_bytes().fill(0);
+                match parsed {
+                    Ok(input) => {
+                        if input.schema_version != 1 {
+                            input.private_key_pkcs8_hex.into_bytes().fill(0);
+                            input.project_path_intent.into_bytes().fill(0);
+                            input.project_name.into_bytes().fill(0);
+                            return ExitCode::InvalidInvocation;
+                        }
+                        let result = client
+                            .local_bridge_ordinary_project_create(
+                                &connection_id,
+                                &input.private_key_pkcs8_hex,
+                                &operation_id,
+                                &input.project_path_intent,
+                                &input.project_name,
+                            )
+                            .await;
+                        input.private_key_pkcs8_hex.into_bytes().fill(0);
+                        input.project_path_intent.into_bytes().fill(0);
+                        input.project_name.into_bytes().fill(0);
+                        bridge_result(result)
+                    }
+                    Err(_) => ExitCode::InvalidInvocation,
+                }
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
+        Command::BridgeOrdinaryCreateStatus {
+            connection_id,
+            operation_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_ordinary_create_status(&connection_id, &key, &operation_id)
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeScheduleInventory {
             connection_id,
             project_id,
@@ -516,6 +563,15 @@ struct SelectedSubmitInput {
     private_key_pkcs8_hex: String,
     goal: String,
     settings: serde_json::Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrdinaryProjectCreateInput {
+    schema_version: u64,
+    private_key_pkcs8_hex: String,
+    project_path_intent: String,
+    project_name: String,
 }
 
 fn read_bridge_stdin(max_bytes: usize) -> Result<String, ()> {

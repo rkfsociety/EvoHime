@@ -139,6 +139,12 @@ pub(super) async fn submit(
         authorize_ordinary_task_grant(db.connection(), grant)?;
         provenance::schema(db.connection()).map_err(|_| "storage_failed")?;
         queue::schema(db.connection()).map_err(|_| "storage_failed")?;
+        if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+            db.connection(),
+            project,
+        )? {
+            return Err("project_not_available");
+        }
         let record = db
             .get_project(project)
             .map_err(|_| "storage_failed")?
@@ -254,6 +260,12 @@ pub(super) async fn submit(
         .ok_or("task_runtime_unavailable")?;
     let db = bridge.journal.database().lock().await;
     authorize_ordinary_task_grant(db.connection(), grant)?;
+    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        db.connection(),
+        project,
+    )? {
+        return Err("project_not_available");
+    }
     let current = db
         .get_project(project)
         .map_err(|_| "storage_failed")?
@@ -370,6 +382,12 @@ async fn resume(
         .ok_or("task_runtime_unavailable")?;
     let db = bridge.journal.database().lock().await;
     authorize_ordinary_task_grant(db.connection(), grant)?;
+    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        db.connection(),
+        project,
+    )? {
+        return Err("project_not_available");
+    }
     let record = db
         .get_project(project)
         .map_err(|_| "storage_failed")?

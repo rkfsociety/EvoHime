@@ -703,7 +703,7 @@ pub(crate) fn register_shell_project(
 ) -> Result<ProjectHandoffIdentity, HandoffError> {
     let path = std::path::Path::new(&request.workspace_path);
     if request.title.is_empty()
-        || request.title.len() > 480
+        || request.title.chars().count() > 120
         || request.title.trim() != request.title
         || request.title.chars().any(char::is_control)
         || request.workspace_path.len() > 1024
@@ -734,6 +734,35 @@ pub(crate) fn register_shell_project(
     if canonical.len() > 4096 || canonical.chars().any(char::is_control) {
         return Err(HandoffError::Invalid("project_workspace"));
     }
+    let native_identity =
+        crate::hive_project_specialists::native_directory_identity(std::path::Path::new(canonical))
+            .ok();
+    let mut statement = database
+        .connection()
+        .prepare("SELECT id, workspace_path FROM projects WHERE id <> ?1")
+        .map_err(|_| HandoffError::Invalid("shell_project_conflict"))?;
+    let existing = statement
+        .query_map([project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|_| HandoffError::Invalid("shell_project_conflict"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| HandoffError::Invalid("shell_project_conflict"))?;
+    drop(statement);
+    for (_, registered_path) in existing {
+        let registered_canonical = std::fs::canonicalize(&registered_path).ok();
+        let same_canonical_path =
+            registered_canonical.as_ref().and_then(|path| path.to_str()) == Some(canonical);
+        let same_native_identity = native_identity.as_ref().is_some_and(|expected| {
+            registered_canonical.as_ref().is_some_and(|path| {
+                crate::hive_project_specialists::native_directory_identity(path)
+                    .is_ok_and(|actual| &actual == expected)
+            })
+        });
+        if same_canonical_path || same_native_identity {
+            return Err(HandoffError::Invalid("shell_project_conflict"));
+        }
+    }
     let version = i64::try_from(expected_version)
         .map_err(|_| HandoffError::Invalid("shell_project_version"))?;
     let record = database
@@ -745,7 +774,7 @@ pub(crate) fn register_shell_project(
             version,
         )
         .map_err(|_| HandoffError::Invalid("shell_project_conflict"))?;
-    resolve_project_identity(&record)
+    project_identity_from_canonical(&record, canonical)
 }
 
 /// Resolves a registered project record to a canonical local directory. Its
@@ -785,19 +814,37 @@ pub(crate) fn resolve_project_identity(
     {
         return Err(HandoffError::Invalid("project_target_changed"));
     }
+    project_identity_from_canonical(project, &canonical_workspace)
+}
+
+fn project_identity_from_canonical(
+    project: &evohime_local_storage::ProjectRecord,
+    canonical_workspace: &str,
+) -> Result<ProjectHandoffIdentity, HandoffError> {
+    if project.id.starts_with("shell-project-")
+        && (project.id
+            != format!(
+                "shell-project-{}",
+                crate::task_memory::project_scope_id(&project.workspace_path)
+            )
+            || project.source_ref.as_deref()
+                != Some(shell_directory_fingerprint(canonical_workspace).as_str()))
+    {
+        return Err(HandoffError::Invalid("project_target_changed"));
+    }
     let identity_digest = operation_digest(&(
         &project.id,
         &project.title,
         project.version,
         &project.workspace_path,
         &project.source_ref,
-        &canonical_workspace,
+        canonical_workspace,
     ))?;
     Ok(ProjectHandoffIdentity {
         project_id: project.id.clone(),
         project_title: project.title.clone(),
         project_version: project.version,
-        canonical_workspace,
+        canonical_workspace: canonical_workspace.to_owned(),
         identity_digest,
     })
 }
@@ -1250,7 +1297,8 @@ mod tests {
         )
         .unwrap();
         let workspace_path = directory.path().to_str().unwrap().to_owned();
-        db.create_project("existing-project", "Existing", &workspace_path, None)
+        let legacy = db
+            .create_project("existing-project", "Existing", &workspace_path, None)
             .unwrap();
         let project_id = format!(
             "shell-project-{}",
@@ -1267,6 +1315,79 @@ mod tests {
         )
         .is_err());
         assert!(db.get_project(&project_id).unwrap().is_none());
+        assert_eq!(db.get_project("existing-project").unwrap(), Some(legacy));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_shell_registration_rejects_case_alias_of_legacy_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = evohime_local_storage::LocalDatabase::open(
+            directory.path().join("registration-case-alias.sqlite"),
+        )
+        .unwrap();
+        let workspace_path = std::fs::canonicalize(directory.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let alias_path = workspace_path.to_lowercase();
+        let legacy = db
+            .create_project("legacy-case-project", "Legacy", &workspace_path, None)
+            .unwrap();
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(&alias_path)
+        );
+        assert!(register_shell_project(
+            &db,
+            &project_id,
+            0,
+            RegisterShellProject {
+                title: "Would duplicate".into(),
+                workspace_path: alias_path,
+            }
+        )
+        .is_err());
+        assert!(db.get_project(&project_id).unwrap().is_none());
+        assert_eq!(db.get_project("legacy-case-project").unwrap(), Some(legacy));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_shell_registration_rejects_legacy_verbatim_drive_alias() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = evohime_local_storage::LocalDatabase::open(
+            directory.path().join("registration-verbatim-alias.sqlite"),
+        )
+        .unwrap();
+        let canonical = std::fs::canonicalize(directory.path()).unwrap();
+        let verbatim = canonical.to_string_lossy().into_owned();
+        let plain = verbatim
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&verbatim)
+            .to_owned();
+        let legacy = db
+            .create_project("legacy-verbatim-project", "Legacy", &verbatim, None)
+            .unwrap();
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(&plain)
+        );
+        assert!(register_shell_project(
+            &db,
+            &project_id,
+            0,
+            RegisterShellProject {
+                title: "Would duplicate".into(),
+                workspace_path: plain,
+            }
+        )
+        .is_err());
+        assert!(db.get_project(&project_id).unwrap().is_none());
+        assert_eq!(
+            db.get_project("legacy-verbatim-project").unwrap(),
+            Some(legacy)
+        );
     }
 
     fn context<'a>(

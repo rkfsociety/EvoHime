@@ -28,11 +28,55 @@ export interface RegisterProjectRequest {
 }
 export type RegisterProject = (request: RegisterProjectRequest) => Promise<CoreProjectBinding>
 
+export interface OwnerProjectCreateLease {
+  readonly connectionId: string
+  readonly grantRevision: number
+  readonly operationId: string
+  readonly requestDigest: string
+  readonly pathIntent: string
+  readonly projectName: string
+  readonly generation: string
+  readonly lease: string
+  readonly expiresAt: number
+  readonly state: 'leased' | 'core_registered'
+  readonly workspacePath?: string
+  readonly canonicalPath?: string
+  readonly directoryIdentity?: string
+  readonly projectId?: string
+  readonly projectTitle?: string
+  readonly projectVersion?: number
+  readonly identityDigest?: string
+}
+
+export interface OwnerProjectCreateCommitRequest {
+  readonly connectionId: string
+  readonly grantRevision: number
+  readonly operationId: string
+  readonly requestDigest: string
+  readonly generation: string
+  readonly lease: string
+  readonly workspacePath: string
+  readonly canonicalPath: string
+  readonly directoryIdentity: string
+}
+
+export interface OwnerProjectCreateReceipt extends CoreProjectBinding {
+  readonly canonicalPath: string
+  readonly directoryIdentity: string
+}
+
+export type OwnerProjectCreateCommit = (request: OwnerProjectCreateCommitRequest) => Promise<OwnerProjectCreateReceipt | null>
+
+export type OwnerProjectCreateResult =
+  | { readonly outcome: 'registered'; readonly binding: CoreProjectBinding; readonly workspacePath: string; readonly canonicalPath: string; readonly directoryIdentity: string }
+  | { readonly outcome: 'owner_path_unavailable' | 'project_conflict' }
+
 
 interface ProjectDraftState {
   token: string
   path: string
   canonicalPrimary: string
+  ownerDirectoryIdentity: string
   create: boolean
   selectOnSave: boolean
   createdAt: number
@@ -57,6 +101,43 @@ export interface WorkspaceServiceOptions {
   /** Injected in tests; production opens the OS folder dialog. */
   readonly chooseDirectory?: () => Promise<string | null>
   readonly isDirectory?: (path: string) => boolean
+}
+
+function ownerDirectoryIdentity(path: string): string | null {
+  try {
+    const metadata = statSync(path, { bigint: true })
+    if (!metadata.isDirectory() || metadata.ino === 0n || metadata.birthtimeNs <= 0n) return null
+    if (process.platform === 'win32') {
+      const fileHigh = (metadata.ino >> 32n) & 0xffffffffn
+      const fileLow = metadata.ino & 0xffffffffn
+      const creation = metadata.birthtimeNs / 100n + 116444736000000000n
+      const creationHigh = (creation >> 32n) & 0xffffffffn
+      const creationLow = creation & 0xffffffffn
+      return `windows:${metadata.dev}:${fileHigh}:${fileLow}:${creationHigh}:${creationLow}`
+    }
+    const seconds = metadata.birthtimeNs / 1_000_000_000n
+    const nanos = metadata.birthtimeNs % 1_000_000_000n
+    return `unix:${metadata.dev}:${metadata.ino}:${seconds}:${nanos}`
+  } catch {
+    return null
+  }
+}
+
+export function ownerSafeLocalPath(path: string, platform = process.platform): boolean {
+  if (platform !== 'win32') return path.startsWith('/') && !path.startsWith('//')
+  const normalized = path.replace(/\//g, '\\')
+  const parts = normalized.split('\\')
+  return /^[a-zA-Z]:\\/.test(normalized)
+    && !normalized.includes('\\?\\')
+    && !normalized.includes('\\.\\')
+    && parts.slice(1).every(part => !part.includes(':'))
+}
+
+function ownerCanonicalPath(path: string): string | null {
+  if (process.platform !== 'win32') return normalizeWorkspacePath(path)
+  if (path.startsWith('\\\\?\\UNC\\')) return null
+  const plain = path.startsWith('\\\\?\\') ? path.slice(4) : path
+  return ownerSafeLocalPath(plain) ? normalizeWorkspacePath(plain) : null
 }
 
 export class WorkspaceService {
@@ -88,7 +169,15 @@ export class WorkspaceService {
       return { cancelled: true, selection: this.decorate() }
     }
     if (this.membershipReserved || this.editing) return { cancelled: true, selection: this.decorate() }
-    this.store.select(normalized)
+    try {
+      const canonical = ownerCanonicalPath(realpathSync(normalized))
+      const identity = canonical ? ownerDirectoryIdentity(realpathSync(normalized)) : null
+      if (canonical && identity) {
+        if (!this.store.selectOwnerConfirmed(canonical, identity)) return { cancelled: true, selection: this.decorate() }
+        return { cancelled: false, selection: this.decorate() }
+      }
+    } catch { /* preserve ordinary workspace selection without owner-create authority */ }
+    this.store.select(normalized, null)
     return { cancelled: false, selection: this.decorate() }
   }
 
@@ -98,11 +187,14 @@ export class WorkspaceService {
     this.draft = null
     const normalized = normalizeWorkspacePath(path ?? await this.chooseDirectory())
     if (!normalized || !this.isDirectory(normalized)) return null
+    const canonicalPrimary = realpathSync(normalized)
+    const directoryIdentity = ownerDirectoryIdentity(canonicalPrimary)
+    if (!directoryIdentity) return null
     const entry = this.store.read().recent.find(item => item.path.toLowerCase() === normalized.toLowerCase())
     if (path !== undefined && !entry) throw new Error('unknown-workspace')
     const value = readProjectInstructions(normalized)
     const token = randomUUID()
-    this.draft = { token, path: normalized, canonicalPrimary: realpathSync(normalized), create: !entry, selectOnSave: path === undefined, createdAt: Date.now(), references: [...(entry?.referenceSet?.references ?? [])], referenceSet: entry?.referenceSet, configSetId: entry?.referenceSet?.setId ?? 'project-' + randomUUID(), configKey: randomUUID() }
+    this.draft = { token, path: normalized, canonicalPrimary, ownerDirectoryIdentity:directoryIdentity, create: !entry, selectOnSave: path === undefined, createdAt: Date.now(), references: [...(entry?.referenceSet?.references ?? [])], referenceSet: entry?.referenceSet, configSetId: entry?.referenceSet?.setId ?? 'project-' + randomUUID(), configKey: randomUUID() }
     return { token, path: normalized, name: entry?.name ?? normalized.split(/[\\/]/).filter(Boolean).at(-1) ?? normalized, ...value, references: this.draft.references }
   }
 
@@ -168,7 +260,7 @@ export class WorkspaceService {
         draft.configKey = randomUUID()
         // The Core config is already committed. Persist its exact receipt
         // immediately, even if a concurrent instruction edit is detected.
-        this.store.saveProjectEntry(path, name, selectOnSave, referenceSet)
+        this.store.saveProjectEntry(path, name, selectOnSave, referenceSet, draft.ownerDirectoryIdentity)
       }
       try {
         saveProjectInstructions(path, instructions, revision)
@@ -176,7 +268,7 @@ export class WorkspaceService {
         if (change) throw new Error('folders-saved-instructions-not-saved')
         throw error
       }
-      this.store.saveProjectEntry(path, name, selectOnSave, referenceSet)
+      this.store.saveProjectEntry(path, name, selectOnSave, referenceSet, draft.ownerDirectoryIdentity)
       // Only a successful explicit settings Save may register the directory.
       // Old/incompatible Core can still save ordinary settings. No receipt
       // means no usable delegation target; retain the earlier CAS revision.
@@ -231,6 +323,103 @@ export class WorkspaceService {
       } finally { this.membershipReserved = false }
     }
     return count
+  }
+
+  /**
+   * Registers one exact path already remembered from the owner's native
+   * workspace picker. An external path remains intent: it cannot add a path to
+   * the store, and junction/symlink aliases are rejected. The caller holds the
+   * Core owner lease and supplies its freshness check through the registration.
+   */
+  async registerOwnerConfirmedProject(
+    lease: OwnerProjectCreateLease,
+    commit: OwnerProjectCreateCommit,
+    isCurrent: () => boolean
+  ): Promise<OwnerProjectCreateResult | null> {
+    const normalized = normalizeWorkspacePath(lease.pathIntent)
+    const name = lease.projectName
+    if (!normalized || !ownerSafeLocalPath(normalized) || !name.trim() || name.trim() !== name
+      || name.length > 120 || name.includes('\0') || this.editing || this.membershipReserved || this.draft
+      || !isCurrent()) {
+      return { outcome: 'owner_path_unavailable' }
+    }
+    const initial = this.store.read().recent.find(item => item.path.toLowerCase() === normalized.toLowerCase())
+    if (!initial?.ownerDirectoryIdentity || !isCurrent() || !this.isDirectory(initial.path)) return { outcome: 'owner_path_unavailable' }
+    if (initial.name && initial.name !== name) return { outcome: 'project_conflict' }
+    // A leased create cannot rename, adopt, or replace any extant Core binding.
+    if (initial.coreProject) return { outcome: 'project_conflict' }
+    this.membershipReserved = true
+    try {
+      const canonical = realpathSync(initial.path)
+      const canonicalPath = ownerCanonicalPath(canonical)
+      if (!canonicalPath || canonicalPath.toLowerCase() !== initial.path.toLowerCase()
+        || ownerDirectoryIdentity(canonical) !== initial.ownerDirectoryIdentity || !isCurrent()) {
+        return { outcome: 'owner_path_unavailable' }
+      }
+      const directoryIdentity = ownerDirectoryIdentity(canonical)
+      if (!directoryIdentity) return { outcome: 'owner_path_unavailable' }
+      const receipt = await commit({
+        connectionId: lease.connectionId,
+        grantRevision: lease.grantRevision,
+        operationId: lease.operationId,
+        requestDigest: lease.requestDigest,
+        generation: lease.generation,
+        lease: lease.lease,
+        workspacePath: initial.path,
+        canonicalPath,
+        directoryIdentity
+      })
+      if (!receipt || !isCurrent() || ownerCanonicalPath(realpathSync(initial.path))?.toLowerCase() !== canonicalPath.toLowerCase()
+        || ownerDirectoryIdentity(canonical) !== directoryIdentity) return null
+      if (receipt.title !== name || receipt.canonicalPath.toLowerCase() !== canonicalPath.toLowerCase()
+        || receipt.directoryIdentity !== directoryIdentity || receipt.projectId !== shellProjectId(initial.path)) return null
+      const current = this.store.read().recent.find(item => item.path.toLowerCase() === initial.path.toLowerCase())
+      if (!current || current.name !== initial.name || current.coreProject) return null
+      const binding: CoreProjectBinding = { projectId: receipt.projectId, title: receipt.title, version: receipt.version, identityDigest: receipt.identityDigest }
+      this.store.saveOwnerCreatedProject(initial.path, name, binding)
+      if (ownerCanonicalPath(realpathSync(initial.path))?.toLowerCase() !== canonicalPath.toLowerCase()
+        || ownerDirectoryIdentity(canonical) !== directoryIdentity || !isCurrent()) return null
+      const verified = this.registeredProject(initial.path)
+      if (!verified || verified.projectId !== receipt.projectId || verified.title !== receipt.title
+        || verified.version !== receipt.version || verified.identityDigest !== receipt.identityDigest) return null
+      return { outcome: 'registered', binding, workspacePath:initial.path, canonicalPath:receipt.canonicalPath, directoryIdentity:receipt.directoryIdentity }
+    } catch {
+      // A timeout after Core's transaction is reconciled from its durable
+      // `core_registered` receipt; never call the generic registration path.
+      return null
+    } finally {
+      this.membershipReserved = false
+    }
+  }
+
+  /** Reconciles an already committed Core receipt into the same existing
+   * owner entry. It never calls Core registration or changes a project name. */
+  async reconcileOwnerProjectReceipt(lease: OwnerProjectCreateLease, isCurrent: () => boolean): Promise<OwnerProjectCreateResult | null> {
+    if (lease.state !== 'core_registered' || !lease.workspacePath || !lease.canonicalPath || !lease.directoryIdentity
+      || !lease.projectId || !lease.projectTitle || !lease.projectVersion || !lease.identityDigest
+      || !isCurrent() || !ownerSafeLocalPath(lease.workspacePath)) return null
+    const path = normalizeWorkspacePath(lease.workspacePath)
+    if (!path) return null
+    const initial = this.store.read().recent.find(item => item.path.toLowerCase() === path.toLowerCase())
+      if (!initial?.ownerDirectoryIdentity || initial.ownerDirectoryIdentity !== lease.directoryIdentity
+        || !this.isDirectory(initial.path) || (initial.name && initial.name !== lease.projectTitle)) return null
+    this.membershipReserved = true
+    try {
+      const canonical = ownerCanonicalPath(realpathSync(initial.path))
+      if (!canonical || canonical.toLowerCase() !== lease.canonicalPath.toLowerCase()
+        || ownerDirectoryIdentity(realpathSync(initial.path)) !== lease.directoryIdentity || !isCurrent()) return null
+      const binding: CoreProjectBinding = { projectId: lease.projectId, title: lease.projectTitle,
+        version: lease.projectVersion, identityDigest: lease.identityDigest }
+      this.store.saveOwnerCreatedProject(initial.path, lease.projectTitle, binding)
+      const verified = this.registeredProject(initial.path)
+      if (!verified || verified.projectId !== binding.projectId || verified.title !== binding.title
+        || verified.version !== binding.version || verified.identityDigest !== binding.identityDigest) return null
+      return { outcome: 'registered', binding, workspacePath:initial.path, canonicalPath:lease.canonicalPath, directoryIdentity:lease.directoryIdentity }
+    } catch {
+      return null
+    } finally {
+      this.membershipReserved = false
+    }
   }
 
   /** The contextual delegation picker may use verified registered projects only.

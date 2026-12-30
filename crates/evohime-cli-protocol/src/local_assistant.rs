@@ -1271,6 +1271,136 @@ fn safe_fixed_ordinary_settings(value: &Value) -> Result<Value, String> {
     Ok(expected)
 }
 
+fn safe_ordinary_create_receipt(value: &Value, operation_id: &str) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let allowed = [
+        "schema_version",
+        "operation_id",
+        "state",
+        "error_code",
+        "created_at_ms",
+        "updated_at_ms",
+        "project_id",
+        "project_version",
+        "identity_digest",
+    ];
+    if value
+        .as_object()
+        .is_none_or(|fields| fields.keys().any(|key| !allowed.contains(&key.as_str())))
+    {
+        return Err(invalid.into());
+    }
+    if value["schema_version"].as_u64() != Some(1)
+        || value["operation_id"] != operation_id
+        || !matches!(
+            value["state"].as_str(),
+            Some("pending" | "leased" | "completed" | "rejected" | "expired" | "unknown")
+        )
+    {
+        return Err(invalid.into());
+    }
+    let state = value["state"].as_str().ok_or(invalid)?;
+    let mut out = json!({"schema_version":1,"operation_id":operation_id,"state":value["state"]});
+    let created_at = value["created_at_ms"]
+        .as_i64()
+        .filter(|v| *v >= 0)
+        .ok_or(invalid)?;
+    let updated_at = value["updated_at_ms"]
+        .as_i64()
+        .filter(|v| *v >= created_at)
+        .ok_or(invalid)?;
+    out["created_at_ms"] = json!(created_at);
+    out["updated_at_ms"] = json!(updated_at);
+    let mut identity_fields = 0;
+    if let Some(project) = value.get("project_id") {
+        if !project.as_str().is_some_and(valid_shell_project) {
+            return Err(invalid.into());
+        }
+        out["project_id"] = project.clone();
+        identity_fields += 1;
+    }
+    if let Some(version) = value.get("project_version") {
+        if version.as_u64().filter(|v| *v > 0).is_none() {
+            return Err(invalid.into());
+        }
+        out["project_version"] = version.clone();
+        identity_fields += 1;
+    }
+    if let Some(digest) = value.get("identity_digest") {
+        if !digest.as_str().is_some_and(|v| valid_hex(v, 32)) {
+            return Err(invalid.into());
+        }
+        out["identity_digest"] = digest.clone();
+        identity_fields += 1;
+    }
+    if (state == "completed" && identity_fields != 3)
+        || (state != "completed" && identity_fields != 0)
+    {
+        return Err(invalid.into());
+    }
+    let code_value = value.get("error_code").ok_or(invalid)?;
+    let code = if code_value.is_null() {
+        None
+    } else {
+        Some(
+            code_value
+                .as_str()
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        "permission_denied"
+                            | "project_not_available"
+                            | "path_not_authorized"
+                            | "operation_conflict"
+                            | "idempotency_conflict"
+                            | "storage_failed"
+                            | "owner_shell_unavailable"
+                            | "owner_outcome_unknown"
+                            | "grant_not_active"
+                            | "owner_cancelled"
+                            | "owner_path_unavailable"
+                            | "project_conflict"
+                    )
+                })
+                .ok_or(invalid)?,
+        )
+    };
+    let valid_state_error = match state {
+        "completed" | "pending" | "leased" => code.is_none(),
+        "rejected" => code.is_some_and(|code| {
+            matches!(
+                code,
+                "grant_not_active"
+                    | "owner_cancelled"
+                    | "owner_path_unavailable"
+                    | "project_conflict"
+            )
+        }),
+        "expired" => code == Some("owner_shell_unavailable"),
+        "unknown" => code == Some("owner_outcome_unknown"),
+        _ => false,
+    };
+    if !valid_state_error {
+        return Err(invalid.into());
+    }
+    out["error_code"] = code.map_or(Value::Null, |code| json!(code));
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+struct OrdinaryProjectCreateRequest<'a> {
+    schema_version: u32,
+    operation_id: &'a str,
+    project_path_intent: &'a str,
+    project_name: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct OrdinaryCreateStatusRequest<'a> {
+    schema_version: u32,
+    operation_id: &'a str,
+}
+
 fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let rows = value["projects"].as_array().ok_or(invalid)?;
@@ -1298,9 +1428,27 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
         if !ids.insert(project_id) {
             return Err(invalid.into());
         }
-        projects.push(json!({"project_id":project_id,"label":label,"identity_digest":digest}));
+        let project_version = row
+            .get("project_version")
+            .map(|v| v.as_u64().filter(|v| *v > 0).ok_or(invalid))
+            .transpose()?;
+        let mut safe_row = json!({"project_id":project_id,"label":label,"identity_digest":digest});
+        if let Some(version) = project_version {
+            safe_row["project_version"] = json!(version);
+        }
+        projects.push(safe_row);
     }
     let mut result = json!({"schema_version":1,"projects":projects,"truncated":value["truncated"]});
+    // New create capabilities are optional for backwards compatibility. Absence
+    // means unsupported; never synthesize availability for an older Core.
+    for field in [
+        "ordinary_project_create_scope_allowed",
+        "ordinary_project_create_status_scope_allowed",
+    ] {
+        if let Some(flag) = value.get(field) {
+            result[field] = json!(flag.as_bool().ok_or(invalid)?);
+        }
+    }
     if value.get("ordinary_task_settings").is_some()
         || value.get("ordinary_task_scope_allowed").is_some()
     {
@@ -1554,6 +1702,16 @@ fn followup_rejection_marker(response: &Value) -> Option<String> {
     Some(format!("core_followup_rejected_{code}"))
 }
 
+// This marker can only come from the request-id-matched Core reply path below.
+// Keep it narrow so CLI/MCP can distinguish a terminal idempotency rejection
+// from an I/O loss after a durable operation may have been reserved.
+fn ordinary_project_create_rejection_marker(response: &Value) -> Option<String> {
+    (response["accepted"].as_bool() == Some(false)
+        && response.get("result").is_none()
+        && response["error_code"].as_str() == Some("idempotency_conflict"))
+    .then(|| "core_ordinary_project_create_rejected_idempotency_conflict".to_owned())
+}
+
 impl<S> CoreClient<S>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -1562,14 +1720,15 @@ where
         &mut self,
         envelope: generated::CommandEnvelope,
     ) -> Result<Value, String> {
-        self.bridge_exchange_with_followup_rejection(envelope, false)
+        self.bridge_exchange_with_rejection_markers(envelope, false, false)
             .await
     }
 
-    async fn bridge_exchange_with_followup_rejection(
+    async fn bridge_exchange_with_rejection_markers(
         &mut self,
         envelope: generated::CommandEnvelope,
         mark_followup_rejection: bool,
+        mark_ordinary_project_create_rejection: bool,
     ) -> Result<Value, String> {
         let request_id = envelope.request_id.clone();
         let reply = async {
@@ -1590,6 +1749,8 @@ where
                 if response["accepted"].as_bool() != Some(true) {
                     let marker = if mark_followup_rejection {
                         followup_rejection_marker(&response)
+                    } else if mark_ordinary_project_create_rejection {
+                        ordinary_project_create_rejection_marker(&response)
                     } else {
                         None
                     };
@@ -2218,12 +2379,116 @@ where
         Self::set_bridge_payload(&mut envelope, payload)?;
         safe_followup_receipt(
             &self
-                .bridge_exchange_with_followup_rejection(envelope, true)
+                .bridge_exchange_with_rejection_markers(envelope, true, false)
                 .await?,
             project_id,
             chat_id,
             operation_id,
         )
+    }
+
+    /// Lists bounded Core-registered ordinary project metadata without paths. Not live chat membership.
+    /// Sends a versioned signed project path intent. The owner Shell must canonicalize and authorize it.
+    pub async fn local_bridge_ordinary_project_create(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        project_path_intent: &str,
+        project_name: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_uuid(operation_id)
+            || project_path_intent.is_empty()
+            || project_path_intent.len() > 1024
+            || project_name.trim().is_empty()
+            || project_name.chars().count() > 120
+            || project_path_intent.chars().any(char::is_control)
+            || project_name.chars().any(char::is_control)
+        {
+            return Err("invalid_local_bridge_ordinary_project_create".into());
+        }
+        let typed = OrdinaryProjectCreateRequest {
+            schema_version: 1,
+            operation_id,
+            project_path_intent,
+            project_name,
+        };
+        let canonical = serde_json::to_vec(&typed)
+            .map_err(|_| "invalid_local_bridge_ordinary_project_create".to_owned())?;
+        let digest = sha256_hex(&canonical);
+        let request = serde_json::to_value(typed)
+            .map_err(|_| "invalid_local_bridge_ordinary_project_create".to_owned())?;
+        self.local_bridge_ordinary_create_call(
+            id,
+            key,
+            "local_bridge.ordinary_project_create",
+            operation_id,
+            request,
+            &digest,
+        )
+        .await
+    }
+
+    /// Reads an exact create receipt; this operation cannot repeat a mutation.
+    pub async fn local_bridge_ordinary_create_status(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id) || !valid_uuid(operation_id) {
+            return Err("invalid_local_bridge_ordinary_create_status".into());
+        }
+        let typed = OrdinaryCreateStatusRequest {
+            schema_version: 1,
+            operation_id,
+        };
+        let request = serde_json::to_value(typed)
+            .map_err(|_| "invalid_local_bridge_ordinary_create_status".to_owned())?;
+        self.local_bridge_ordinary_create_call(
+            id,
+            key,
+            "local_bridge.ordinary_project_create_status",
+            operation_id,
+            request,
+            "",
+        )
+        .await
+    }
+
+    async fn local_bridge_ordinary_create_call(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation: &str,
+        operation_id: &str,
+        request: Value,
+        canonical_digest: &str,
+    ) -> Result<Value, String> {
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            operation_id,
+            canonical_digest,
+        );
+        let mut payload = request;
+        payload["signature"] = json!(hex::encode(keypair.sign(&message).as_ref()));
+        Self::set_bridge_payload(&mut envelope, payload)?;
+        let result = if operation == "local_bridge.ordinary_project_create" {
+            self.bridge_exchange_with_rejection_markers(envelope, false, true)
+                .await?
+        } else {
+            self.bridge_exchange(envelope).await?
+        };
+        safe_ordinary_create_receipt(&result, operation_id)
     }
 
     /// Lists bounded Core-registered ordinary project metadata without paths. Not live chat membership.
@@ -2780,14 +3045,20 @@ mod projection_tests {
         let result = safe_followup_receipt(&receipt, &project, chat, operation).unwrap();
         assert!(result.get("goal").is_none());
         assert!(result.get("credential_binding").is_none());
-        receipt["task_id"] = json!("local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        receipt["task_id"] = json!(
+            "local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        );
         assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
         receipt["state"] = json!("admitted");
         receipt["execution_state"] = json!("completed");
         assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_ok());
-        receipt["task_id"] = json!("local-assistant-task-followup-ffffffff-ffff-4fff-8fff-ffffffffffff-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        receipt["task_id"] = json!(
+            "local-assistant-task-followup-ffffffff-ffff-4fff-8fff-ffffffffffff-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        );
         assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
-        receipt["task_id"] = json!("local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        receipt["task_id"] = json!(
+            "local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        );
         receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b@cheapest");
         assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
         receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b@reserve");
@@ -2819,6 +3090,26 @@ mod projection_tests {
             json!({"accepted":false,"error_code":"proof_rejected\nprivate"}),
         ] {
             assert!(followup_rejection_marker(&response).is_none());
+        }
+    }
+
+    #[test]
+    fn ordinary_project_create_rejection_marker_requires_exact_negative_core_reply() {
+        let marker = "core_ordinary_project_create_rejected_idempotency_conflict";
+        assert_eq!(
+            ordinary_project_create_rejection_marker(&json!({
+                "accepted":false,"error_code":"idempotency_conflict"
+            })),
+            Some(marker.to_owned())
+        );
+        for response in [
+            json!({"accepted":true,"error_code":"idempotency_conflict"}),
+            json!({"accepted":false,"error_code":"idempotency_conflict","result":{}}),
+            json!({"accepted":false,"error_code":"permission_denied"}),
+            json!({"error_code":"idempotency_conflict"}),
+            json!({"accepted":false,"error_code":"idempotency_conflict\nprivate"}),
+        ] {
+            assert_eq!(ordinary_project_create_rejection_marker(&response), None);
         }
     }
     #[test]
@@ -3020,6 +3311,68 @@ mod projection_tests {
     }
 
     #[test]
+    fn ordinary_create_status_scope_is_independent_and_create_requires_status_scope() {
+        let inventory = json!({"schema_version":1,"projects":[],"truncated":false,
+            "ordinary_project_create_scope_allowed":false,"ordinary_project_create_status_scope_allowed":true});
+        let projected = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(projected["ordinary_project_create_scope_allowed"], false);
+        assert_eq!(
+            projected["ordinary_project_create_status_scope_allowed"],
+            true
+        );
+        let partial = json!({"schema_version":1,"projects":[],"truncated":false,
+            "ordinary_project_create_scope_allowed":true,"ordinary_project_create_status_scope_allowed":false});
+        let partial = safe_ordinary_inventory(&partial).unwrap();
+        assert_eq!(partial["ordinary_project_create_scope_allowed"], true);
+        assert_eq!(
+            partial["ordinary_project_create_status_scope_allowed"],
+            false
+        );
+    }
+
+    #[test]
+    fn ordinary_project_receipts_bind_operation_and_hide_path_fields() {
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let project = format!("shell-project-{}", "c".repeat(64));
+        let raw = json!({"schema_version":1,"operation_id":operation,"state":"completed","error_code":null,
+            "created_at_ms":10,"updated_at_ms":11,"project_id":project,"project_version":2,"identity_digest":"d".repeat(64),
+            "project_path":"PRIVATE_PATH_FIXTURE"});
+        assert!(safe_ordinary_create_receipt(&raw, operation).is_err());
+        let mut safe_raw = raw.clone();
+        safe_raw.as_object_mut().unwrap().remove("project_path");
+        let projected = safe_ordinary_create_receipt(&safe_raw, operation).unwrap();
+        assert!(!projected.to_string().contains("PRIVATE_PATH_FIXTURE"));
+        assert_eq!(projected["error_code"], Value::Null);
+        assert!(
+            safe_ordinary_create_receipt(&safe_raw, "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ordinary_project_receipts_enforce_terminal_identity_and_owner_cancelled() {
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let cancelled = json!({"schema_version":1,"operation_id":operation,"state":"rejected",
+            "error_code":"owner_cancelled","created_at_ms":10,"updated_at_ms":11});
+        assert_eq!(
+            safe_ordinary_create_receipt(&cancelled, operation).unwrap()["error_code"],
+            "owner_cancelled"
+        );
+        let mut invalid = cancelled.clone();
+        invalid["project_id"] = json!(format!("shell-project-{}", "c".repeat(64)));
+        assert!(safe_ordinary_create_receipt(&invalid, operation).is_err());
+        invalid = cancelled.clone();
+        invalid["updated_at_ms"] = json!(9);
+        assert!(safe_ordinary_create_receipt(&invalid, operation).is_err());
+        invalid = cancelled;
+        invalid["error_code"] = Value::Null;
+        assert!(safe_ordinary_create_receipt(&invalid, operation).is_err());
+        invalid["state"] = json!("core_registered");
+        invalid["error_code"] = Value::Null;
+        assert!(safe_ordinary_create_receipt(&invalid, operation).is_err());
+    }
+
+    #[test]
     fn updater_receipt_is_bounded_and_projects_only_safe_metadata() {
         let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
         let result = json!({"phase":"available","installed_modules":[{"module":"core","version":"0.0.999","path":"private"}],"available_modules":[],"restart_required":false,"observed_at_ms":20,"check_outcome":"observed"});
@@ -3099,7 +3452,9 @@ mod projection_tests {
         receipt["width"] = json!(2);
         receipt["height"] = json!(2);
         assert!(safe_ui_snapshot_receipt(&receipt, id, None).is_err());
-        receipt["image_base64"]=json!("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=");
+        receipt["image_base64"] = json!(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII="
+        );
         assert!(safe_ui_snapshot_receipt(&receipt, id, Some((navigation, generation))).is_ok());
         receipt["width"] = json!(961);
         assert!(safe_ui_snapshot_receipt(&receipt, id, None).is_err());
@@ -3152,7 +3507,9 @@ mod projection_tests {
         assert!(safe_ui_snapshot_receipt(&window_receipt, id, None).is_err());
         window_receipt["width"] = json!(1);
         window_receipt["height"] = json!(1);
-        window_receipt["image_base64"] = json!("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=");
+        window_receipt["image_base64"] = json!(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII="
+        );
         assert!(
             safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"))
                 .is_ok()

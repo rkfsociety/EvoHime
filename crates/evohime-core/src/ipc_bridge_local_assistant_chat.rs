@@ -209,9 +209,14 @@ where
 {
     let database = bridge.journal.database().lock().await;
     authorize(database.connection())?;
+    crate::ipc_bridge_local_assistant::project_create_control::schema(database.connection())?;
     let mut statement = database
         .connection()
-        .prepare("SELECT id FROM projects WHERE id LIKE 'shell-project-%' ORDER BY id LIMIT 65")
+        .prepare(
+            "SELECT p.id FROM projects p WHERE p.id LIKE 'shell-project-%'
+          AND NOT EXISTS (SELECT 1 FROM local_assistant_project_create_operations o
+            WHERE o.project_id=p.id AND o.state<>'completed') ORDER BY p.id LIMIT 65",
+        )
         .map_err(|_| "storage_failed")?;
     let mut ids = statement
         .query_map([], |row| row.get::<_, String>(0))
@@ -367,6 +372,12 @@ fn project(
     id: &str,
 ) -> Result<crate::typed_agent_handoff_contract::ProjectHandoffIdentity, &'static str> {
     if !shell_project_id(id) {
+        return Err("project_not_available");
+    }
+    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        db.connection(),
+        id,
+    )? {
         return Err("project_not_available");
     }
     let record = db

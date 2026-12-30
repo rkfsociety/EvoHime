@@ -714,6 +714,8 @@ export type ShellEvent =
   | { readonly kind: 'core-event'; readonly event: CoreEvent }
   /** Live owner-Shell admission notification, never part of Core event replay. */
   | { readonly kind: 'ordinary-chat-admitted'; readonly chatId: string }
+  /** Owner-only refresh hint after a durable project create receipt. */
+  | { readonly kind: 'ordinary-project-created' }
   | { readonly kind: 'ui-view-request'; readonly request: UiViewRequest }
   | { readonly kind: 'ui-snapshot-attest'; readonly request: UiSnapshotAttestationRequest }
   | { readonly kind: 'ui-snapshot-dispose'; readonly operationId: string; readonly viewGeneration: string | null }

@@ -21,6 +21,59 @@ fn parses_bounded_run_and_modes() {
 }
 
 #[test]
+fn ordinary_create_bridge_commands_are_typed_bounded_and_reject_extra_args() {
+    let grant = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let project = format!("shell-project-{}", "c".repeat(64));
+    assert_eq!(
+        parse_args(&["bridge", "ordinary-project-create", grant, operation].map(str::to_owned))
+            .unwrap(),
+        Command::BridgeOrdinaryProjectCreate {
+            connection_id: grant.into(),
+            operation_id: operation.into()
+        }
+    );
+    assert_eq!(
+        parse_args(&["bridge", "ordinary-create-status", grant, operation].map(str::to_owned))
+            .unwrap(),
+        Command::BridgeOrdinaryCreateStatus {
+            connection_id: grant.into(),
+            operation_id: operation.into()
+        }
+    );
+    assert!(parse_args(
+        &["bridge", "ordinary-project-create", grant, operation].map(str::to_owned)
+    )
+    .unwrap()
+    .is_local_bridge());
+    assert!(
+        parse_args(&["bridge", "ordinary-create-status", grant, operation].map(str::to_owned))
+            .unwrap()
+            .is_local_bridge()
+    );
+    for args in [
+        vec![
+            "bridge",
+            "ordinary-project-create",
+            grant,
+            operation,
+            "secret",
+        ],
+        vec!["bridge", "ordinary-create-status", grant, "not-uuid"],
+        vec![
+            "bridge",
+            "ordinary-create-status",
+            grant,
+            operation,
+            "--project",
+            &project,
+        ],
+    ] {
+        assert!(parse_args(&args.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err());
+    }
+}
+
+#[test]
 fn parses_read_only_run_controls() {
     for (name, expected) in [
         (

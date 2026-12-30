@@ -15,6 +15,8 @@ const id='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const profileId='12345678-1234-4234-8234-123456789abc'
 const proposal='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const lostProposal='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const projectCancelled='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const projectUncertain='99999999-9999-4999-8999-999999999999'
 const followupProofDenied='11111111-1111-4111-8111-111111111111'
 const followupStale='22222222-2222-4222-8222-222222222222'
 const followupStorageUnknown='33333333-3333-4333-8333-333333333333'
@@ -128,6 +130,11 @@ const followupFile=path.join(__dirname,'followup.json')
 const chatLifecycleFile=path.join(__dirname,'chat-lifecycle.json')
 const chatManagementFlag=path.join(__dirname,'owner-chat-management')
 const chatDeletionFlag=path.join(__dirname,'owner-chat-deletion')
+const ordinaryCreateFlag=path.join(__dirname,'owner-ordinary-create')
+const ordinaryCreateStatusFlag=path.join(__dirname,'owner-ordinary-create-status')
+const ordinaryCreateOfflineFlag=path.join(__dirname,'owner-ordinary-create-offline')
+const ordinaryCreateDenyFlag=path.join(__dirname,'owner-ordinary-create-deny')
+const ordinaryCreateFile=path.join(__dirname,'ordinary-create.json')
 const viewFile=path.join(__dirname,'views.json')
 const gateFile=path.join(__dirname,'signed-gate.txt')
 // Reproduce Core's shared signed-operation admission boundary.
@@ -265,7 +272,21 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE',...(fs.existsSync(ordinaryCreateFlag)?{project_version:3}:{})}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),...(fs.existsSync(ordinaryCreateStatusFlag)?{ordinary_project_create_status_scope_allowed:!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(fs.existsSync(ordinaryCreateFlag)?{ordinary_project_create_scope_allowed:!fs.existsSync(ordinaryCreateOfflineFlag)&&!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+}else if(argv[0]==='bridge'&&argv[1]==='ordinary-project-create'&&argv[2]==='${id}'&&argv.length===4){
+  const data=JSON.parse(input);validateKey(data.private_key_pkcs8_hex);admit();log();if(!fs.existsSync(ordinaryCreateFlag)||fs.existsSync(ordinaryCreateOfflineFlag)||fs.existsSync(ordinaryCreateDenyFlag)||data.schema_version!==1||Object.keys(data).sort().join(',')!=='private_key_pkcs8_hex,project_name,project_path_intent,schema_version')process.exit(7)
+  const operation_id=argv[3],request_digest=crypto.createHash('sha256').update(JSON.stringify({schema_version:data.schema_version,operation_id,project_path_intent:data.project_path_intent,project_name:data.project_name}),'utf8').digest('hex')
+  const records=fs.existsSync(ordinaryCreateFile)?JSON.parse(fs.readFileSync(ordinaryCreateFile,'utf8')):{}
+  if(records[operation_id]){if(records[operation_id].request_digest!==request_digest){process.stderr.write('core_ordinary_project_create_rejected_idempotency_conflict\\n');process.exit(7)}console.log(JSON.stringify(records[operation_id].receipt));process.exit(0)}
+  const receipt=data.project_path_intent==='C:/cancelled'?{schema_version:1,operation_id,state:'rejected',error_code:'owner_cancelled',created_at_ms:10,updated_at_ms:11}:
+    data.project_path_intent==='C:/uncertain'?{schema_version:1,operation_id,state:'unknown',error_code:'owner_outcome_unknown',created_at_ms:10,updated_at_ms:12}:
+    {schema_version:1,operation_id,state:'completed',error_code:null,created_at_ms:10,updated_at_ms:11,project_id:'shell-project-'+'f'.repeat(64),project_version:1,identity_digest:'${revision}'}
+  records[operation_id]={request_digest,receipt};fs.writeFileSync(ordinaryCreateFile,JSON.stringify(records));
+  if(data.project_path_intent==='C:/uncertain')process.exit(7)
+  console.log(JSON.stringify(receipt))
+}else if(argv[0]==='bridge'&&argv[1]==='ordinary-create-status'&&argv[2]==='${id}'&&argv.length===4){
+  validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||!fs.existsSync(ordinaryCreateStatusFlag)||fs.existsSync(ordinaryCreateDenyFlag)||!fs.existsSync(ordinaryCreateFile))process.exit(7)
+  const records=JSON.parse(fs.readFileSync(ordinaryCreateFile,'utf8')),record=records[argv[3]];if(!record)process.exit(7);console.log(JSON.stringify(record.receipt))
 }else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='schedule-inventory'&&argv[2]==='${id}'&&argv[3]==='--project'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[4]!=='other-project')process.exit(7)
   const schedule={schedule_id:'schedule-1',definition_id:'definition-1',definition_revision:1,expected_revision:'${revision}',enabled:true,kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false,path:'PRIVATE_PATH_FIXTURE'}
@@ -516,6 +537,55 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(ordinary.ordinary_route_catalog.selection_available,false)
     assert.equal(ordinary.ordinary_route_catalog.routes[0].model,'qwen/qwen4-35b')
     assert(!JSON.stringify(ordinary.ordinary_route_catalog).includes('PRIVATE_SECRET_FIXTURE'))
+    assert(!(await rpc('tools/list')).result.tools.some(row=>['ordinary_project_create','ordinary_create_status'].includes(row.name)))
+    await writeFile(join(root,'owner-ordinary-create'),'owner create handler capability')
+    const createOnlyInventory=(await tool('project_inventory')).value
+    assert.equal(createOnlyInventory.ordinary_project_create_scope_allowed,true)
+    assert.equal(createOnlyInventory.ordinary_project_create_status_scope_allowed,undefined)
+    assert(!(await rpc('tools/list')).result.tools.some(row=>['ordinary_project_create','ordinary_create_status'].includes(row.name)))
+    await writeFile(join(root,'owner-ordinary-create-status'),'owner exact receipt scope')
+    const createInventory=(await tool('project_inventory')).value
+    assert.equal(createInventory.ordinary_project_create_scope_allowed,true)
+    assert.equal(createInventory.ordinary_project_create_status_scope_allowed,true)
+    const createTools=(await rpc('tools/list')).result.tools.map(row=>row.name)
+    assert(createTools.includes('ordinary_project_create'));assert(createTools.includes('ordinary_create_status'))
+    const createdProject=(await tool('ordinary_project_create',{operation_id:lostProposal,project_path_intent:'C:/authorized/work',project_name:'Test'})).value
+    assert.equal(createdProject.state,'completed');assert.equal(createdProject.project_version,1)
+    assert.equal(JSON.stringify(createdProject).includes('C:/authorized/work'),false)
+    assert.equal(createdProject.project_path,undefined);assert.equal(createdProject.path,undefined)
+    const createdProjectStatus=(await tool('ordinary_create_status',{operation_id:lostProposal})).value
+    assert.equal(createdProjectStatus.project_id,createdProject.project_id);assert.equal(createdProjectStatus.state,'completed')
+    assert.equal(createdProjectStatus.path,undefined);assert.equal(createdProjectStatus.project_path,undefined)
+    const changedIntent=await tool('ordinary_project_create',{operation_id:lostProposal,project_path_intent:'C:/changed/work',project_name:'Test'})
+    assert.equal(changedIntent.isError,true);assert.equal(changedIntent.value.outcome,'request_rejected')
+    assert.equal(changedIntent.value.error,'idempotency_conflict');assert.equal(changedIntent.value.operation_id,lostProposal)
+    assert.equal(changedIntent.value.next,undefined);assert.equal(changedIntent.value.project_id,undefined)
+    assert.equal(changedIntent.value.path,undefined);assert.equal(changedIntent.value.project_path,undefined)
+    assert.equal((await tool('ordinary_create_status',{operation_id:projectCancelled,project_id:ordinaryId})).rpcError,-32602)
+    const cancelledProject=(await tool('ordinary_project_create',{operation_id:projectCancelled,project_path_intent:'C:/cancelled',project_name:'Cancelled'})).value
+    assert.equal(cancelledProject.state,'rejected');assert.equal(cancelledProject.error_code,'owner_cancelled')
+    const uncertainProject=await tool('ordinary_project_create',{operation_id:projectUncertain,project_path_intent:'C:/uncertain',project_name:'Uncertain'})
+    assert.equal(uncertainProject.isError,true);assert.equal(uncertainProject.value.outcome,'unconfirmed')
+    assert.equal(uncertainProject.value.operation_id,projectUncertain);assert.equal(uncertainProject.value.next,'ordinary_create_status')
+    const unknownProject=(await tool('ordinary_create_status',{operation_id:projectUncertain})).value
+    assert.equal(unknownProject.state,'unknown');assert.equal(unknownProject.error_code,'owner_outcome_unknown')
+    await writeFile(join(root,'owner-ordinary-create-offline'),'simulate owner shell offline')
+    const offlineInventory=(await tool('project_inventory')).value
+    assert.equal(offlineInventory.ordinary_project_create_scope_allowed,false)
+    assert.equal(offlineInventory.ordinary_project_create_status_scope_allowed,true)
+    const offlineTools=(await rpc('tools/list')).result.tools.map(row=>row.name)
+    assert(!offlineTools.includes('ordinary_project_create'));assert(offlineTools.includes('ordinary_create_status'))
+    const offlineCancelled=(await tool('ordinary_create_status',{operation_id:projectCancelled})).value
+    assert.equal(offlineCancelled.state,'rejected');assert.equal(offlineCancelled.error_code,'owner_cancelled')
+    await rm(join(root,'owner-ordinary-create-offline'))
+    await writeFile(join(root,'owner-ordinary-create-deny'),'simulate revoked create and status scope')
+    const deniedInventory=(await tool('project_inventory')).value
+    assert.equal(deniedInventory.ordinary_project_create_scope_allowed,false)
+    assert.equal(deniedInventory.ordinary_project_create_status_scope_allowed,false)
+    assert.equal((await tool('ordinary_project_create',{operation_id:projectUncertain,project_path_intent:'C:/denied',project_name:'Denied'})).rpcError,-32602)
+    assert.equal((await tool('ordinary_create_status',{operation_id:projectCancelled})).rpcError,-32602)
+    await rm(join(root,'owner-ordinary-create-deny'))
+    await tool('project_inventory')
     const beforeTaskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
     assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',mode:'write'})).rpcError,-32602)
     assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',

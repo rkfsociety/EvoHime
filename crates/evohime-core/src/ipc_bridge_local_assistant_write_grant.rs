@@ -110,6 +110,12 @@ fn current_project(
     if !native_project_id(id) {
         return Err("project_not_available");
     }
+    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        db.connection(),
+        id,
+    )? {
+        return Err("project_not_available");
+    }
     let project = db
         .get_project(id)
         .map_err(|_| "storage_failed")?

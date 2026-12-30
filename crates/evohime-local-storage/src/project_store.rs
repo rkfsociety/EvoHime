@@ -81,22 +81,89 @@ impl LocalDatabase {
                 ));
             }
         } else {
-            if expected_version != 0
-                || self
-                    .get_project_by_workspace_path(workspace_path)?
-                    .is_some()
-            {
+            if expected_version != 0 {
                 return Err(StorageError::InvalidInput(
-                    "workspace already registered or stale shell project".into(),
+                    "stale shell project create".into(),
                 ));
             }
-            self.connection.execute(
-                "INSERT INTO projects(id,title,workspace_path,source_ref) VALUES (?1,?2,?3,?4)",
-                rusqlite::params![id, title, workspace_path, directory_fingerprint],
-            )?;
+            self.create_shell_project_idempotent(id, title, workspace_path, directory_fingerprint)?;
         }
         self.get_project(id)?
             .ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
+    }
+
+    /// Creates a native Shell project once, or returns the identical record on
+    /// an exact replay. The caller must validate the authenticated owner
+    /// confirmation and canonical directory fingerprint before calling this.
+    /// This operation never renames, repoints, or overwrites a legacy project.
+    ///
+    /// # Errors
+    /// Returns an input error when the ID or workspace is already bound to a
+    /// different project, the supplied identity is malformed, or storage fails.
+    pub fn create_shell_project_idempotent(
+        &self,
+        id: &str,
+        title: &str,
+        workspace_path: &str,
+        directory_fingerprint: &str,
+    ) -> Result<ProjectRecord, StorageError> {
+        let project_prefix = "shell-project-";
+        let Some(project_digest) = id.strip_prefix(project_prefix) else {
+            return Err(StorageError::InvalidInput(
+                "invalid shell project identity".into(),
+            ));
+        };
+        if !id.starts_with("shell-project-")
+            || project_digest.len() != 64
+            || !project_digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+            || title.is_empty()
+            || title.chars().count() > 120
+            || title.trim() != title
+            || title.chars().any(char::is_control)
+            || workspace_path.is_empty()
+            || workspace_path.len() > 1024
+            || workspace_path.chars().any(char::is_control)
+            || !std::path::Path::new(workspace_path).is_absolute()
+            || id
+                != format!(
+                    "shell-project-{}",
+                    crate::device_hub_store::sha256_hex(
+                        workspace_path.to_lowercase().replace('\\', "/").as_bytes()
+                    )
+                )
+            || !directory_fingerprint.starts_with("shell-native-directory:v1:")
+            || directory_fingerprint.len() != "shell-native-directory:v1:".len() + 64
+            || !directory_fingerprint["shell-native-directory:v1:".len()..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        {
+            return Err(StorageError::InvalidInput(
+                "invalid shell project identity".into(),
+            ));
+        }
+        self.connection.execute(
+            "INSERT INTO projects(id,title,workspace_path,source_ref)
+             SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (
+                 SELECT 1 FROM projects WHERE workspace_path=?3 OR id=?1
+             ) ON CONFLICT(id) DO NOTHING",
+            rusqlite::params![id, title, workspace_path, directory_fingerprint],
+        )?;
+        let Some(record) = self.get_project(id)? else {
+            return Err(StorageError::InvalidInput(
+                "workspace already registered".into(),
+            ));
+        };
+        if record.title != title
+            || record.workspace_path != workspace_path
+            || record.source_ref.as_deref() != Some(directory_fingerprint)
+        {
+            return Err(StorageError::InvalidInput(
+                "shell project identity conflict".into(),
+            ));
+        }
+        Ok(record)
     }
 
     /// Loads a project by ID, returning `None` when it is absent.

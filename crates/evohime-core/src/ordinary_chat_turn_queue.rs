@@ -370,6 +370,14 @@ fn followup_lineage_valid(db: &Connection, turn: &Turn) -> bool {
     })
 }
 fn same_project(db: &LocalDatabase, turn: &Turn) -> bool {
+    if !crate::ipc_bridge_local_assistant::project_create_control::project_admitted(
+        db.connection(),
+        &turn.project_id,
+    )
+    .unwrap_or(false)
+    {
+        return false;
+    }
     db.get_project(&turn.project_id)
         .ok()
         .flatten()

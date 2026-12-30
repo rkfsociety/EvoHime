@@ -10,7 +10,7 @@ import {
   shellProjectId,
   WorkspaceStore
 } from '../src/main/workspace-store'
-import { WorkspaceService, type ConfigureProjectRequest, type RegisterProjectRequest } from '../src/main/workspace-service'
+import { ownerSafeLocalPath, WorkspaceService, type ConfigureProjectRequest, type OwnerProjectCreateCommitRequest, type OwnerProjectCreateLease, type RegisterProjectRequest } from '../src/main/workspace-service'
 
 const directories: string[] = []
 
@@ -18,6 +18,15 @@ afterEach(() => {
   for (const directory of directories.splice(0, directories.length)) {
     rmSync(directory, { recursive: true, force: true })
   }
+})
+
+describe('ownerSafeLocalPath', () => {
+  it('accepts Windows drive paths and rejects device, UNC, and alternate stream paths', () => {
+    expect(ownerSafeLocalPath('C:\\Users\\Owner\\Evo', 'win32')).toBe(true)
+    expect(ownerSafeLocalPath('C:\\Users\\Owner\\Evo:stream', 'win32')).toBe(false)
+    expect(ownerSafeLocalPath('\\\\server\\share\\Evo', 'win32')).toBe(false)
+    expect(ownerSafeLocalPath('\\\\?\\C:\\Users\\Owner\\Evo', 'win32')).toBe(false)
+  })
 })
 
 function newStore(): { store: WorkspaceStore; file: string } {
@@ -229,6 +238,13 @@ describe('workspace store', () => {
     expect(reopened.read().recent[0]).toMatchObject({path:'C:\\work\\repo',permissionMode:'full'})
   })
 
+  it('clears stale owner-create identity on an unverified picker selection', () => {
+    const {store} = newStore()
+    store.selectOwnerConfirmed('C:\\work\\repo', 'windows:1:2:3:4:5')
+    store.select('C:\\work\\repo', null)
+    expect(store.read().recent[0]?.ownerDirectoryIdentity).toBeUndefined()
+  })
+
   it('keeps the recent list unique, ordered and bounded', () => {
     const { store } = newStore()
     for (let index = 0; index < MAX_RECENT_WORKSPACES + 5; index += 1) {
@@ -242,6 +258,15 @@ describe('workspace store', () => {
     // Case-insensitive on Windows: the same folder must not appear twice.
     const lowered = state.recent.map((entry) => entry.path.toLowerCase())
     expect(new Set(lowered).size).toBe(lowered.length)
+  })
+
+  it('rejects an owner-confirmed folder when the bounded list is full without evicting', () => {
+    const {store}=newStore()
+    const root=process.platform==='win32'?'C:\\work':'/work'
+    for (let index=0; index<MAX_RECENT_WORKSPACES; index+=1) store.select(`${root}/repo-${index}`)
+    const before=store.read().recent.map(entry=>entry.path)
+    expect(store.selectOwnerConfirmed(`${root}/new-repo`,'unix:1:2:3:4')).toBe(false)
+    expect(store.read().recent.map(entry=>entry.path)).toEqual(before)
   })
 
   it('persists a permission mode independently for each workspace', () => {
@@ -341,12 +366,14 @@ describe('workspace service', () => {
   })
 
   it('records the picked folder and reports it as available', async () => {
-    const service = newService('C:\\work\\repo', ['C:\\work\\repo'])
+    const {store} = newStore()
+    const service = new WorkspaceService({store, chooseDirectory:async()=> 'C:\\work\\repo', isDirectory:()=>true})
     const result = await service.pick()
 
     expect(result.cancelled).toBe(false)
     expect(result.selection.selected).toBe('C:\\work\\repo')
     expect(result.selection.options[0]).toMatchObject({ path: 'C:\\work\\repo', available: true })
+    expect(store.read().recent[0]?.ownerDirectoryIdentity).toBeUndefined()
   })
 
   it('leaves the selection untouched when the dialog is cancelled', async () => {
@@ -413,6 +440,104 @@ describe('project reference folders', () => {
 
 
 describe('native Core project registration', () => {
+  it('does not restore forgotten membership from a completed historical receipt', async () => {
+    const {store} = newStore()
+    const path = realpathSync(mkdtempSync(join(tmpdir(), 'eva-forgotten-completed-project-')))
+    directories.push(path)
+    const service = new WorkspaceService({store,chooseDirectory:async()=>path})
+    await service.pick()
+    service.forget(path)
+    const historical = {
+      connectionId:'local-assistant-11111111-1111-4111-8111-111111111111', grantRevision:1,
+      operationId:'22222222-2222-4222-8222-222222222222', requestDigest:'a'.repeat(64),
+      pathIntent:path, projectName:'Evo', generation:'generation', lease:'33333333-3333-4333-8333-333333333333',
+      expiresAt:Date.now()+10_000, state:'completed', workspacePath:path, canonicalPath:path,
+      directoryIdentity:'unix:1:2:3:4', projectId:shellProjectId(path), projectTitle:'Evo',
+      projectVersion:1, identityDigest:'b'.repeat(64)
+    } as unknown as OwnerProjectCreateLease
+    expect(await service.reconcileOwnerProjectReceipt(historical,()=>true)).toBeNull()
+    expect(store.read().recent).toEqual([])
+  })
+
+  it('creates through the exact remembered native-picker path and preserves owner membership', async () => {
+    const {store} = newStore()
+    const primary = realpathSync(mkdtempSync(join(tmpdir(), 'eva-owner-project-create-')))
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'eva-owner-project-outside-')))
+    directories.push(primary, outside)
+    const service = new WorkspaceService({store,chooseDirectory:async()=>primary})
+    await service.pick()
+    const lease = (path: string, name: string) => ({ connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',
+      grantRevision:1, operationId:'22222222-2222-4222-8222-222222222222', pathIntent:path, projectName:name,
+      requestDigest:'a'.repeat(64),
+      generation:'generation', lease:'33333333-3333-4333-8333-333333333333', expiresAt:Date.now()+10_000, state:'leased' as const })
+    const commit = vi.fn(async (request: OwnerProjectCreateCommitRequest) => ({
+      projectId:shellProjectId(request.workspacePath), title:'Created project', version:1, identityDigest:'d'.repeat(64),
+      canonicalPath:request.canonicalPath, directoryIdentity:request.directoryIdentity
+    }))
+    expect(await service.registerOwnerConfirmedProject(lease(outside,'Outside'), commit, () => true))
+      .toEqual({outcome:'owner_path_unavailable'})
+    expect(commit).not.toHaveBeenCalled()
+    const result = await service.registerOwnerConfirmedProject(lease(primary,'Created project'), commit, () => true)
+    expect(result).toMatchObject({outcome:'registered',canonicalPath:primary,directoryIdentity:expect.any(String),binding:{
+      projectId:shellProjectId(primary),title:'Created project',version:1,identityDigest:'d'.repeat(64)
+    }})
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({workspacePath:primary,
+      connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',grantRevision:1,
+      operationId:'22222222-2222-4222-8222-222222222222'}))
+    expect(service.registeredProject(primary)).toMatchObject({projectId:shellProjectId(primary),version:1})
+  })
+
+  it('does not persist Shell membership when owner lease expires during Core registration', async () => {
+    const {store}=newStore()
+    const primary=realpathSync(mkdtempSync(join(tmpdir(),'eva-owner-create-expired-')))
+    directories.push(primary)
+    const service=new WorkspaceService({store,chooseDirectory:async()=>primary})
+    await service.pick()
+    let current=true
+    const lease = {connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',grantRevision:1,
+      operationId:'22222222-2222-4222-8222-222222222222',pathIntent:primary,projectName:'Expired',generation:'generation',
+      requestDigest:'a'.repeat(64),
+      lease:'33333333-3333-4333-8333-333333333333',expiresAt:Date.now()+10_000,state:'leased' as const}
+    const commit=vi.fn(async (request:OwnerProjectCreateCommitRequest)=>{
+      current=false
+      return {projectId:shellProjectId(request.workspacePath),title:'Expired',version:1,identityDigest:'e'.repeat(64),
+        canonicalPath:request.canonicalPath,directoryIdentity:request.directoryIdentity}
+    })
+    expect(await service.registerOwnerConfirmedProject(lease,commit,()=>current)).toBeNull()
+    expect(service.registeredProject(primary)).toBeUndefined()
+  })
+
+  it('reconciles a durable Core receipt after the first lease expires without registering again', async () => {
+    const {store}=newStore()
+    const primary=realpathSync(mkdtempSync(join(tmpdir(),'eva-owner-create-reconcile-')))
+    directories.push(primary)
+    const service=new WorkspaceService({store,chooseDirectory:async()=>primary})
+    await service.pick()
+    let current=true
+    const commit=vi.fn(async (request:OwnerProjectCreateCommitRequest)=>{
+      current=false
+      return {projectId:shellProjectId(request.workspacePath),title:'Evo',version:1,identityDigest:'f'.repeat(64),
+        canonicalPath:request.canonicalPath,directoryIdentity:request.directoryIdentity}
+    })
+    const lease={connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',grantRevision:1,
+      operationId:'22222222-2222-4222-8222-222222222222',pathIntent:primary,projectName:'Evo',generation:'generation-1',
+      requestDigest:'a'.repeat(64),
+      lease:'33333333-3333-4333-8333-333333333333',expiresAt:Date.now()+10_000,state:'leased' as const}
+    expect(await service.registerOwnerConfirmedProject(lease,commit,()=>current)).toBeNull()
+    expect(service.registeredProject(primary)).toBeUndefined()
+    const commitRequest=commit.mock.calls[0]?.[0]
+    if (!commitRequest) throw new Error('missing Core commit request')
+    current=true
+    const reconcile={...lease,generation:'generation-2',lease:'44444444-4444-4444-8444-444444444444',
+      state:'core_registered' as const,workspacePath:primary,canonicalPath:commitRequest.canonicalPath,
+      directoryIdentity:commitRequest.directoryIdentity,projectId:shellProjectId(primary),projectTitle:'Evo',
+      projectVersion:1,identityDigest:'f'.repeat(64)}
+    expect(await service.reconcileOwnerProjectReceipt(reconcile,()=>current)).toMatchObject({
+      outcome:'registered',binding:{projectId:shellProjectId(primary),title:'Evo',version:1,identityDigest:'f'.repeat(64)}
+    })
+    expect(commit).toHaveBeenCalledTimes(1)
+  })
+
   it('reconciles explicitly saved legacy projects without reopening settings or changing their permissions', async () => {
     const {store}=newStore()
     const first = realpathSync(mkdtempSync(join(tmpdir(), 'eva-legacy-project-')))

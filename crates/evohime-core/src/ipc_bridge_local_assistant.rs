@@ -19,6 +19,8 @@ mod chat_lifecycle;
 mod followup_control;
 #[path = "ipc_bridge_local_assistant_lifecycle.rs"]
 mod lifecycle;
+#[path = "ipc_bridge_local_assistant_project_create.rs"]
+pub(super) mod project_create_control;
 #[path = "ipc_bridge_local_assistant_tasks.rs"]
 mod schedule_control;
 #[path = "ipc_bridge_local_assistant_snapshot.rs"]
@@ -143,6 +145,13 @@ struct GrantScope {
     allow_chat_management: bool,
     #[serde(default, alias = "d", skip_serializing_if = "app_updates_disabled")]
     allow_chat_deletion: bool,
+    #[serde(
+        default,
+        rename = "c",
+        alias = "allow_project_create",
+        skip_serializing_if = "app_updates_disabled"
+    )]
+    allow_project_create: bool,
 }
 fn app_updates_disabled(value: &bool) -> bool {
     !*value
@@ -180,6 +189,8 @@ struct ApproveRequest {
     allow_chat_management: bool,
     #[serde(default)]
     allow_chat_deletion: bool,
+    #[serde(default)]
+    allow_project_create: bool,
 }
 
 // Scope updates must explicitly select the new category combination. The
@@ -209,6 +220,8 @@ struct UpdateScopeRequest {
     allow_chat_management: bool,
     #[serde(default)]
     allow_chat_deletion: bool,
+    #[serde(default)]
+    allow_project_create: bool,
 }
 
 impl From<UpdateScopeRequest> for ApproveRequest {
@@ -226,6 +239,7 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_ui_window_snapshot: value.allow_ui_window_snapshot,
             allow_chat_management: value.allow_chat_management,
             allow_chat_deletion: value.allow_chat_deletion,
+            allow_project_create: value.allow_project_create,
         }
     }
 }
@@ -436,6 +450,7 @@ fn project_scope(
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
+        allow_project_create: false,
     })
 }
 
@@ -453,6 +468,7 @@ fn inventory_scope() -> GrantScope {
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
+        allow_project_create: false,
     }
 }
 
@@ -473,6 +489,7 @@ fn all_projects_scope() -> GrantScope {
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
+        allow_project_create: false,
     }
 }
 
@@ -496,6 +513,7 @@ fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
             "s": scope.allow_ordinary_task_selected, "i": scope.allow_ui_snapshot,
             "w": scope.allow_ui_window_snapshot,
             "m": scope.allow_chat_management, "d": scope.allow_chat_deletion,
+            "c": scope.allow_project_create,
         }))
         .map_err(|_| "storage_failed")?
     } else {
@@ -518,7 +536,8 @@ fn approved_scope(
         || input.allow_ui_snapshot
         || input.allow_ui_window_snapshot
         || input.allow_chat_management
-        || input.allow_chat_deletion)
+        || input.allow_chat_deletion
+        || input.allow_project_create)
         && !input.scope_kind.has_all_projects())
         || (input.allow_chat_management && !input.allow_ordinary_tasks)
         || (input.allow_ordinary_task_selected && !input.allow_ordinary_tasks)
@@ -546,6 +565,7 @@ fn approved_scope(
             scope.allow_ui_window_snapshot = input.allow_ui_window_snapshot;
             scope.allow_chat_management = input.allow_chat_management;
             scope.allow_chat_deletion = input.allow_chat_deletion;
+            scope.allow_project_create = input.allow_project_create;
             Ok(scope)
         }
         GrantScopeKind::FullControl => Err("invalid_request"),
@@ -727,6 +747,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
                 && !scope.allow_ui_window_snapshot
                 && !scope.allow_chat_management
                 && !scope.allow_chat_deletion
+                && !scope.allow_project_create
                 && valid_hex(&scope.binding_digest, 32)
                 && !scope.project_id.is_empty()
                 && scope.project_id.len() <= 128
@@ -776,6 +797,7 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "allow_ui_window_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_window_snapshot),
         "allow_chat_management":scope.as_ref().is_some_and(|value|value.allow_chat_management),
         "allow_chat_deletion":scope.as_ref().is_some_and(|value|value.allow_chat_deletion),
+        "allow_project_create":scope.as_ref().is_some_and(|value|value.allow_project_create),
     }))
 }
 
@@ -796,6 +818,7 @@ fn public_pairing_projection(
         fields.remove("allow_ui_window_snapshot");
         fields.remove("allow_chat_management");
         fields.remove("allow_chat_deletion");
+        fields.remove("allow_project_create");
     }
     Ok(value)
 }
@@ -1301,6 +1324,7 @@ fn owner_proposal_target(
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
         allow_chat_deletion: false,
+        allow_project_create: false,
     })
 }
 
@@ -2294,7 +2318,87 @@ impl IpcBridge {
                 );
                 result["chat_management_scope_allowed"] = json!(scope.allow_chat_management);
                 result["chat_deletion_scope_allowed"] = json!(scope.allow_chat_deletion);
+                result["ordinary_project_create_status_scope_allowed"] =
+                    json!(scope.allow_project_create);
+                result["ordinary_project_create_scope_allowed"] =
+                    json!(scope.allow_project_create && project_create_control::owner_ready());
                 Ok(result)
+            }
+            ("cli", "local_bridge.ordinary_project_create") => {
+                let input: project_create_control::CreateRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let digest = project_create_control::request_digest(&input)?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_project_create {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation: "local_bridge.ordinary_project_create",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &digest,
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                project_create_control::submit(self, &record, &input, &digest).await
+            }
+            ("cli", "local_bridge.ordinary_project_create_status") => {
+                let input: project_create_control::StatusRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if input.schema_version != 1 || !valid_proposal_id(&input.operation_id) {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    load_active_connection(
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
+                    )?
+                };
+                let now = crate::task_memory::now_millis() as i64;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_project_create {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation: "local_bridge.ordinary_project_create_status",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: "",
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                project_create_control::status(self, &record, &input.operation_id).await
             }
             ("cli", "local_bridge.control_task_submit") => {
                 let input: OrdinaryTaskRequest =
@@ -2657,6 +2761,39 @@ impl IpcBridge {
                     selected_seed_negotiated(client),
                 )
                 .await
+            }
+            ("shell", "local_bridge.owner_project_create_poll") => {
+                if !client.has_capability("ordinary_project_create_queue")
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                    || !request.payload.is_empty()
+                {
+                    return Err("invalid_request");
+                }
+                project_create_control::owner_poll(self, &client.connection_generation).await
+            }
+            ("shell", "local_bridge.owner_project_create_commit") => {
+                if !client.has_capability("ordinary_project_create_queue")
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                {
+                    return Err("invalid_request");
+                }
+                let input: project_create_control::OwnerCommit =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                project_create_control::owner_commit(self, &client.connection_generation, input)
+                    .await
+            }
+            ("shell", "local_bridge.owner_project_create_ack") => {
+                if !client.has_capability("ordinary_project_create_queue")
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                {
+                    return Err("invalid_request");
+                }
+                let input: project_create_control::OwnerAck =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                project_create_control::owner_ack(self, &client.connection_generation, input).await
             }
             (
                 "cli",
@@ -3575,6 +3712,7 @@ mod tests {
             allow_ui_window_snapshot: false,
             allow_chat_management: false,
             allow_chat_deletion: false,
+            allow_project_create: false,
         }
     }
     fn db() -> rusqlite::Connection {
@@ -3592,6 +3730,7 @@ mod tests {
         assert!(!decoded.allow_ui_snapshot);
         let mut explicit = legacy;
         explicit.allow_ui_snapshot = true;
+        explicit.allow_project_create = true;
         let encoded = encode_scope(&explicit).unwrap();
         let recovered: GrantScope = serde_json::from_str(&encoded).unwrap();
         assert!(recovered.allow_ui_snapshot);
@@ -3615,16 +3754,24 @@ mod tests {
         maximal.allow_ui_window_snapshot = true;
         maximal.allow_chat_management = true;
         maximal.allow_chat_deletion = true;
+        maximal.allow_project_create = true;
         let encoded = encode_scope(&maximal).unwrap();
         assert!(encoded.len() <= 256);
         assert!(encoded.contains("\"g\":true"));
         assert!(encoded.contains("\"s\":true"));
         assert!(encoded.contains("\"i\":true"));
+        assert!(encoded.contains("\"c\":true"));
         assert!(!encoded.contains("allow_global_autonomy"));
         assert_eq!(
             serde_json::from_str::<GrantScope>(&encoded).unwrap(),
             maximal
         );
+        let update: UpdateScopeRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
+            "allow_project_create":true
+        }))
+        .unwrap();
+        assert!(ApproveRequest::from(update).allow_project_create);
     }
 
     #[test]
@@ -3739,7 +3886,8 @@ mod tests {
         let mut input: ApproveRequest = serde_json::from_value(json!({
             "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
             "allow_ordinary_tasks":true,"allow_app_updates":true,"allow_ui_snapshot":true,
-            "allow_ui_window_snapshot":true,"allow_chat_management":true,"allow_chat_deletion":true
+            "allow_ui_window_snapshot":true,"allow_chat_management":true,"allow_chat_deletion":true,
+            "allow_project_create":true
         }))
         .unwrap();
         assert!(
@@ -3755,6 +3903,11 @@ mod tests {
             serde_json::from_str::<GrantScope>(&encoded)
                 .unwrap()
                 .allow_ordinary_task_selected
+        );
+        assert!(
+            serde_json::from_str::<GrantScope>(&encoded)
+                .unwrap()
+                .allow_project_create
         );
         let database = db();
         let kp = key();
@@ -3776,6 +3929,10 @@ mod tests {
         assert!(public_pairing_projection(&record, 12)
             .unwrap()
             .get("allow_ordinary_task_selected")
+            .is_none());
+        assert!(public_pairing_projection(&record, 12)
+            .unwrap()
+            .get("allow_project_create")
             .is_none());
         input.allow_ordinary_tasks = false;
         input.allow_chat_management = false;

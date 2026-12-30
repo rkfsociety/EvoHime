@@ -197,7 +197,7 @@ function configureProjectReferences(client: CorePipeClient, request: ConfigurePr
 
 /** Native-picker registration has a request-specific acknowledgement.
  * It cannot be invoked through generic core.workspaceSets. */
-function registerCoreProject(client: CorePipeClient, request: RegisterProjectRequest): Promise<CoreProjectBinding> {
+export function registerCoreProject(client: CorePipeClient, request: RegisterProjectRequest): Promise<CoreProjectBinding> {
   const requestId = randomUUID()
   if (client.state.connection !== 'connected') return Promise.reject(new Error('project-registration-unavailable'))
   return new Promise((resolve, reject) => {

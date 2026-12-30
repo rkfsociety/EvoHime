@@ -218,7 +218,7 @@ export function ProjectSidebar({
 
   useEffect(() => {
     void loadProjects()
-  }, [loadProjects])
+  }, [loadProjects, revision])
 
   const loadChats = useCallback(async () => {
     if (!api) return
