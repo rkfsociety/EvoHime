@@ -547,7 +547,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(cities.some(city => city.clusters.length >= 6)).toBe(true)
     const phaseCity = cities.find(city => new Set(city.clusters.map(cluster =>
       Math.round(Math.hypot((cluster.x - city.centerX) / (city.orbitStretch?.x ?? 1),
-        (cluster.y - city.centerY) / (city.orbitStretch?.y ?? 1)))).size > 1)
+        (cluster.y - city.centerY) / (city.orbitStretch?.y ?? 1))))).size > 1)
     expect(phaseCity).toBeDefined()
     const phaseStart = phaseCity!.clusters.map(cluster => cluster.angle)
     const phaseTurn = rotateCosmicSectors(phaseCity!, Math.PI / 4)

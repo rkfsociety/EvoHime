@@ -2,6 +2,7 @@
 // Только stdio: никакого сетевого listener, shell, сырых инструментов или ключей в аргументах.
 import { projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
 import { loadLocalAssistantIdentity } from './local-assistant-credential.mjs'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { isAbsolute, basename, dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'

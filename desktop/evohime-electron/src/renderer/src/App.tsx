@@ -134,6 +134,10 @@ function AppContent(): React.JSX.Element {
   const [hiveHeaderProject, setHiveHeaderProject] = useState<{ readonly name: string; readonly path: string } | null>(null)
   const [hiveChatRequested, setHiveChatRequested] = useState(false)
   const [chatId, setChatId] = useState<string | null>(null)
+  const openPersonalChatRef = useRef<(() => void) | null>(null)
+  const registerOpenPersonalChat = useCallback((open: (() => void) | null) => {
+    openPersonalChatRef.current = open
+  }, [])
   const chatLifecycleGuardRef = useRef<(id: string) => boolean>(() => true)
   const [contextSelection, setContextSelection] = useState<{chatId:string|null;workspace:string|null;model:string|null} | null>(null)
   const contextModel = contextSelection !== null && contextSelection.chatId === chatId && contextSelection.workspace === workspace ? contextSelection.model : null
@@ -626,8 +630,10 @@ function AppContent(): React.JSX.Element {
               active={!settingsOpen && item.id === view && (view !== 'chat' || !!chatId)}
               badge={item.id === 'hive' ? pendingApprovals : 0}
               onSelect={(id) => {
-                if (id === 'chat') setSidebarCollapsed(false)
-                setView(id)
+                if (id === 'chat') {
+                  setSidebarCollapsed(false)
+                  openPersonalChatRef.current?.()
+                } else setView(id)
                 if (isNarrowViewport) setMobileNavOpen(false)
               }}
             />
@@ -645,6 +651,7 @@ function AppContent(): React.JSX.Element {
             chatId={chatId}
             onWorkspaceChange={changeWorkspace}
             onBeforeChatAction={lifecycle.allowChatAction}
+            onRegisterOpenPersonalChat={registerOpenPersonalChat}
             onChatChange={(id, selectedWorkspace) => {
               if (id !== null && !lifecycle.allowChatAction(id)) return
               if (selectedWorkspace !== undefined) {

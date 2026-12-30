@@ -39,6 +39,8 @@ export interface ProjectSidebarProps {
   readonly onWorkspaceChange: (workspace: string | null) => void
   readonly onChatChange: (chatId: string | null, selectedWorkspace?: string | null) => void
   readonly onBeforeChatAction?: (chatId: string) => boolean
+  /** Lets the primary chat rail reuse the sidebar's serialized open path. */
+  readonly onRegisterOpenPersonalChat?: (open: (() => void) | null) => void
   /** The Hive system chat is a dedicated view, not a local project path. */
   readonly onOpenHiveChat?: () => void
   readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
@@ -58,6 +60,7 @@ export function ProjectSidebar({
   onWorkspaceChange,
   onChatChange,
   onBeforeChatAction,
+  onRegisterOpenPersonalChat,
   onOpenHiveChat,
   onUiNavigationBlockedChange,
   onChatsChanged,
@@ -330,6 +333,11 @@ export function ProjectSidebar({
     }
     if (await selectWorkspace(null, PERSONAL_CHAT_ID, generation)) onChatsChanged?.()
   }, [api, onChatsChanged, selectWorkspace])
+
+  useEffect(() => {
+    onRegisterOpenPersonalChat?.(() => { void openPersonalChat() })
+    return () => onRegisterOpenPersonalChat?.(null)
+  }, [onRegisterOpenPersonalChat, openPersonalChat])
 
   const removeChat = useCallback(
     async (id: string) => {
