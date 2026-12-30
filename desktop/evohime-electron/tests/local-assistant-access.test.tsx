@@ -13,8 +13,8 @@ const fingerprint='a'.repeat(64)
 const grant={connection_id:connectionId,fingerprint,state:'pairing',version:1,expires_at_ms:Date.now()+86_400_000,project_id:null,allow_proposals:false}
 const projects=[{project_id:'project-a',label:'Project A'}]
 const proposalId='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-function surface(events: readonly CoreEvent[], hiveOpen = true, enabled = true, connection: 'connected' | 'reconnecting' = 'connected', settingsOpen = true) {
-  return <LocalAssistantAccessProvider connection={connection} events={events} enabled={enabled}>
+function surface(events: readonly CoreEvent[], hiveOpen = true, enabled = true, connection: 'connected' | 'reconnecting' = 'connected', settingsOpen = true, projectCreateRootSupported=false) {
+  return <LocalAssistantAccessProvider connection={connection} events={events} enabled={enabled} projectCreateRootSupported={projectCreateRootSupported}>
     {settingsOpen ? <LocalAssistantAccessPanel/> : null}{hiveOpen ? <LocalAssistantHiveProposals/> : <main>Chat route</main>}
   </LocalAssistantAccessProvider>
 }
@@ -789,6 +789,34 @@ describe('local assistant owner consent',()=>{
       payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_global_autonomy:true,
         allow_ordinary_tasks:true,allow_ordinary_task_selected:true,allow_ui_snapshot:true,allow_chat_management:true,allow_chat_deletion:true})
     }))
+  })
+
+
+  it('shows owner root controls only for negotiated capability and active full project-create grant, never passes a path',async()=>{
+    locale.value='en'
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',allow_proposals:true,allow_project_create:true}
+    const root={schema_version:1,root_id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',root_revision:1,connection_id:connectionId,
+      grant_revision:2,fingerprint,canonical_root_path:'C:\\Owner\\Projects',directory_identity:'windows:1:2:3:4:5',enabled:true}
+    const {rerender}=render(surface([],false,true,'connected',true,true))
+    const ownerList=response({grants:[active],projects})
+    const rootResponse=(value:unknown)=>({ok:true,value}) as unknown as {ok:boolean;value:{accepted:boolean}}
+    invoke.mockImplementation(async(command:string)=>{
+      if(command==='workspace.projectCreateRootStatus')return rootResponse({supported:true,rootRevision:0,root:null})
+      if(command==='workspace.projectCreateRootPick')return rootResponse({supported:true,rootRevision:1,root,cancelled:false})
+      if(command==='workspace.projectCreateRootRevoke')return rootResponse({supported:true,rootRevision:2,root:null})
+      return {ok:true,value:{accepted:true}}
+    })
+    await act(async()=>{rerender(surface([ownerList],false,true,'connected',true,true))})
+    const choose=screen.getByRole('button',{name:'Choose project root'})
+    await act(async()=>{fireEvent.click(choose)})
+    expect(invoke).toHaveBeenCalledWith('workspace.projectCreateRootPick',{connectionId,grantRevision:2,fingerprint,expectedRootRevision:0})
+    expect(screen.getByText(root.canonical_root_path)).toBeTruthy()
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Revoke project root'}))})
+    expect(invoke).toHaveBeenCalledWith('workspace.projectCreateRootRevoke',{connectionId,grantRevision:2,fingerprint,expectedRootRevision:1})
+    expect(screen.queryByText(root.canonical_root_path)).toBeNull()
+    rerender(surface([ownerList],false,true,'connected',true,false))
+    expect(screen.queryByRole('button',{name:'Choose project root'})).toBeNull()
+    invoke.mockImplementation(async()=>({ok:true,value:{accepted:true}}))
   })
 
   it('does not expose new archive consent to older Core and keeps existing ordinary permissions separate',()=>{

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useAppLocale } from './i18n'
 import { useShellApi } from './shell-api'
-import type { ConnectionState, CoreEvent } from '@shared/api'
+import type { ConnectionState, CoreEvent, ProjectCreateRootStatus } from '@shared/api'
 import './local-assistant-pairing.css'
 
 type ScopeKind = 'project' | 'hive_inventory' | 'project_and_hive_inventory' | 'full_control'
@@ -99,7 +99,7 @@ const POLL_INTERVAL_MS = 5_000
 type LocalSend = (operation: OwnerOperation, grant?: LocalGrant, proposal?: LocalProposal, consent?: Consent) => Promise<void>
 type AccessState = {
   grants: LocalGrant[]; projects: LocalProject[]; proposals: LocalProposal[]
-  pending: boolean; message: string; connected: boolean
+  pending: boolean; message: string; connected: boolean; projectCreateRootSupported:boolean
   send: LocalSend; reopen: (grant: LocalGrant) => void; edit: (grant: LocalGrant) => void; en: boolean
 }
 const LocalAccessContext = createContext<AccessState | null>(null)
@@ -109,9 +109,9 @@ const proposalKey = (proposal: LocalProposal) => `proposal:${proposal.connection
 const editKey = (grant: LocalGrant) => `edit:${grant.connection_id}:${grant.version}:${grant.fingerprint}`
 type IncomingRequest = { kind: 'pairing' | 'edit'; key: string; grant: LocalGrant } | { kind: 'proposal'; key: string; proposal: LocalProposal }
 
-export function LocalAssistantAccessProvider({ connection, events, enabled, children, onUiNavigationBlockedChange }: {
+export function LocalAssistantAccessProvider({ connection, events, enabled, children, onUiNavigationBlockedChange, projectCreateRootSupported=false }: {
   readonly connection: ConnectionState; readonly events: readonly CoreEvent[]
-  readonly enabled: boolean; readonly children: ReactNode
+  readonly enabled: boolean; readonly children: ReactNode; readonly projectCreateRootSupported?:boolean
   readonly onUiNavigationBlockedChange?: (blocked: boolean) => void
 }): React.JSX.Element {
   const api = useShellApi()
@@ -317,7 +317,7 @@ export function LocalAssistantAccessProvider({ connection, events, enabled, chil
   useEffect(() => { setActiveRequestKey(activeRequest?.key ?? null) }, [activeRequest?.key])
   const access: AccessState = {
     grants: localGrants, projects: localProjects, proposals: visibleProposals,
-    pending, message: localMessage, connected, send: localSend, en,
+    pending, message: localMessage, connected, projectCreateRootSupported, send: localSend, en,
     reopen: grant => setDismissed(previous => new Set([...previous].filter(key => key !== pairingKey(grant)))),
     edit: grant => { setLocalMessage(''); setEditingKey(editKey(grant)) }
   }
@@ -575,10 +575,58 @@ function ProposalConsentDialog({ proposal, access, onLater }: { proposal: LocalP
   </dialog>
 }
 
+/** Owner-only native root approval. Status is correlated by grant identity and revision;
+ * the old Core reports unsupported and no root control is displayed. */
+function ProjectCreateRootControls({grant,en,connected,pending}:{grant:LocalGrant;en:boolean;connected:boolean;pending:boolean}):React.JSX.Element|null {
+  const api=useShellApi()
+  const invoke=api?.invoke
+  const [status,setStatus]=useState<ProjectCreateRootStatus|null>(null)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState(false)
+  const generation=useRef(0)
+  const target={connectionId:grant.connection_id,grantRevision:grant.version,fingerprint:grant.fingerprint}
+  useEffect(()=>{
+    const current=++generation.current
+    setStatus(null);setBusy(false);setError(false)
+    if(!invoke||!connected||grant.expires_at_ms<=Date.now())return
+    void invoke('workspace.projectCreateRootStatus',target).then(result=>{
+      if(generation.current!==current)return
+      if(result.ok&&result.value?.supported)setStatus(result.value)
+    }).catch(()=>undefined)
+    return ()=>{generation.current+=1}
+  },[invoke,connected,grant.connection_id,grant.version,grant.fingerprint,grant.expires_at_ms])
+  if(!status?.supported)return null
+  const change=async(revoke:boolean)=>{
+    if(!api||busy||pending||!connected||grant.expires_at_ms<=Date.now())return
+    const current=generation.current
+    setBusy(true);setError(false)
+    try{
+      const payload={...target,expectedRootRevision:status.rootRevision}
+      const result=revoke?await api.invoke('workspace.projectCreateRootRevoke',payload):await api.invoke('workspace.projectCreateRootPick',payload)
+      if(generation.current!==current)return
+      if(result.ok)setStatus(result.value)
+      else {
+        setError(true)
+        const refreshed=await api.invoke('workspace.projectCreateRootStatus',target)
+        if(generation.current===current&&refreshed.ok)setStatus(refreshed.value)
+      }
+    }catch{if(generation.current===current)setError(true)}
+    finally{if(generation.current===current)setBusy(false)}
+  }
+  return <div className="local-assistant-project-root" aria-label={en?'Project creation root':'Папка создания проектов'}>
+    <p>{en?'Project creation root: ':'Папка создания проектов: '}{status.root?<code>{status.root.canonical_root_path}</code>:(en?'Not authorized':'Не разрешена')}</p>
+    <p>{en?'Only existing direct child folders; no automatic project selection.':'Только существующие непосредственные вложенные папки; без автоматического выбора проекта.'}</p>
+    <button type="button" disabled={busy||pending||!connected||grant.expires_at_ms<=Date.now()} onClick={()=>void change(!!status.root)}>
+      {status.root?(en?'Revoke project root':'Отозвать папку'):(en?'Choose project root':'Выбрать папку проектов')}
+    </button>
+    {error?<p role="status">{en?'Core did not confirm the change. Check the refreshed status.':'Core не подтвердил изменение. Проверьте обновлённое состояние.'}</p>:null}
+  </div>
+}
+
 export function LocalAssistantAccessPanel(): React.JSX.Element | null {
   const access = useContext(LocalAccessContext)
   if (!access) return null
-  const { grants, projects, en, pending, connected, send, reopen, edit, message } = access
+  const { grants, projects, en, pending, connected, projectCreateRootSupported, send, reopen, edit, message } = access
   return <section aria-label={en ? 'Local assistant access' : 'Доступ локального ассистента'}>
     <h4>{en ? 'Local assistant access' : 'Локальный ассистент'}</h4>
     <p>{en ? 'Pairing requests and task proposals appear automatically in a confirmation window. Deferred proposals remain in Hive.' : 'Запросы на подключение и предложения задач автоматически появляются в окне подтверждения. Отложенные предложения остаются в Улье.'}</p>
@@ -594,6 +642,7 @@ export function LocalAssistantAccessPanel(): React.JSX.Element | null {
       {grant.scope_kind === 'full_control' && typeof grant.allow_chat_management === 'boolean' ? <p>{grant.allow_chat_management ? (en ? 'New disposable API chat archive and restore allowed' : 'Архивирование и восстановление новых тестовых API-чатов разрешено') : (en ? 'API chat archive not granted' : 'Архивирование API-чатов не разрешено')}</p> : null}
       {grant.scope_kind === 'full_control' && typeof grant.allow_chat_deletion === 'boolean' ? <p>{grant.allow_chat_deletion === true ? (en ? 'Removal from the chat list allowed; technical logs retained' : 'Удаление из списка разрешено; технические журналы сохраняются') : (en ? 'Chat deletion not granted' : 'Удаление чатов не разрешено')}</p> : null}
       {grant.scope_kind === 'full_control' && typeof grant.allow_project_create === 'boolean' ? <p>{grant.allow_project_create ? (en ? 'Ordinary project creation in owner-selected folders granted' : 'Создание обычных проектов в выбранных владельцем папках разрешено') : (en ? 'Ordinary project creation not granted' : 'Создание обычных проектов не разрешено')}</p> : null}
+      {projectCreateRootSupported&&grant.state==='active'&&grant.scope_kind==='full_control'&&grant.allow_project_create===true&&grant.expires_at_ms>Date.now()?<ProjectCreateRootControls key={`root:${grant.connection_id}:${grant.version}:${grant.fingerprint}`} grant={grant} en={en} connected={connected} pending={pending}/>:null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_app_updates === true ? (en ? 'Update status and normal update checks allowed' : 'Разрешены статус и проверка обновлений') : (en ? 'Update access not granted · Change permissions to enable it' : 'Доступ к обновлениям не разрешён · Измените разрешения для включения')}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_global_autonomy === true ? (en ? 'Global Hive autonomy run/drain allowed; stop requires durable idle evidence' : 'Разрешены run/drain глобальной автономности Улья; для stop нужны долговечные подтверждения простоя') : (en ? 'Global autonomy control not granted' : 'Управление глобальной автономностью не разрешено')}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_ui_snapshot === true ? (en ? 'Appearance theme-card snapshots allowed' : 'Разрешены снимки карточек тем оформления') : (en ? 'Appearance snapshots not granted' : 'Снимки оформления не разрешены')}</p> : null}

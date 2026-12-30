@@ -1652,6 +1652,28 @@ export type PermissionMode = 'ask' | 'read_only' | 'full'
  * process only forwards; Core re-validates capability, policy and approval for
  * every one of them.
  */
+/** Owner-only root authorization; native path selection happens in main. */
+export interface ProjectCreateRootTarget {
+  readonly connectionId:string
+  readonly grantRevision:number
+  readonly fingerprint:string
+}
+export interface ProjectCreateRootReceipt {
+  readonly schema_version:1
+  readonly root_id:string
+  readonly root_revision:number
+  readonly connection_id:string
+  readonly grant_revision:number
+  readonly fingerprint:string
+  readonly canonical_root_path:string
+  readonly directory_identity:string
+  readonly enabled:true
+}
+export interface ProjectCreateRootStatus {
+  readonly supported:boolean
+  readonly rootRevision:number
+  readonly root:ProjectCreateRootReceipt|null
+}
 export const RENDERER_COMMANDS = [
   'shell.getState',
   'uiView.ack',
@@ -1665,6 +1687,9 @@ export const RENDERER_COMMANDS = [
   'shell.pickHiveProjectFolder',
   'workspace.list',
   'workspace.pick',
+  'workspace.projectCreateRootStatus',
+  'workspace.projectCreateRootPick',
+  'workspace.projectCreateRootRevoke',
   'workspace.projectDraft',
   'workspace.addProjectReference',
   'workspace.removeProjectReference',
@@ -2183,6 +2208,9 @@ export interface CommandPayloads {
   'shell.pickHiveProjectFolder': Record<string, never>
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>
+  'workspace.projectCreateRootStatus': ProjectCreateRootTarget
+  'workspace.projectCreateRootPick': ProjectCreateRootTarget & {expectedRootRevision:number}
+  'workspace.projectCreateRootRevoke': ProjectCreateRootTarget & {expectedRootRevision:number}
   'workspace.projectDraft': { path?: string }
   'workspace.addProjectReference': { token: string }
   'workspace.removeProjectReference': { token: string; rootId: string }
@@ -2869,6 +2897,9 @@ export interface CommandResults {
   'workspace.list': WorkspaceSelection
   /** `cancelled` when the user closed the native folder dialog. */
   'workspace.pick': { cancelled: boolean; selection: WorkspaceSelection }
+  'workspace.projectCreateRootStatus': ProjectCreateRootStatus
+  'workspace.projectCreateRootPick': ProjectCreateRootStatus & {cancelled:boolean}
+  'workspace.projectCreateRootRevoke': ProjectCreateRootStatus
   'workspace.projectDraft': ProjectSettingsDraft | null
   'workspace.addProjectReference': readonly ProjectReferenceFolder[]
   'workspace.removeProjectReference': readonly ProjectReferenceFolder[]

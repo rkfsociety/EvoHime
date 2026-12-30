@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -440,6 +440,58 @@ describe('project reference folders', () => {
 
 
 describe('native Core project registration', () => {
+  function nativeIdentity(path:string):string {
+    const m=statSync(path,{bigint:true})
+    if(process.platform==='win32'){
+      const created=m.birthtimeNs/100n+116444736000000000n
+      return `windows:${m.dev}:${(m.ino>>32n)&0xffffffffn}:${m.ino&0xffffffffn}:${(created>>32n)&0xffffffffn}:${created&0xffffffffn}`
+    }
+    return `unix:${m.dev}:${m.ino}:${m.birthtimeNs/1_000_000_000n}:${m.birthtimeNs%1_000_000_000n}`
+  }
+  it('registers an existing direct child of approved root only after exact Core receipt and never selects it',async()=>{
+    const {store}=newStore()
+    const root=realpathSync(mkdtempSync(join(tmpdir(),'eva-authorized-root-')))
+    directories.push(root)
+    const child=join(root,'Child');mkdirSync(child)
+    const service=new WorkspaceService({store})
+    const lease={connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',grantRevision:1,
+      operationId:'22222222-2222-4222-8222-222222222222',pathIntent:child,projectName:'Child',generation:'gen',lease:'33333333-3333-4333-8333-333333333333',
+      requestDigest:'a'.repeat(64),expiresAt:Date.now()+10000,state:'leased' as const,authorityKind:'approved_root' as const,
+      rootAuthorizationId:'44444444-4444-4444-8444-444444444444',rootRevision:1,canonicalRootPath:root,rootDirectoryIdentity:nativeIdentity(root)}
+    const commit=vi.fn(async(request:OwnerProjectCreateCommitRequest)=>{
+      expect(store.read().recent).toEqual([])
+      expect(request).toMatchObject({workspacePath:child,rootAuthorizationId:lease.rootAuthorizationId,rootRevision:1})
+      expect(request.canonicalPath).toBeUndefined()
+      expect(request.directoryIdentity).toBeUndefined()
+      return {workspacePath:child,canonicalPath:child,directoryIdentity:nativeIdentity(child),projectId:shellProjectId(child),title:'Child',version:1,identityDigest:'b'.repeat(64)}
+    })
+    expect(await service.registerOwnerConfirmedProject({...lease,pathIntent:join(root,'Child','Nested')},commit,()=>true)).toEqual({outcome:'owner_path_unavailable'})
+    expect(commit).not.toHaveBeenCalled()
+    expect(await service.registerOwnerConfirmedProject(lease,commit,()=>true)).toMatchObject({outcome:'registered',workspacePath:child})
+    expect(store.read().selected).toBeNull()
+    expect(service.registeredProject(child)).toMatchObject({projectId:shellProjectId(child),title:'Child'})
+    expect(await service.registerOwnerConfirmedProject(lease,commit,()=>true)).toEqual({outcome:'project_conflict'})
+    expect(commit).toHaveBeenCalledTimes(1)
+  })
+  it('reconciles an exact committed approved-root receipt without re-committing or selecting',async()=>{
+    const {store}=newStore()
+    const root=realpathSync(mkdtempSync(join(tmpdir(),'eva-root-recovery-')))
+    directories.push(root)
+    const child=join(root,'Child');mkdirSync(child)
+    const service=new WorkspaceService({store})
+    const lease={connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',grantRevision:1,
+      operationId:'22222222-2222-4222-8222-222222222222',pathIntent:child,projectName:'Child',generation:'gen',lease:'33333333-3333-4333-8333-333333333333',
+      requestDigest:'a'.repeat(64),expiresAt:Date.now()+10000,state:'core_registered' as const,authorityKind:'approved_root' as const,
+      rootAuthorizationId:'44444444-4444-4444-8444-444444444444',rootRevision:1,canonicalRootPath:root,rootDirectoryIdentity:nativeIdentity(root),
+      workspacePath:child,canonicalPath:child,directoryIdentity:nativeIdentity(child),projectId:shellProjectId(child),projectTitle:'Child',projectVersion:1,identityDigest:'b'.repeat(64)}
+    expect(await service.reconcileOwnerProjectReceipt({...lease,directoryIdentity:'unix:1:2:3:4'},()=>true)).toBeNull()
+    expect(store.read().recent).toEqual([])
+    expect(await service.reconcileOwnerProjectReceipt(lease,()=>true)).toMatchObject({outcome:'registered',workspacePath:child})
+    expect(await service.reconcileOwnerProjectReceipt(lease,()=>true)).toMatchObject({outcome:'registered',workspacePath:child})
+    expect(store.read().recent).toHaveLength(1)
+    expect(store.read().selected).toBeNull()
+  })
+
   it('does not restore forgotten membership from a completed historical receipt', async () => {
     const {store} = newStore()
     const path = realpathSync(mkdtempSync(join(tmpdir(), 'eva-forgotten-completed-project-')))
@@ -472,7 +524,7 @@ describe('native Core project registration', () => {
       generation:'generation', lease:'33333333-3333-4333-8333-333333333333', expiresAt:Date.now()+10_000, state:'leased' as const })
     const commit = vi.fn(async (request: OwnerProjectCreateCommitRequest) => ({
       projectId:shellProjectId(request.workspacePath), title:'Created project', version:1, identityDigest:'d'.repeat(64),
-      canonicalPath:request.canonicalPath, directoryIdentity:request.directoryIdentity
+      canonicalPath:request.canonicalPath!, directoryIdentity:request.directoryIdentity!
     }))
     expect(await service.registerOwnerConfirmedProject(lease(outside,'Outside'), commit, () => true))
       .toEqual({outcome:'owner_path_unavailable'})
@@ -501,7 +553,7 @@ describe('native Core project registration', () => {
     const commit=vi.fn(async (request:OwnerProjectCreateCommitRequest)=>{
       current=false
       return {projectId:shellProjectId(request.workspacePath),title:'Expired',version:1,identityDigest:'e'.repeat(64),
-        canonicalPath:request.canonicalPath,directoryIdentity:request.directoryIdentity}
+        canonicalPath:request.canonicalPath!,directoryIdentity:request.directoryIdentity!}
     })
     expect(await service.registerOwnerConfirmedProject(lease,commit,()=>current)).toBeNull()
     expect(service.registeredProject(primary)).toBeUndefined()
@@ -517,7 +569,7 @@ describe('native Core project registration', () => {
     const commit=vi.fn(async (request:OwnerProjectCreateCommitRequest)=>{
       current=false
       return {projectId:shellProjectId(request.workspacePath),title:'Evo',version:1,identityDigest:'f'.repeat(64),
-        canonicalPath:request.canonicalPath,directoryIdentity:request.directoryIdentity}
+        canonicalPath:request.canonicalPath!,directoryIdentity:request.directoryIdentity!}
     })
     const lease={connectionId:'local-assistant-11111111-1111-4111-8111-111111111111',grantRevision:1,
       operationId:'22222222-2222-4222-8222-222222222222',pathIntent:primary,projectName:'Evo',generation:'generation-1',

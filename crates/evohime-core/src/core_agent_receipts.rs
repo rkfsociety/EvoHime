@@ -321,6 +321,8 @@ impl ToolAgent {
         let _ = runtime.refuse(&request, refusal.code);
     }
 
+    // Preserve explicit dispatch context, call origin, cancellation and pending image handoff.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute_tool_with_receipt(
         &self,
         context: &ToolContext,
@@ -824,6 +826,8 @@ impl ToolAgent {
         }
     }
 
+    // Keep the exact task, receipt scope, action and tool call visible at the effect boundary.
+    #[allow(clippy::too_many_arguments)]
     async fn execute_owner_file_effect(
         &self,
         context: &ToolContext,
@@ -1046,6 +1050,8 @@ impl ToolAgent {
         }
     }
 
+    // Keep approval receipt identity, tool input, cancellation and image handoff explicit.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn execute_tool_after_approval(
         &self,
         context: &ToolContext,

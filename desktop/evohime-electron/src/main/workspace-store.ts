@@ -295,23 +295,29 @@ export class WorkspaceStore {
 
   /** Atomically saves a newly created project's exact name and Core receipt
    * without moving or evicting any remembered workspace. */
-  saveOwnerCreatedProject(path: string, name: string, binding: CoreProjectBinding): CoreProjectBinding {
+  saveOwnerCreatedProject(path: string, name: string, binding: CoreProjectBinding, approvedRootDirectoryIdentity?: string): CoreProjectBinding {
     const normalized = normalizeWorkspacePath(path)
     const current = this.read()
     const index = normalized ? current.recent.findIndex(entry => samePath(entry.path, normalized)) : -1
-    if (!normalized || index < 0 || !name.trim() || name.trim() !== name || name.length > 120) {
+    if (!normalized || (index < 0 && (!approvedRootDirectoryIdentity || current.recent.length >= MAX_RECENT_WORKSPACES))
+      || (approvedRootDirectoryIdentity!==undefined&&!/^(?:windows:\d+:\d+:\d+:\d+:\d+|unix:\d+:\d+:\d+:\d+)$/.test(approvedRootDirectoryIdentity))
+      || !name.trim() || name.trim() !== name || name.length > 120) {
       throw new Error('project-registration-rejected')
     }
-    const previous = current.recent[index]!
+    const previous = index < 0 ? undefined : current.recent[index]
     const parsed = parseCoreProjectBinding(binding, normalized)
-    if (!parsed || binding.title !== name || (previous.name && previous.name !== name)
-      || (previous.coreProject && (previous.coreProject.projectId !== parsed.projectId
+    if (!parsed || binding.title !== name || (previous?.name && previous.name !== name)
+      || (approvedRootDirectoryIdentity&&previous?.ownerDirectoryIdentity&&previous.ownerDirectoryIdentity!==approvedRootDirectoryIdentity)
+      || (previous?.coreProject && (previous.coreProject.projectId !== parsed.projectId
         || previous.coreProject.version !== parsed.version
         || previous.coreProject.identityDigest !== parsed.identityDigest))) {
       throw new Error('project-registration-rejected')
     }
     const recent = [...current.recent]
-    recent[index] = { ...previous, name, coreProject: parsed, coreProjectVerified: true, sourceWritePolicyStamp: undefined }
+    const entry: WorkspaceEntry = { ...(previous ?? {path:normalized,lastUsedMs:this.now()}), name, coreProject: parsed, coreProjectVerified: true, sourceWritePolicyStamp: undefined,
+      ...(approvedRootDirectoryIdentity?{ownerDirectoryIdentity:approvedRootDirectoryIdentity}:{}) }
+    if(index<0)recent.push(entry)
+    else recent[index]=entry
     this.write({ ...current, recent }, true)
     const readback = this.read().recent.find(entry => samePath(entry.path, normalized))?.coreProject
     if (!readback || readback.projectId !== parsed.projectId || readback.title !== parsed.title

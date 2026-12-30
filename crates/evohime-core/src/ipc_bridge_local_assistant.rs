@@ -3195,6 +3195,61 @@ impl IpcBridge {
                 )
                 .await
             }
+            (
+                "shell",
+                operation @ ("local_bridge.owner_project_root_status"
+                | "local_bridge.owner_project_root_approve"
+                | "local_bridge.owner_project_root_revoke"),
+            ) => {
+                if !project_create_control::OWNER_ROOT_CAPABILITY_ENABLED
+                    || !client.has_capability(project_create_control::OWNER_ROOT_CAPABILITY)
+                    || !client.has_capability("ordinary_project_create_queue")
+                    || !client.owner_shell_verified
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                    || !self
+                        .journal
+                        .owner_shell_is_live(&client.connection_generation)
+                {
+                    return Err("permission_denied");
+                }
+                match operation {
+                    "local_bridge.owner_project_root_status" => {
+                        let input: project_create_control::RootStatus =
+                            serde_json::from_slice(&request.payload)
+                                .map_err(|_| "invalid_request")?;
+                        project_create_control::owner_status(
+                            self,
+                            &client.connection_generation,
+                            input,
+                        )
+                        .await
+                    }
+                    "local_bridge.owner_project_root_approve" => {
+                        let input: project_create_control::RootApprove =
+                            serde_json::from_slice(&request.payload)
+                                .map_err(|_| "invalid_request")?;
+                        project_create_control::owner_approve(
+                            self,
+                            &client.connection_generation,
+                            input,
+                        )
+                        .await
+                    }
+                    "local_bridge.owner_project_root_revoke" => {
+                        let input: project_create_control::RootRevoke =
+                            serde_json::from_slice(&request.payload)
+                                .map_err(|_| "invalid_request")?;
+                        project_create_control::owner_revoke(
+                            self,
+                            &client.connection_generation,
+                            input,
+                        )
+                        .await
+                    }
+                    _ => Err("invalid_request"),
+                }
+            }
             ("shell", "local_bridge.owner_project_create_poll") => {
                 if !client.has_capability("ordinary_project_create_queue")
                     || id != "local-assistant-ordinary-queue"
@@ -3203,7 +3258,13 @@ impl IpcBridge {
                 {
                     return Err("invalid_request");
                 }
-                project_create_control::owner_poll(self, &client.connection_generation).await
+                project_create_control::owner_poll(
+                    self,
+                    &client.connection_generation,
+                    project_create_control::OWNER_ROOT_CAPABILITY_ENABLED
+                        && client.has_capability(project_create_control::OWNER_ROOT_CAPABILITY),
+                )
+                .await
             }
             ("shell", "local_bridge.owner_project_create_commit") => {
                 if !client.has_capability("ordinary_project_create_queue")
@@ -3214,8 +3275,14 @@ impl IpcBridge {
                 }
                 let input: project_create_control::OwnerCommit =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                project_create_control::owner_commit(self, &client.connection_generation, input)
-                    .await
+                project_create_control::owner_commit(
+                    self,
+                    &client.connection_generation,
+                    project_create_control::OWNER_ROOT_CAPABILITY_ENABLED
+                        && client.has_capability(project_create_control::OWNER_ROOT_CAPABILITY),
+                    input,
+                )
+                .await
             }
             ("shell", "local_bridge.owner_project_create_ack") => {
                 if !client.has_capability("ordinary_project_create_queue")
@@ -3226,7 +3293,14 @@ impl IpcBridge {
                 }
                 let input: project_create_control::OwnerAck =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
-                project_create_control::owner_ack(self, &client.connection_generation, input).await
+                project_create_control::owner_ack(
+                    self,
+                    &client.connection_generation,
+                    project_create_control::OWNER_ROOT_CAPABILITY_ENABLED
+                        && client.has_capability(project_create_control::OWNER_ROOT_CAPABILITY),
+                    input,
+                )
+                .await
             }
             (
                 "cli",

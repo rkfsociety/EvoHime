@@ -17,7 +17,10 @@ fn local_assistant_bridge_response_event(operation: &str) -> &'static str {
         | "local_bridge.owner_queue_resume" => "local_assistant_owner_task.result",
         "local_bridge.owner_project_create_poll"
         | "local_bridge.owner_project_create_commit"
-        | "local_bridge.owner_project_create_ack" => "local_assistant_owner_project_create.result",
+        | "local_bridge.owner_project_create_ack"
+        | "local_bridge.owner_project_root_status"
+        | "local_bridge.owner_project_root_approve"
+        | "local_bridge.owner_project_root_revoke" => "local_assistant_owner_project_create.result",
         "local_bridge.owner_antigravity_probe" => "antigravity.metadata.result",
         "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
             "local_assistant_owner_update.result"
@@ -1345,6 +1348,9 @@ mod handoff_auth_tests {
             "local_bridge.owner_project_create_poll",
             "local_bridge.owner_project_create_commit",
             "local_bridge.owner_project_create_ack",
+            "local_bridge.owner_project_root_status",
+            "local_bridge.owner_project_root_approve",
+            "local_bridge.owner_project_root_revoke",
         ] {
             assert_eq!(
                 local_assistant_bridge_response_event(operation),

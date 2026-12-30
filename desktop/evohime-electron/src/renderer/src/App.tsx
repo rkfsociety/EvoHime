@@ -563,6 +563,7 @@ function AppContent(): React.JSX.Element {
 
   return (
     <LocalAssistantAccessProvider connection={connection} events={events} enabled={!showBootSplash}
+      projectCreateRootSupported={state?.capabilities.includes('ordinary_project_create_owner_root_v1')===true&&state?.capabilities.includes('ordinary_project_create_queue')===true}
       onUiNavigationBlockedChange={setAccessNavigationBlocked}>
     {showBootSplash ? (
       <div className="boot-splash" role="status" aria-live="polite" aria-label={t('Запуск EvoHime')}>

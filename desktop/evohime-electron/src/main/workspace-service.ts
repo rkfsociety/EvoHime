@@ -4,10 +4,10 @@ import { realpathSync, statSync } from 'node:fs'
 
 import { dialog, type BrowserWindow } from 'electron'
 
-import type { PermissionMode, ProjectSettingsDraft, WorkspaceOption, WorkspaceSelection } from '@shared/api'
+import type { AppLocale, PermissionMode, ProjectSettingsDraft, WorkspaceOption, WorkspaceSelection } from '@shared/api'
 
-import { normalizeWorkspacePath, shellProjectId, type CoreProjectBinding, type ProjectReferenceSet, type ReferenceFolder, type SourceWritePolicySnapshot, WorkspaceStore } from './workspace-store'
-import { isAbsolute, relative, sep } from 'node:path'
+import { normalizeWorkspacePath, shellProjectId, type CoreProjectBinding, type ProjectReferenceSet, type ReferenceFolder, type SourceWritePolicySnapshot, MAX_RECENT_WORKSPACES, WorkspaceStore } from './workspace-store'
+import { dirname, isAbsolute, relative, sep } from 'node:path'
 
 export interface ConfigureProjectRequest {
   readonly setId: string
@@ -39,6 +39,11 @@ export interface OwnerProjectCreateLease {
   readonly lease: string
   readonly expiresAt: number
   readonly state: 'leased' | 'core_registered'
+  readonly authorityKind?: 'approved_root' | 'exact_folder'
+  readonly rootAuthorizationId?: string
+  readonly rootRevision?: number
+  readonly canonicalRootPath?: string
+  readonly rootDirectoryIdentity?: string
   readonly workspacePath?: string
   readonly canonicalPath?: string
   readonly directoryIdentity?: string
@@ -56,11 +61,14 @@ export interface OwnerProjectCreateCommitRequest {
   readonly generation: string
   readonly lease: string
   readonly workspacePath: string
-  readonly canonicalPath: string
-  readonly directoryIdentity: string
+  readonly canonicalPath?: string
+  readonly directoryIdentity?: string
+  readonly rootAuthorizationId?: string
+  readonly rootRevision?: number
 }
 
 export interface OwnerProjectCreateReceipt extends CoreProjectBinding {
+  readonly workspacePath?: string
   readonly canonicalPath: string
   readonly directoryIdentity: string
 }
@@ -345,6 +353,77 @@ export class WorkspaceService {
     return count
   }
 
+  /** Root choice is separate from project membership and never selects or remembers a workspace. */
+  async chooseOwnerProjectRoot(fingerprint:string,locale:AppLocale,isCurrent:()=>boolean):Promise<{path:string;directoryIdentity:string}|null> {
+    if(this.membershipReserved||this.editing||this.draft||!isCurrent())return null
+    this.membershipReserved=true
+    try {
+      const chosen=await this.chooseDirectory()
+      if(!chosen||!isCurrent())return null
+      const lexical=ownerCanonicalPath(chosen),resolved=ownerCanonicalPath(realpathSync(chosen))
+      if(!lexical||!resolved||lexical!==resolved)return null
+      const directoryIdentity=ownerDirectoryIdentity(resolved)
+      if(!directoryIdentity)return null
+      const en=locale==='en'
+      const decision=await dialog.showMessageBox({type:'warning',buttons:en?['Cancel','Allow this root']:['Отмена','Разрешить эту папку'],
+        defaultId:0,cancelId:0,title:en?'Authorize project creation root?':'Разрешить папку создания проектов?',
+        message:en?'Allow the connected assistant to create projects inside this exact root?':'Разрешить подключённому ассистенту создавать проекты внутри этой папки?',
+        detail:en?`Root: ${resolved}\nConnection fingerprint: ${fingerprint}\nOnly existing direct child folders of this root; no new folders, no other directories, no automatic selection.`:
+          `Папка: ${resolved}\nОтпечаток подключения: ${fingerprint}\nТолько существующие непосредственные вложенные папки; без создания папок, доступа к другим папкам и автоматического выбора проекта.`})
+      if(decision.response!==1||!isCurrent()||ownerCanonicalPath(realpathSync(chosen))!==resolved||ownerDirectoryIdentity(resolved)!==directoryIdentity)return null
+      return {path:resolved,directoryIdentity}
+    } catch {return null}
+    finally {this.membershipReserved=false}
+  }
+
+  /** Lexical and store-only preflight. The Core opens and validates the existing child; no child FS probes before its durable receipt. */
+  private approvedRootTarget(lease:OwnerProjectCreateLease):string|null {
+    if(lease.authorityKind!=='approved_root'||!lease.rootAuthorizationId||!lease.rootRevision
+      ||!lease.canonicalRootPath||!lease.rootDirectoryIdentity)return null
+    const path=normalizeWorkspacePath(lease.pathIntent),root=ownerCanonicalPath(lease.canonicalRootPath)
+    if(!path||!root||!ownerSafeLocalPath(path)||dirname(path)!==root)return null
+    const child=relative(root,path)
+    if(!child||isAbsolute(child)||child==='..'||child.startsWith('..'+sep)||child.includes(sep)||child.includes('/')||child.includes('\\'))return null
+    return path
+  }
+
+  private async registerApprovedRootProject(lease:OwnerProjectCreateLease,commit:OwnerProjectCreateCommit,isCurrent:()=>boolean):Promise<OwnerProjectCreateResult|null> {
+    const path=this.approvedRootTarget(lease),name=lease.projectName
+    if(!path||!name.trim()||name.trim()!==name||name.length>120||name.includes('\0')
+      ||this.editing||this.membershipReserved||this.draft||!isCurrent())return {outcome:'owner_path_unavailable'}
+    this.membershipReserved=true
+    try {
+      const list=this.store.read().recent
+      const previous=list.find(item=>item.path.toLowerCase()===path.toLowerCase())
+      if((!previous&&list.length>=MAX_RECENT_WORKSPACES)||previous?.coreProject||(previous?.name&&previous.name!==name))
+        return {outcome:'project_conflict'}
+      // Send only the signed intent and the exact durable root pin. Core owns all child path/native checks.
+      const receipt=await commit({connectionId:lease.connectionId,grantRevision:lease.grantRevision,operationId:lease.operationId,
+        requestDigest:lease.requestDigest,generation:lease.generation,lease:lease.lease,workspacePath:lease.pathIntent,
+        rootAuthorizationId:lease.rootAuthorizationId,rootRevision:lease.rootRevision})
+      if(!receipt||!isCurrent())return null
+      return this.installApprovedRootReceipt(lease,receipt,isCurrent)
+    } catch {return null}
+    finally {this.membershipReserved=false}
+  }
+
+  private installApprovedRootReceipt(lease:OwnerProjectCreateLease,receipt:OwnerProjectCreateReceipt,isCurrent:()=>boolean):OwnerProjectCreateResult|null {
+    const path=this.approvedRootTarget(lease)
+    if(!this.membershipReserved||!path||!receipt.workspacePath||!isCurrent()
+      ||normalizeWorkspacePath(receipt.workspacePath)!==path||receipt.title!==lease.projectName
+      ||receipt.projectId!==shellProjectId(path)||!receipt.directoryIdentity||!receipt.canonicalPath)return null
+    const canonical=ownerCanonicalPath(realpathSync(path)),root=ownerCanonicalPath(realpathSync(lease.canonicalRootPath!))
+    if(!canonical||canonical!==ownerCanonicalPath(receipt.canonicalPath)||!root||root!==ownerCanonicalPath(lease.canonicalRootPath!)
+      ||ownerDirectoryIdentity(root)!==lease.rootDirectoryIdentity||ownerDirectoryIdentity(canonical)!==receipt.directoryIdentity
+      ||dirname(canonical)!==root||relative(root,canonical)!==relative(root,path)||!isCurrent())return null
+    const binding:CoreProjectBinding={projectId:receipt.projectId,title:receipt.title,version:receipt.version,identityDigest:receipt.identityDigest}
+    this.store.saveOwnerCreatedProject(path,receipt.title,binding,receipt.directoryIdentity)
+    const verified=this.registeredProject(path)
+    if(!verified||verified.projectId!==binding.projectId||verified.title!==binding.title||verified.version!==binding.version
+      ||verified.identityDigest!==binding.identityDigest||!isCurrent())return null
+    return {outcome:'registered',binding,workspacePath:path,canonicalPath:receipt.canonicalPath,directoryIdentity:receipt.directoryIdentity}
+  }
+
   /**
    * Registers one exact path already remembered from the owner's native
    * workspace picker. An external path remains intent: it cannot add a path to
@@ -356,6 +435,7 @@ export class WorkspaceService {
     commit: OwnerProjectCreateCommit,
     isCurrent: () => boolean
   ): Promise<OwnerProjectCreateResult | null> {
+    if(lease.authorityKind==='approved_root')return this.registerApprovedRootProject(lease,commit,isCurrent)
     const normalized = normalizeWorkspacePath(lease.pathIntent)
     const name = lease.projectName
     if (!normalized || !ownerSafeLocalPath(normalized) || !name.trim() || name.trim() !== name
@@ -415,6 +495,14 @@ export class WorkspaceService {
   /** Reconciles an already committed Core receipt into the same existing
    * owner entry. It never calls Core registration or changes a project name. */
   async reconcileOwnerProjectReceipt(lease: OwnerProjectCreateLease, isCurrent: () => boolean): Promise<OwnerProjectCreateResult | null> {
+    if(lease.authorityKind==='approved_root'){
+      if(lease.state!=='core_registered'||!lease.workspacePath||!lease.canonicalPath||!lease.directoryIdentity||!lease.projectId
+        ||!lease.projectTitle||!lease.projectVersion||!lease.identityDigest||this.editing||this.membershipReserved||this.draft||!isCurrent())return null
+      this.membershipReserved=true
+      try{return this.installApprovedRootReceipt(lease,{workspacePath:lease.workspacePath,canonicalPath:lease.canonicalPath,
+        directoryIdentity:lease.directoryIdentity,projectId:lease.projectId,title:lease.projectTitle,version:lease.projectVersion,identityDigest:lease.identityDigest},isCurrent)}
+      catch{return null}finally{this.membershipReserved=false}
+    }
     if (lease.state !== 'core_registered' || !lease.workspacePath || !lease.canonicalPath || !lease.directoryIdentity
       || !lease.projectId || !lease.projectTitle || !lease.projectVersion || !lease.identityDigest
       || !isCurrent() || !ownerSafeLocalPath(lease.workspacePath)) return null

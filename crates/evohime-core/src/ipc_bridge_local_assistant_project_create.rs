@@ -10,6 +10,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
 
+#[path = "owner_project_create_root_authority.rs"]
+mod approved_root;
+#[path = "owner_project_create_root_guard.rs"]
+mod root_guard;
+pub(super) use approved_root::{
+    owner_approve, owner_revoke, owner_status, RootApprove, RootRevoke, RootStatus,
+};
+
+// Keep disabled until the identical, reviewed Shell and Core feature are released together.
+pub(super) const OWNER_ROOT_CAPABILITY_ENABLED: bool = false;
+pub(super) const OWNER_ROOT_CAPABILITY: &str = "ordinary_project_create_owner_root_v1";
+
 const REQUEST_TTL_MS: i64 = 120_000;
 const OWNER_LEASE_MS: i64 = 15_000;
 const MAX_RECORDS: i64 = 4096;
@@ -79,8 +91,14 @@ pub(super) struct OwnerCommit {
     pub(super) generation: String,
     pub(super) lease: String,
     pub(super) workspace_path: String,
-    pub(super) canonical_path: String,
-    pub(super) directory_identity: String,
+    #[serde(default)]
+    pub(super) canonical_path: Option<String>,
+    #[serde(default)]
+    pub(super) directory_identity: Option<String>,
+    #[serde(default)]
+    pub(super) root_authorization_id: Option<String>,
+    #[serde(default)]
+    pub(super) root_revision: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -237,7 +255,8 @@ pub(super) fn schema(db: &Connection) -> Result<(), &'static str> {
             PRIMARY KEY(connection_id,operation_id)
         )",
     )
-    .map_err(|_| "storage_failed")
+    .map_err(|_| "storage_failed")?;
+    approved_root::schema(db)
 }
 
 /// Hide project rows created by this flow until the exact Shell binding ACK is
@@ -291,6 +310,25 @@ pub(crate) fn project_admitted(db: &Connection, project_id: &str) -> Result<bool
         .map_err(|_| "storage_failed")?;
     if workspace.as_deref() != Some(owner_path.as_str()) {
         return Ok(false);
+    }
+    let root_table_exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_assistant_project_create_root_pins')",
+        [], |row| row.get(0),
+    ).map_err(|_| "storage_failed")?;
+    if root_table_exists {
+        let operation: (String,String) = db.query_row(
+            "SELECT connection_id,operation_id FROM local_assistant_project_create_operations WHERE project_id=?1",
+            [project_id], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).map_err(|_| "storage_failed")?;
+        if let Some(pin) = approved_root::pin(db, &operation.0, &operation.1)? {
+            return Ok(
+                approved_root::guard_child(&pin, owner_path).is_ok_and(|guards| {
+                    guards.1.canonical_path() == canonical
+                        && guards.1.directory_identity() == native
+                        && guards.0.verify_immediate_child(&guards.1).is_ok()
+                }),
+            );
+        }
     }
     // Probe the named directory itself, not just its canonical target: on
     // Windows the native identity helper rejects final-component reparse points.
@@ -430,9 +468,11 @@ fn public_projection(row: &Row) -> Value {
     value
 }
 
-const OWNER_POLL_CANDIDATE_SQL: &str = "SELECT connection_id,operation_id,state FROM local_assistant_project_create_operations
-    WHERE (state='pending' AND expires_at_ms>?1)
-       OR (state='core_registered' AND (owner_generation IS NULL OR owner_generation<>?2 OR lease_expires_at_ms<=?1))
+const OWNER_POLL_CANDIDATE_SQL: &str = "SELECT connection_id,operation_id,state FROM local_assistant_project_create_operations o
+    WHERE ((state='pending' AND expires_at_ms>?1)
+       OR (state='core_registered' AND (owner_generation IS NULL OR owner_generation<>?2 OR lease_expires_at_ms<=?1)))
+      AND (?3 OR NOT EXISTS (SELECT 1 FROM local_assistant_project_create_root_pins p
+          WHERE p.connection_id=o.connection_id AND p.operation_id=o.operation_id))
     ORDER BY CASE state WHEN 'pending' THEN 0 ELSE 1 END,created_at_ms,operation_id LIMIT 1";
 
 fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
@@ -496,8 +536,11 @@ pub(super) async fn submit(
     let expires = current
         .saturating_add(REQUEST_TTL_MS)
         .min(grant.expires_at_ms);
-    database
+    let transaction = database
         .connection()
+        .unchecked_transaction()
+        .map_err(|_| "storage_failed")?;
+    transaction
         .execute(
             "INSERT INTO local_assistant_project_create_operations
              (connection_id,operation_id,grant_revision,grant_expires_at_ms,fingerprint,
@@ -517,14 +560,17 @@ pub(super) async fn submit(
             ],
         )
         .map_err(|_| "storage_failed")?;
-    Ok(public_projection(
-        &load(
-            database.connection(),
-            &grant.connection_id,
-            &request.operation_id,
-        )?
-        .ok_or("storage_failed")?,
-    ))
+    approved_root::pin_at_submit(
+        &transaction,
+        grant,
+        &request.operation_id,
+        &request.project_path_intent,
+        current,
+    )?;
+    let receipt =
+        load(&transaction, &grant.connection_id, &request.operation_id)?.ok_or("storage_failed")?;
+    transaction.commit().map_err(|_| "storage_failed")?;
+    Ok(public_projection(&receipt))
 }
 
 /// Reads an exact operation receipt under the same explicit project-create grant.
@@ -554,6 +600,7 @@ pub(super) async fn status(
 pub(super) async fn owner_poll(
     bridge: &super::IpcBridge,
     generation: &str,
+    root_aware: bool,
 ) -> Result<Value, &'static str> {
     OWNER_SEEN_AT_MS.store(now(), Ordering::Relaxed);
     let database = bridge.journal.database().lock().await;
@@ -564,7 +611,7 @@ pub(super) async fn owner_poll(
         .connection()
         .query_row(
             OWNER_POLL_CANDIDATE_SQL,
-            params![current, generation],
+            params![current, generation, root_aware],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
@@ -573,6 +620,10 @@ pub(super) async fn owner_poll(
         return Ok(json!({"schema_version":1,"request":null}));
     };
     let row = load(database.connection(), &connection, &operation)?.ok_or("storage_failed")?;
+    let root_pin = approved_root::pin(database.connection(), &connection, &operation)?;
+    if root_pin.is_some() && (!root_aware || !bridge.journal.owner_shell_is_live(generation)) {
+        return Err("permission_denied");
+    }
     let grant = if state == "pending" {
         load_active_connection(database.connection(), &connection, current).ok()
     } else {
@@ -594,33 +645,61 @@ pub(super) async fn owner_poll(
         ).map_err(|_|"storage_failed")?;
         return Ok(json!({"schema_version":1,"request":null}));
     }
+    if let Some(pin) = root_pin.as_ref() {
+        if state == "pending"
+            && !approved_root::live_pin(
+                database.connection(),
+                pin,
+                &row,
+                grant.as_ref().ok_or("grant_not_active")?,
+                current,
+            )?
+        {
+            database.connection().execute("UPDATE local_assistant_project_create_operations SET state='rejected',error_code='owner_path_unavailable',updated_at_ms=?3 WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",params![connection,operation,current]).map_err(|_| "storage_failed")?;
+            return Ok(json!({"schema_version":1,"request":null}));
+        }
+    }
+    // A Core-registered effect is immutable even if its root authorization was revoked.
+    // Recovery may re-open the exact pinned directory, not arbitrary Shell paths.
+    let recovery_guard = if state == "core_registered" {
+        root_pin
+            .as_ref()
+            .map(|pin| approved_root::guard_child(pin, &row.project_path_intent))
+            .transpose()
+    } else {
+        Ok(None)
+    };
     let project_title = if state == "core_registered" {
-        let verified = row
-            .project_id
-            .as_deref()
-            .and_then(|id| database.get_project(id).ok().flatten())
-            .and_then(|record| {
-                crate::typed_agent_handoff_contract::resolve_project_identity(&record)
-                    .ok()
-                    .filter(|identity| {
-                        Some(identity.project_version) == row.project_version
-                            && Some(identity.identity_digest.as_str())
-                                == row.identity_digest.as_deref()
-                            && row.owner_workspace_path.as_deref()
-                                == Some(record.workspace_path.as_str())
-                            && canonical_owner_path(&identity.canonical_workspace)
+        let verified = (recovery_guard.is_ok()).then_some(()).and_then(|_| {
+            row.project_id
+                .as_deref()
+                .and_then(|id| database.get_project(id).ok().flatten())
+                .filter(|record| {
+                    row.owner_workspace_path.as_deref() == Some(record.workspace_path.as_str())
+                })
+                .and_then(|record| {
+                    crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+                        .ok()
+                        .filter(|identity| {
+                            Some(identity.project_version) == row.project_version
+                                && Some(identity.identity_digest.as_str())
+                                    == row.identity_digest.as_deref()
+                                && row.owner_workspace_path.as_deref()
+                                    == Some(record.workspace_path.as_str())
+                                && canonical_owner_path(&identity.canonical_workspace)
+                                    .ok()
+                                    .as_deref()
+                                    == row.canonical_workspace_path.as_deref()
+                                && crate::hive_project_specialists::native_directory_identity(
+                                    std::path::Path::new(&identity.canonical_workspace),
+                                )
                                 .ok()
                                 .as_deref()
-                                == row.canonical_workspace_path.as_deref()
-                            && crate::hive_project_specialists::native_directory_identity(
-                                std::path::Path::new(&identity.canonical_workspace),
-                            )
-                            .ok()
-                            .as_deref()
-                                == row.directory_identity.as_deref()
-                    })
-                    .map(|identity| identity.project_title)
-            });
+                                    == row.directory_identity.as_deref()
+                        })
+                        .map(|identity| identity.project_title)
+                })
+        });
         let Some(title) = verified else {
             database.connection().execute(
                 "UPDATE local_assistant_project_create_operations SET state='unknown',error_code='core_receipt_changed',
@@ -630,6 +709,9 @@ pub(super) async fn owner_poll(
             ).map_err(|_| "storage_failed")?;
             return Ok(json!({"schema_version":1,"request":null}));
         };
+        if let Ok(Some(guards)) = recovery_guard.as_ref() {
+            guards.0.verify_immediate_child(&guards.1)?;
+        }
         Some(title)
     } else {
         None
@@ -656,7 +738,7 @@ pub(super) async fn owner_poll(
     ).map_err(|_|"storage_failed")? != 1 {
         return Err("owner_lease_stale");
     }
-    Ok(json!({"schema_version":1,"request":{
+    let mut request = json!({
         "schema_version":1,"state":next_state,"connection_id":connection,"grant_revision":row.grant_revision,
         "operation_id":operation,"request_digest":row.request_digest,"project_path_intent":row.project_path_intent,
         "project_name":row.project_name,"generation":generation,"lease":lease,
@@ -666,7 +748,15 @@ pub(super) async fn owner_poll(
         "canonical_path":row.canonical_workspace_path,
         "directory_identity":row.directory_identity,
         "project_id":row.project_id,"project_version":row.project_version,"identity_digest":row.identity_digest
-    }}))
+    });
+    if let Some(pin) = root_pin {
+        request["authority_kind"] = json!("approved_root");
+        request["root_authorization_id"] = json!(pin.root_id);
+        request["root_revision"] = json!(pin.root_revision);
+        request["canonical_root_path"] = json!(pin.canonical_root_path);
+        request["root_directory_identity"] = json!(pin.directory_identity);
+    }
+    Ok(json!({"schema_version":1,"request":request}))
 }
 
 /// Performs the Core project mutation under the exact live signed grant and
@@ -674,6 +764,7 @@ pub(super) async fn owner_poll(
 pub(super) async fn owner_commit(
     bridge: &super::IpcBridge,
     generation: &str,
+    root_aware: bool,
     input: OwnerCommit,
 ) -> Result<Value, &'static str> {
     if input.connection_id.is_empty()
@@ -683,10 +774,13 @@ pub(super) async fn owner_commit(
         || input.generation != generation
         || !valid_proposal_id(&input.lease)
         || !valid_path_intent(&input.workspace_path)
-        || !valid_path_intent(&input.canonical_path)
-        || input.directory_identity.is_empty()
-        || input.directory_identity.len() > 512
-        || input.directory_identity.chars().any(char::is_control)
+        || input
+            .canonical_path
+            .as_ref()
+            .is_some_and(|path| !valid_path_intent(path))
+        || input.directory_identity.as_ref().is_some_and(|identity| {
+            identity.is_empty() || identity.len() > 512 || identity.chars().any(char::is_control)
+        })
     {
         return Err("invalid_request");
     }
@@ -727,16 +821,50 @@ pub(super) async fn owner_commit(
         return Err("grant_not_active");
     }
 
-    // At this point `workspace_path` has matched the owner-shell lease intent;
-    // only now may Core touch the target filesystem.
-    let canonical_path = canonical_owner_path(&input.workspace_path)?;
-    let canonical_fs =
-        std::fs::canonicalize(&input.workspace_path).map_err(|_| "owner_path_unavailable")?;
-    let native_identity =
-        crate::hive_project_specialists::native_directory_identity(&canonical_fs)?;
-    if canonical_path != input.canonical_path || native_identity != input.directory_identity {
-        return Err("owner_path_changed");
-    }
+    let root_pin = approved_root::pin(&transaction, &input.connection_id, &input.operation_id)?;
+    let root_guard = if let Some(pin) = root_pin.as_ref() {
+        if !root_aware
+            || !bridge.journal.owner_shell_is_live(generation)
+            || input.root_authorization_id.as_deref() != Some(pin.root_id.as_str())
+            || input.root_revision != u64::try_from(pin.root_revision).ok()
+            || input.workspace_path != row.project_path_intent
+            || input.canonical_path.is_some()
+            || input.directory_identity.is_some()
+            || !approved_root::live_pin(&transaction, pin, &row, &grant, before)?
+        {
+            return Err("owner_path_unavailable");
+        }
+        Some(approved_root::guard_child(pin, &row.project_path_intent)?)
+    } else {
+        if input.root_authorization_id.is_some()
+            || input.root_revision.is_some()
+            || input.canonical_path.is_none()
+            || input.directory_identity.is_none()
+        {
+            return Err("owner_path_unavailable");
+        }
+        None
+    };
+    // Root-owned paths are derived from the verified native chain; exact-folder
+    // callers retain the original independent native directory proof.
+    let (canonical_path, canonical_fs, native_identity) = if let Some(guards) = root_guard.as_ref()
+    {
+        let path = guards.1.canonical_path().to_owned();
+        let fs = std::fs::canonicalize(&path).map_err(|_| "owner_path_unavailable")?;
+        (path, fs, guards.1.directory_identity().to_owned())
+    } else {
+        let canonical_path = canonical_owner_path(&input.workspace_path)?;
+        let canonical_fs =
+            std::fs::canonicalize(&input.workspace_path).map_err(|_| "owner_path_unavailable")?;
+        let native_identity =
+            crate::hive_project_specialists::native_directory_identity(&canonical_fs)?;
+        if input.canonical_path.as_deref() != Some(canonical_path.as_str())
+            || input.directory_identity.as_deref() != Some(native_identity.as_str())
+        {
+            return Err("owner_path_changed");
+        }
+        (canonical_path, canonical_fs, native_identity)
+    };
     let after_probe = now();
     let latest = load_active_connection(&transaction, &input.connection_id, after_probe)?;
     if latest != grant
@@ -757,9 +885,14 @@ pub(super) async fn owner_commit(
         transaction.commit().map_err(|_| "storage_failed")?;
         return Err("owner_lease_stale");
     }
-    if std::fs::canonicalize(&input.workspace_path).ok().as_ref() != Some(&canonical_fs)
+    if let Some(guards) = root_guard.as_ref() {
+        guards.0.verify_immediate_child(&guards.1)?;
+        if !bridge.journal.owner_shell_is_live(generation) {
+            return Err("owner_path_unavailable");
+        }
+    } else if std::fs::canonicalize(&input.workspace_path).ok().as_ref() != Some(&canonical_fs)
         || crate::hive_project_specialists::native_directory_identity(&canonical_fs)?
-            != input.directory_identity
+            != native_identity
     {
         return Err("owner_path_changed");
     }
@@ -787,20 +920,58 @@ pub(super) async fn owner_commit(
             json!({"schema_version":1,"state":"rejected","operation_id":input.operation_id,"error_code":"project_conflict"}),
         );
     }
+    let canonical_storage_path = canonical_fs.to_str().ok_or("owner_path_unavailable")?;
+    let fingerprint = format!(
+        "shell-native-directory:v1:{}",
+        crate::sha256_hex(canonical_storage_path.as_bytes())
+    );
     let mut statement = transaction
-        .prepare("SELECT workspace_path FROM projects")
+        .prepare("SELECT id,workspace_path,source_ref FROM projects")
         .map_err(|_| "storage_failed")?;
     let existing_paths = statement
-        .query_map([], |record| record.get::<_, String>(0))
+        .query_map([], |record| {
+            Ok((
+                record.get::<_, String>(0)?,
+                record.get::<_, String>(1)?,
+                record.get::<_, Option<String>>(2)?,
+            ))
+        })
         .map_err(|_| "storage_failed")?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "storage_failed")?;
     drop(statement);
-    for existing_path in existing_paths {
-        if !valid_path_intent(&existing_path) {
-            continue;
-        }
-        if path_has_native_identity(&existing_path, &native_identity) {
+    let native_conflict: bool = if root_guard.is_some() {
+        transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM local_assistant_project_create_operations WHERE directory_identity=?1 AND project_id IS NOT NULL)",
+        [&native_identity],|row|row.get(0),
+    ).map_err(|_| "storage_failed")?
+    } else {
+        false
+    };
+    if native_conflict {
+        return Err("project_conflict");
+    }
+    for (existing_id, existing_path, existing_source) in existing_paths {
+        let conflict = if root_guard.is_some() {
+            // Never canonicalize an unrelated registered path on root authority.
+            // Legacy rows without trusted canonical fingerprint remain ambiguous.
+            owner_path_matches(&existing_path, &input.workspace_path)
+                || existing_source.as_deref() == Some(fingerprint.as_str())
+                || existing_id
+                    != format!(
+                        "shell-project-{}",
+                        crate::task_memory::project_scope_id(&existing_path)
+                    )
+                || existing_source.as_deref().is_none_or(|value| {
+                    !value
+                        .strip_prefix("shell-native-directory:v1:")
+                        .is_some_and(|digest| valid_hex(digest, 32))
+                })
+        } else {
+            valid_path_intent(&existing_path)
+                && path_has_native_identity(&existing_path, &native_identity)
+        };
+        if conflict {
             let changed = transaction.execute(
                 "UPDATE local_assistant_project_create_operations SET state='rejected',error_code='project_conflict',updated_at_ms=?3,
                  owner_generation=NULL,lease=NULL,lease_expires_at_ms=NULL
@@ -816,11 +987,6 @@ pub(super) async fn owner_commit(
             );
         }
     }
-    let canonical_storage_path = canonical_fs.to_str().ok_or("owner_path_unavailable")?;
-    let fingerprint = format!(
-        "shell-native-directory:v1:{}",
-        crate::sha256_hex(canonical_storage_path.as_bytes())
-    );
     let record = database
         .create_shell_project_idempotent(
             &project_id,
@@ -834,9 +1000,20 @@ pub(super) async fn owner_commit(
     if canonical_owner_path(&identity.canonical_workspace)? != canonical_path
         || crate::hive_project_specialists::native_directory_identity(std::path::Path::new(
             &identity.canonical_workspace,
-        ))? != input.directory_identity
+        ))? != native_identity
     {
         return Err("owner_path_changed");
+    }
+    if let Some(guards) = root_guard.as_ref() {
+        guards.0.verify_immediate_child(&guards.1)?;
+        if !bridge.journal.owner_shell_is_live(generation) {
+            return Err("owner_path_unavailable");
+        }
+        let pin = root_pin.as_ref().ok_or("owner_path_unavailable")?;
+        let latest = load_active_connection(&transaction, &input.connection_id, now())?;
+        if !approved_root::live_pin(&transaction, pin, &row, &latest, now())? {
+            return Err("owner_path_unavailable");
+        }
     }
     let committed_at = now();
     let changed = transaction.execute(
@@ -846,7 +1023,7 @@ pub(super) async fn owner_commit(
          WHERE connection_id=?1 AND operation_id=?2 AND state='leased' AND lease=?10
            AND owner_generation=?11 AND lease_expires_at_ms>?3 AND grant_revision=?12
            AND grant_expires_at_ms>?3 AND expires_at_ms>?3",
-        params![input.connection_id,input.operation_id,committed_at,input.workspace_path,canonical_path,input.directory_identity,
+        params![input.connection_id,input.operation_id,committed_at,input.workspace_path,canonical_path,native_identity,
             identity.project_id,identity.project_version,identity.identity_digest,input.lease,generation,input.grant_revision],
     ).map_err(|_| "storage_failed")?;
     if changed != 1 {
@@ -860,8 +1037,9 @@ pub(super) async fn owner_commit(
         "project_id": identity.project_id,
         "project_title": identity.project_title,
         "project_version": identity.project_version,
+        "workspace_path": input.workspace_path,
         "canonical_path": canonical_path,
-        "directory_identity": input.directory_identity,
+        "directory_identity": native_identity,
         "identity_digest": identity.identity_digest
     }))
 }
@@ -871,6 +1049,7 @@ pub(super) async fn owner_commit(
 pub(super) async fn owner_ack(
     bridge: &super::IpcBridge,
     generation: &str,
+    root_aware: bool,
     input: OwnerAck,
 ) -> Result<Value, &'static str> {
     if !valid_proposal_id(&input.operation_id)
@@ -893,6 +1072,10 @@ pub(super) async fn owner_ack(
     let connection = &input.connection_id;
     let row =
         load(database.connection(), connection, &input.operation_id)?.ok_or("owner_lease_stale")?;
+    let root_pin = approved_root::pin(database.connection(), connection, &input.operation_id)?;
+    if root_pin.is_some() && (!root_aware || !bridge.journal.owner_shell_is_live(generation)) {
+        return Err("permission_denied");
+    }
     if row.state == "completed"
         && row.owner_generation.as_deref() == Some(generation)
         && u64::try_from(row.grant_revision).ok() == Some(input.grant_revision)
@@ -1010,6 +1193,18 @@ pub(super) async fn owner_ack(
         .directory_identity
         .as_deref()
         .ok_or("project_identity_mismatch")?;
+    let root_guard = root_pin
+        .as_ref()
+        .map(|pin| approved_root::guard_child(pin, owner_workspace_path))
+        .transpose()?;
+    if let Some(guards) = root_guard.as_ref() {
+        if guards.1.canonical_path() != canonical_workspace_path
+            || guards.1.directory_identity() != directory_identity
+        {
+            return Err("project_identity_mismatch");
+        }
+        guards.0.verify_immediate_child(&guards.1)?;
+    }
     let record = database
         .get_project(project_id)
         .map_err(|_| "storage_failed")?
@@ -1046,6 +1241,9 @@ pub(super) async fn owner_ack(
         ))? != directory_identity
     {
         return Err("project_identity_mismatch");
+    }
+    if let Some(guards) = root_guard.as_ref() {
+        guards.0.verify_immediate_child(&guards.1)?;
     }
     let changed = database.connection().execute(
         "UPDATE local_assistant_project_create_operations SET state='completed',error_code=NULL,
@@ -1289,6 +1487,25 @@ mod tests {
     }
 
     #[test]
+    fn old_shell_cannot_lease_a_root_pinned_operation() {
+        let db = Connection::open_in_memory().unwrap();
+        schema(&db).unwrap();
+        db.execute("INSERT INTO local_assistant_project_create_operations (connection_id,operation_id,grant_revision,grant_expires_at_ms,fingerprint,request_digest,project_path_intent,project_name,state,created_at_ms,updated_at_ms,expires_at_ms) VALUES ('connection','root-op',1,5000,'fp','digest','path','Title','pending',1000,1000,3000)",[]).unwrap();
+        db.execute("INSERT INTO local_assistant_project_create_root_pins VALUES ('connection','root-op','root-id',1,1,5000,'fp','root-path','native')",[]).unwrap();
+        let candidate = |root_aware: bool| {
+            db.query_row(
+                OWNER_POLL_CANDIDATE_SQL,
+                params![1000, "generation", root_aware],
+                |row| row.get::<_, String>(1),
+            )
+            .optional()
+            .unwrap()
+        };
+        assert_eq!(candidate(false), None);
+        assert_eq!(candidate(true), Some("root-op".to_owned()));
+    }
+
+    #[test]
     fn completed_receipt_is_terminal_after_workspace_rename() {
         let directory = tempfile::tempdir().unwrap();
         let old_path = directory.path().to_path_buf();
@@ -1309,7 +1526,7 @@ mod tests {
         let candidate: Option<String> = database
             .query_row(
                 OWNER_POLL_CANDIDATE_SQL,
-                params![now(), "generation-2"],
+                params![now(), "generation-2", false],
                 |row| row.get(1),
             )
             .optional()

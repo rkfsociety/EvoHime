@@ -428,6 +428,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
       repair: repair!,
       chats: (shellChats = new ChatStore(ChatStore.defaultPath(dataDirectory()))),
       ownerEffects:()=>ownerEffects,
+      ownerProjectCreateQueue:()=>ordinaryProjectCreateQueue,
+      ownerProjectCreateLocale:()=>shellLocale,
       ownerProjectSpecialistsWindow: () => mainWindow,
       acknowledgeUiView: (event, payload) => ownerUiView?.acknowledge(event, payload) ?? false,
       acknowledgeUiSnapshot: (event, payload) => ownerUiSnapshot?.acknowledge(event, payload) ?? false,

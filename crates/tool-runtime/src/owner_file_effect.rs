@@ -14,18 +14,26 @@ const MAX_BYTES: usize = 1024 * 1024;
 /// owner generation, task, approval and operation identifiers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnerFileEffectBinding {
+    /// Canonical native project root validated during preparation.
     pub root: PathBuf,
+    /// Validated relative path within the project root.
     pub path: String,
+    /// Exact supported operation name: write or edit.
     pub tool: String,
+    /// SHA-256 digest binding the operation and its exact semantic input.
     pub input_digest: String,
+    /// SHA-256 digest binding the root, path and native file identities.
     pub target_digest: String,
+    /// Required SHA-256 hash of the existing file bytes.
     pub expected_hash: String,
+    /// Expected SHA-256 hash of the prepared replacement bytes.
     pub result_hash: String,
 }
 
 /// A capability issued only by the trusted Core authorization path.
 /// Implementations own the actual effect gate, not a boolean authorization.
 pub trait OwnerFileEffectPermit: Send + 'static {
+    /// Return the immutable effect binding authorized by this permit.
     fn binding(&self) -> &OwnerFileEffectBinding;
     /// Last non-async deadline/cancellation check immediately before mutation.
     /// Must not drop the effect gate or admit a competing policy change.
@@ -36,16 +44,34 @@ pub trait OwnerFileEffectPermit: Send + 'static {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+/// Terminal native worker outcome used for durable Core reconciliation.
 pub enum OwnerFileEffectTerminal {
-    Rejected { code: &'static str },
-    Committed { new_hash: String, bytes: usize },
-    Unknown { code: &'static str },
+    /// Effect refused before attempting a native write.
+    Rejected {
+        /// Machine-readable refusal reason.
+        code: &'static str,
+    },
+    /// Replacement flushed and verified by reading the same file handle.
+    Committed {
+        /// Verified SHA-256 hash of the replacement bytes.
+        new_hash: String,
+        /// Number of verified replacement bytes.
+        bytes: usize,
+    },
+    /// Mutation may have occurred; Core must reconcile rather than retry.
+    Unknown {
+        /// Machine-readable uncertainty reason.
+        code: &'static str,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Read-only preparation or input-validation failure.
 pub enum OwnerFileEffectError {
+    /// Owner-file effects are unavailable on the current platform.
     #[error("owner_file_effect_unavailable")]
     Unavailable,
+    /// Input, target, or existing revision was refused with a fixed reason code.
     #[error("owner file effect refused: {0}")]
     Rejected(&'static str),
 }
@@ -262,6 +288,8 @@ pub struct OwnerFileEffect {
 }
 
 impl OwnerFileEffect {
+    /// Prepare a bounded replacement for an existing UTF-8 file without mutation.
+    /// Call from a bounded blocking worker outside database locks.
     pub fn prepare(root: &Path, tool: &str, input: Value) -> Result<Self, OwnerFileEffectError> {
         let input = Input::parse(tool, input)?;
         #[cfg(not(windows))]
@@ -297,6 +325,7 @@ impl OwnerFileEffect {
         }
     }
 
+    /// Return the exact immutable binding the Core permit must match.
     pub fn binding(&self) -> &OwnerFileEffectBinding {
         &self.binding
     }

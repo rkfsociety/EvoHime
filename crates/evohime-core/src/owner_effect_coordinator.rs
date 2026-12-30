@@ -262,25 +262,28 @@ fn ensure_effect_lane_clear(db: &Connection) -> Result<(), &'static str> {
     }
 }
 
+// Exact order of the stored columns selected by load.
+type StoredEffectRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+    i64,
+);
+
 fn load(db: &Connection, effect_id: &str) -> Result<Option<StoredEffect>, &'static str> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        i64,
-        i64,
-    )> =
+    let row: Option<StoredEffectRow> =
         storage(db.query_row(
             "SELECT request_digest,intent_json,state,owner_generation,owner_lease,lease_expires_at_ms,terminal_json,
                     task_id,tool_call_id,action_id,attempt_id,connection_id,parent_revision,project_id,grant_revision,expires_at_ms
@@ -649,6 +652,8 @@ pub(crate) fn permission_pin_matches(
 
 /// Persists one immutable pending effect. Repeating an effect UUID with the
 /// same digest returns its existing state; a different digest is a conflict.
+// The independent receipt, route, policy and effect identities are explicit at this boundary.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare(
     journal: &EventJournal,
     effect_id: &str,
@@ -1155,6 +1160,8 @@ pub(crate) fn acknowledge(
 
 /// One-shot Core consume. The gate is acquired only after owner attestation,
 /// and no SQLite guard is retained while the worker runs.
+// The one-shot lease, runtime input, task cancellation and owned policy pin stay explicit.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn consume(
     journal: &EventJournal,
     effect_id: &str,
@@ -1668,6 +1675,14 @@ pub(crate) fn recover_startup(
     Ok(())
 }
 
+fn recovery_state(state: &str) -> Option<&'static str> {
+    match state {
+        "in_flight" => Some("unknown"),
+        "leased" | "owner_attested" => Some("rejected"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1972,13 +1987,5 @@ mod tests {
             params![second, first],
         );
         assert!(conflict.is_err());
-    }
-}
-
-fn recovery_state(state: &str) -> Option<&'static str> {
-    match state {
-        "in_flight" => Some("unknown"),
-        "leased" | "owner_attested" => Some("rejected"),
-        _ => None,
     }
 }

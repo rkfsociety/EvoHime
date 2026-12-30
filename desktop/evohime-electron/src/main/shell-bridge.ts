@@ -44,6 +44,7 @@ import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
 import type { LocalAssistantOwnerEffects } from './local-assistant-owner-effects'
+import type { OrdinaryProjectCreateQueue } from './ordinary-project-create-queue'
 import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
 import { requestHiveProjectSpecialists } from './hive-project-specialists'
 import { requestAntigravityProbe } from './antigravity-probe'
@@ -277,6 +278,8 @@ export interface ShellBridgeOptions {
   readonly repair: RepairService
   readonly chats: ChatStore
   readonly ownerEffects?:()=>LocalAssistantOwnerEffects|null
+  readonly ownerProjectCreateQueue?:()=>OrdinaryProjectCreateQueue|null
+  readonly ownerProjectCreateLocale?:()=>AppLocale
   /** Correlation-only local renderer acknowledgment; not a forwarded Core command. */
   readonly ownerProjectSpecialistsWindow?: () => BrowserWindow | null
   readonly acknowledgeUiView?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
@@ -551,6 +554,29 @@ function dispatch(
         applyWorkspacePermissionMode(client, value.selection.permissionMode)
         return { ok: true, value }
       })
+
+    case 'workspace.projectCreateRootStatus':
+    case 'workspace.projectCreateRootPick':
+    case 'workspace.projectCreateRootRevoke': {
+      const value=asRecord(payload)
+      const mutation=command!=='workspace.projectCreateRootStatus'
+      const keys=['connectionId','grantRevision','fingerprint',...(mutation?['expectedRootRevision']:[])]
+      const connectionId=value['connectionId'],grantRevision=value['grantRevision'],fingerprint=value['fingerprint'],expectedRootRevision=value['expectedRootRevision']
+      if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))
+        ||typeof connectionId!=='string'||!/^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(connectionId)
+        ||typeof grantRevision!=='number'||!Number.isSafeInteger(grantRevision)||grantRevision<1
+        ||typeof fingerprint!=='string'||!/^[0-9a-f]{64}$/.test(fingerprint)
+        ||(mutation&&(typeof expectedRootRevision!=='number'||!Number.isSafeInteger(expectedRootRevision)||expectedRootRevision<0)))
+        return failure('invalid-payload','Некорректное разрешение папки проекта.')
+      const queue=options.ownerProjectCreateQueue?.()
+      if(!queue)return command==='workspace.projectCreateRootStatus'?{ok:true,value:{supported:false,rootRevision:0,root:null}}:
+        failure('protocol-error','Разрешение папки создания проектов недоступно.')
+      const target={connectionId,grantRevision,fingerprint}
+      const request=command==='workspace.projectCreateRootStatus'?queue.rootStatus(target):
+        command==='workspace.projectCreateRootPick'?queue.rootPick({...target,expectedRootRevision:expectedRootRevision as number},options.ownerProjectCreateLocale?.()??'ru'):
+          queue.rootRevoke({...target,expectedRootRevision:expectedRootRevision as number})
+      return request.then(value=>({ok:true,value})).catch(()=>failure('protocol-error','Core не подтвердил разрешение папки. Обновите состояние.'))
+    }
 
     case 'workspace.projectDraft': {
       const raw = asRecord(payload)['path']
