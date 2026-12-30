@@ -47,6 +47,8 @@ const projectChat: ChatSummary = {
 const shellState = { connection: 'connected', capabilities: [], activeTaskIds: [], lastSequence: 0 } as unknown as ShellState
 let chats: ChatSummary[]
 let calls: Array<{ command: RendererCommand; payload: unknown }>
+let selectedWorkspace: string | null
+const workspaceOptions = [{ path: String.raw`C:\work\repo`, available: true, lastUsedMs: 1 }]
 
 function ok<C extends RendererCommand>(value: unknown) {
   return { ok: true, value } as CommandOutcome<C>
@@ -55,16 +57,18 @@ function ok<C extends RendererCommand>(value: unknown) {
 beforeEach(() => {
   chats = [projectChat]
   calls = []
+  selectedWorkspace = workspaceOptions[0]!.path
   const api: EvoHimeApiV1 = {
     apiVersion: 1,
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
       if (command === 'shell.getState') return ok(shellState)
       if (command === 'identity.get') return ok(null)
-      if (command === 'workspace.list') return ok({ selected: String.raw`C:\work\repo`, options: [
-        { path: String.raw`C:\work\repo`, available: true, lastUsedMs: 1 }
-      ] })
-      if (command === 'workspace.select') return ok({ selected: (payload as { path: string | null }).path, options: [] })
+      if (command === 'workspace.list') return ok({ selected: selectedWorkspace, options: workspaceOptions })
+      if (command === 'workspace.select') {
+        selectedWorkspace = (payload as { path: string | null }).path
+        return ok({ selected: selectedWorkspace, options: workspaceOptions })
+      }
       if (command === 'chat.listAll') return ok(chats)
       if (command === 'chat.open') {
         const personal = { id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, updatedMs: 2, messageCount: 0 }
@@ -100,7 +104,7 @@ describe('personal chat primary rail route', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Чат' }))
 
-    await waitFor(() => expect(screen.getByTestId('selected-chat')).toHaveTextContent(PERSONAL_CHAT_ID))
+    await waitFor(() => expect(screen.getByTestId('selected-chat').textContent).toBe(PERSONAL_CHAT_ID))
     expect(calls).toContainEqual({ command: 'chat.open', payload: { chatId: PERSONAL_CHAT_ID } })
     expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: null } })
     expect(calls.some(call => call.command === 'chat.create')).toBe(false)
@@ -110,16 +114,17 @@ describe('personal chat primary rail route', () => {
     const user = userEvent.setup()
     render(<App />)
 
+    await screen.findByRole('button', { name: 'Проектный чат' })
     await user.click(await screen.findByRole('button', { name: 'Чат' }))
-    await waitFor(() => expect(screen.getByTestId('selected-chat')).toHaveTextContent(PERSONAL_CHAT_ID))
+    await waitFor(() => expect(screen.getByTestId('selected-chat').textContent).toBe(PERSONAL_CHAT_ID))
 
-    await user.click(screen.getByRole('button', { name: 'Проектный чат' }))
-    await waitFor(() => expect(screen.getByTestId('selected-chat')).toHaveTextContent('project-chat'))
+    await user.click(await screen.findByRole('button', { name: 'Проектный чат' }))
+    await waitFor(() => expect(screen.getByTestId('selected-chat').textContent).toBe('project-chat'))
 
     await user.click(screen.getByRole('button', { name: 'Главная' }))
-    await waitFor(() => expect(screen.getByTestId('selected-chat')).toHaveTextContent('home'))
+    await waitFor(() => expect(screen.getByTestId('selected-chat').textContent).toBe('home'))
 
     await user.click(screen.getByRole('button', { name: 'Чат' }))
-    await waitFor(() => expect(screen.getByTestId('selected-chat')).toHaveTextContent(PERSONAL_CHAT_ID))
+    await waitFor(() => expect(screen.getByTestId('selected-chat').textContent).toBe(PERSONAL_CHAT_ID))
   })
 })
