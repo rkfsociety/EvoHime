@@ -1644,7 +1644,10 @@ impl IpcBridge {
             }
             if client.client_role != "shell"
                 || !client.owner_shell_verified
-                || !client.client_capabilities.iter().any(|value| value == "antigravity_metadata_probe_v1")
+                || !client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "antigravity_metadata_probe_v1")
             {
                 return Err("permission_denied");
             }
@@ -1656,7 +1659,9 @@ impl IpcBridge {
             {
                 return Err("invalid_request");
             }
-            return Ok(serde_json::json!({"status": crate::antigravity_acp_probe::probe_antigravity().await}));
+            return Ok(
+                serde_json::json!({"status": crate::antigravity_acp_probe::probe_antigravity().await}),
+            );
         }
         let id = request.connection_id.as_str();
         let key = request.idempotency_key.as_str();

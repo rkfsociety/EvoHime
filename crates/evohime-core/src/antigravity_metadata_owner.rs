@@ -55,14 +55,12 @@ fn local_drive_path(path: &Path) -> bool {
             Some(Component::Prefix(prefix))
                 if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         )
-        && path
-            .to_str()
-            .is_some_and(|text| {
-                text.len() <= 2048
-                    && !text.contains(';')
-                    && !text.contains('"')
-                    && !text.chars().any(char::is_control)
-            })
+        && path.to_str().is_some_and(|text| {
+            text.len() <= 2048
+                && !text.contains(';')
+                && !text.contains('"')
+                && !text.chars().any(char::is_control)
+        })
 }
 
 fn environment_path(name: &str) -> Result<PathBuf> {
@@ -224,7 +222,11 @@ fn own_handle(raw: HANDLE) -> Result<OwnedHandle> {
 fn mark_inheritable(handle: &OwnedHandle) -> Result<()> {
     // SAFETY: handle is live and exclusively owned.
     if unsafe {
-        SetHandleInformation(handle.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        SetHandleInformation(
+            handle.as_raw_handle(),
+            HANDLE_FLAG_INHERIT,
+            HANDLE_FLAG_INHERIT,
+        )
     } == 0
     {
         return Err(Error::ProcessUnavailable);
@@ -277,9 +279,8 @@ impl HandleAttributes {
     fn new(handles: [HANDLE; 3]) -> Result<Self> {
         let mut bytes = 0usize;
         // SAFETY: documented sizing call with null list and valid size output.
-        let initialized = unsafe {
-            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes)
-        };
+        let initialized =
+            unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes) };
         // SAFETY: GetLastError is read immediately on the same thread.
         if initialized != 0
             || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
@@ -399,7 +400,9 @@ impl OwnedMetadataProcess {
                 ptr::null(),
                 ptr::null(),
                 1,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+                CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT,
                 environment.as_mut_ptr().cast(),
                 cwd.as_ptr(),
@@ -486,7 +489,10 @@ impl OwnedMetadataProcess {
     async fn confirm_quiescence(&mut self) -> Result<()> {
         let deadline = Instant::now() + CLEANUP_TIMEOUT;
         loop {
-            let exited = self.exit_code().map_err(|_| Error::CleanupUnconfirmed)?.is_some();
+            let exited = self
+                .exit_code()
+                .map_err(|_| Error::CleanupUnconfirmed)?
+                .is_some();
             if exited && self.active_count()? == 0 {
                 self.quiescent = true;
                 return Ok(());
@@ -728,7 +734,8 @@ pub(super) async fn probe() -> AntigravityProbeStatus {
         let binary = discover()?;
         status.installed = true;
         let workspace = NeutralWorkspace::create()?;
-        let version = metadata_command(&binary.path, &workspace.0, MetadataCommand::Version).await?;
+        let version =
+            metadata_command(&binary.path, &workspace.0, MetadataCommand::Version).await?;
         status.cli_version = Some(parse_version(&version)?);
         let models = metadata_command(&binary.path, &workspace.0, MetadataCommand::Models).await?;
         let models = parse_models(&models)?;
@@ -830,9 +837,6 @@ mod tests {
         assert_eq!(bounded_read_len(12, 0), Ok(12));
         assert_eq!(bounded_read_len(10_000, 0), Ok(4096));
         assert_eq!(bounded_read_len(10_000, MAX_BYTES), Ok(1));
-        assert_eq!(
-            bounded_read_len(1, MAX_BYTES + 1),
-            Err(Error::OutputLimit)
-        );
+        assert_eq!(bounded_read_len(1, MAX_BYTES + 1), Err(Error::OutputLimit));
     }
 }
