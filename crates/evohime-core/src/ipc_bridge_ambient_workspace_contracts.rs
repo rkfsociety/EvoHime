@@ -839,6 +839,7 @@ impl IpcBridge {
                     | "local_bridge.owner_queue_poll"
                     | "local_bridge.owner_queue_ack"
                     | "local_bridge.owner_queue_resume" => "local_assistant_owner_task.result",
+                    "local_bridge.owner_antigravity_probe" => "antigravity.metadata.result",
                     "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
                         "local_assistant_owner_update.result"
                     }

@@ -83,7 +83,7 @@ type ICommandEnvelope = evohime.desktop.v1.ICommandEnvelope
  * (plan 0, stage 1).
  */
 
-export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_ui_window_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup'] as const
+export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_ui_window_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup', 'antigravity_metadata_probe_v1'] as const
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000
@@ -120,6 +120,7 @@ export interface PipeClientEvents {
   state: [ShellState]
   'core-event': [CoreEvent]
   'project-specialists-result': [string]
+  'antigravity-metadata-result': [string]
 }
 
 export class CorePipeClient extends EventEmitter<PipeClientEvents> {
@@ -570,6 +571,20 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     }
     if (event.ready) {
       this.onReady(event)
+      return
+    }
+    // Metadata responses are private owner replies, not replayable events.
+    if (event.eventType === 'antigravity.metadata.result') {
+      if (this.isEpochChanged(event)) {
+        this.onEpochChanged(event)
+        return
+      }
+      if (this.authenticated && this.connection === 'connected' && this.coreInstanceId.length > 0 && this.sessionEpoch > 0
+        && event.coreInstanceId === this.coreInstanceId && Number(event.sessionEpoch ?? 0) === this.sessionEpoch
+        && Number(event.sequenceId ?? 0) === 0) {
+        const payload = decodePayload(event.payload)
+        if (Buffer.byteLength(payload, 'utf8') <= 96 * 1024) this.emit('antigravity-metadata-result', payload)
+      }
       return
     }
     // Owner-only specialist instructions must never enter replay, general

@@ -1636,6 +1636,28 @@ impl IpcBridge {
         {
             return Err("permission_denied");
         }
+        if request.operation == "local_bridge.owner_antigravity_probe" {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct MetadataRequest {
+                operation: String,
+            }
+            if client.client_role != "shell"
+                || !client.owner_shell_verified
+                || !client.client_capabilities.iter().any(|value| value == "antigravity_metadata_probe_v1")
+            {
+                return Err("permission_denied");
+            }
+            if request.connection_id != "antigravity-metadata"
+                || request.expected_version != 0
+                || request.idempotency_key != request_id
+                || !serde_json::from_slice::<MetadataRequest>(&request.payload)
+                    .is_ok_and(|value| value.operation == "probe")
+            {
+                return Err("invalid_request");
+            }
+            return Ok(serde_json::json!({"status": crate::antigravity_acp_probe::probe_antigravity().await}));
+        }
         let id = request.connection_id.as_str();
         let key = request.idempotency_key.as_str();
         match (client.client_role.as_str(), request.operation.as_str()) {

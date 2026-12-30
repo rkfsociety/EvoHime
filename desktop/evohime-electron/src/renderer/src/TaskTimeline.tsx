@@ -2175,6 +2175,7 @@ export function TaskTimeline({
                     profileId={chatProfileId}
                     selectedModel={chatModel}
                     onSelectChatModel={handleChatModelChange}
+                    antigravityPreviewContext={ordinaryQueueChat(chat, chatId, workspace) ? JSON.stringify([chatId, workspace]) : null}
                     use="agent"
                   />
                 </div>

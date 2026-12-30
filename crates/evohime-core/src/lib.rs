@@ -54,6 +54,7 @@ pub mod headless_core_cli;
 pub mod image_generation;
 /// Knowledge source registry contract re-exported from `evohime-rag-memory`.
 pub use evohime_rag_memory::knowledge_source_registry_project_role;
+mod antigravity_acp_probe;
 mod hive_codex_process;
 mod hive_codex_protocol;
 mod hive_codex_session;

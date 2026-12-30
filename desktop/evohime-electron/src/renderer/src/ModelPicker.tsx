@@ -6,6 +6,7 @@ import type { ChatProviderMode, ConnectionState, CoreEvent, CodexModel, CodexRat
 
 import { useShellApi } from './shell-api'
 import { CodexRateLimits } from './CodexRateLimits'
+import { AntigravityCatalogPreview } from './AntigravityCatalogPreview'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
 import {
   modelMetadataHint,
@@ -41,6 +42,7 @@ export interface ModelPickerProps {
   readonly onModelChange?: (model: string) => void
   readonly selectedModel?: string
   readonly onSelectChatModel?: (model: string) => void
+  readonly antigravityPreviewContext?: string | null
   readonly disabled?: boolean
 }
 
@@ -86,7 +88,14 @@ function isPermanentAuthFailure(status: CatalogStatus | null): boolean {
     || status.credentialStatus === 'invalid'
 }
 
-export function ModelPicker({ connection, events, provider = 'literouter', profileId = null, use = 'agent', onModelChange, selectedModel, onSelectChatModel, disabled = false }: ModelPickerProps): React.JSX.Element | null {
+export function ModelPicker(props: ModelPickerProps): React.JSX.Element | null {
+  return <>
+    <ActiveModelPicker {...props} />
+    {props.antigravityPreviewContext ? <AntigravityCatalogPreview connected={props.connection === 'connected' && !props.disabled} contextKey={props.antigravityPreviewContext} /> : null}
+  </>
+}
+
+function ActiveModelPicker({ connection, events, provider = 'literouter', profileId = null, use = 'agent', onModelChange, selectedModel, onSelectChatModel, disabled = false }: ModelPickerProps): React.JSX.Element | null {
   const api = useShellApi()
   const { shared, summary } = useProviderState()
   const connected = CONNECTED_STATES.includes(connection)

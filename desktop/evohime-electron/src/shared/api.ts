@@ -1,4 +1,5 @@
 import type { SpecialistRequest, SpecialistReply } from './hive-project-specialists'
+import type { AntigravityProbeStatus } from './antigravity-probe'
 /**
  * Contract shared by preload and renderer.
  *
@@ -1784,6 +1785,7 @@ export const RENDERER_COMMANDS = [
   'core.setHiveSetting',
   'core.hiveProjectInstruction',
   'core.hiveProjectSpecialists',
+  'core.antigravityProbe',
   'core.hiveProjectLifecycle',
   'core.hiveProjectDetail',
   'core.stopTask',
@@ -2343,6 +2345,7 @@ export interface CommandPayloads {
   'core.setHiveSetting': { key: string; value: string; provider?: string }
   'core.hiveProjectInstruction': HiveProjectInstructionRequest
   'core.hiveProjectSpecialists': SpecialistRequest
+  'core.antigravityProbe': Record<string, never>
   'core.hiveProjectLifecycle': {
     operation: 'register' | 'update' | 'remove' | 'pause' | 'resume'
     projectId?: string
@@ -2986,6 +2989,7 @@ export interface CommandResults {
   'core.setHiveSetting': { accepted: boolean }
   'core.hiveProjectInstruction': HiveProjectInstructionResult
   'core.hiveProjectSpecialists': SpecialistReply
+  'core.antigravityProbe': AntigravityProbeStatus
   'core.hiveProjectLifecycle': { accepted: boolean }
   'core.hiveProjectDetail': { accepted: boolean }
   'core.stopTask': { accepted: boolean }

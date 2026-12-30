@@ -3,6 +3,23 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
+  "Исполнение пока недоступно": "Execution is not yet available",
+  "Это список идентификаторов CLI. Возможности ACP и уровни размышлений отдельно не проверены; текущая модель чата не изменится.": "This is a list of CLI identifiers. ACP capabilities and reasoning levels have not been independently verified; the active chat model will not change.",
+  "Проверяем Antigravity…": "Checking Antigravity…",
+  "Проверить и показать модели": "Check and show models",
+  "Core не подтвердил проверку Antigravity.": "Core did not confirm the Antigravity check.",
+  "Antigravity CLI найден": "Antigravity CLI detected",
+  "Antigravity CLI не найден": "Antigravity CLI not detected",
+  "Проверка метаданных неполная.": "Metadata check is incomplete.",
+  "Проверка уже выполняется.": "A check is already running.",
+  "Предпросмотр модели": "Model preview",
+  "Предпросмотр модели Antigravity": "Antigravity model preview",
+  "Выберите модель для просмотра": "Choose a model to preview",
+  "Идентификатор CLI": "CLI identifier",
+  "Завершение проверки не подтверждено; повторный запуск заблокирован.": "Check cleanup is unconfirmed; another launch is blocked.",
+  "Откройте зарегистрированный проект для проверки Antigravity.": "Open a registered project to check Antigravity.",
+  "Проект изменился во время проверки Antigravity.": "The project changed during the Antigravity check.",
+  "Проверка Antigravity требует основного окна Евы.": "Antigravity check requires Eva’s main window.",
   "Один чат на расписание": "One chat per schedule",
   "Отдельный чат на каждый запуск": "A separate chat for each run",
   "Как открывать запуски": "How to open runs",

@@ -45,6 +45,7 @@ import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
 import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
 import { requestHiveProjectSpecialists } from './hive-project-specialists'
+import { requestAntigravityProbe } from './antigravity-probe'
 import { validateSpecialistRequest } from '@shared/hive-project-specialists'
 import { ChatStoreError, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
@@ -333,6 +334,40 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
           return failure('protocol-error', 'Операция доступна только в основном окне Евы.')
         }
       } catch { return failure('protocol-error', 'Операция доступна только в основном окне Евы.') }
+    }
+    if (command === 'core.antigravityProbe') {
+      return (async () => {
+        const owner = options.ownerProjectSpecialistsWindow?.()
+        const currentProject = options.workspaces.list().selected
+        const registered = currentProject ? options.workspaces.registeredProject(currentProject) : undefined
+        if (!currentProject || !registered) {
+          return failure('workspace-unavailable', 'Откройте зарегистрированный проект для проверки Antigravity.')
+        }
+        if (!owner) return failure('protocol-error', 'Операция доступна только в основном окне Евы.')
+        try {
+          if (owner.isDestroyed() || !owner.isVisible() || _event.sender !== owner.webContents
+            || _event.senderFrame !== owner.webContents.mainFrame || owner.webContents.isDestroyed()) {
+            return failure('protocol-error', 'Операция доступна только в основном окне Евы.')
+          }
+        } catch { return failure('protocol-error', 'Операция доступна только в основном окне Евы.') }
+        if (typeof payload !== 'object' || payload === null || Array.isArray(payload) || Object.keys(payload).length !== 0) {
+          return failure('invalid-payload', 'Некорректный запрос Antigravity.')
+        }
+        const status = await requestAntigravityProbe(options.client)
+        const refreshed = options.workspaces.registeredProject(currentProject)
+        try {
+          if (options.workspaces.list().selected !== currentProject || !refreshed
+            || refreshed.projectId !== registered.projectId || refreshed.version !== registered.version
+            || refreshed.identityDigest !== registered.identityDigest
+            || owner.isDestroyed() || !owner.isVisible() || owner.webContents.isDestroyed()
+            || _event.sender !== owner.webContents || _event.senderFrame !== owner.webContents.mainFrame) {
+            return failure('workspace-unavailable', 'Проект изменился во время проверки Antigravity.')
+          }
+        } catch { return failure('protocol-error', 'Операция доступна только в основном окне Евы.') }
+        return status
+          ? { ok: true as const, value: status }
+          : failure('protocol-error', 'Core не подтвердил проверку Antigravity.')
+      })()
     }
     if (command === 'uiView.ack') {
       return { ok: true, value: { accepted: options.acknowledgeUiView?.(_event, payload) ?? false } }
@@ -1570,6 +1605,9 @@ function dispatch(
         .catch(error=>failure('protocol-error', error instanceof Error && error.message === 'instruction_revision_conflict'
           ? 'Инструкция изменилась. Обновите её перед сохранением.' : 'Core не подтвердил операцию с инструкцией.'))
     }
+
+    case 'core.antigravityProbe':
+      return failure('protocol-error', 'Проверка Antigravity требует основного окна Евы.')
 
     case 'core.hiveProjectSpecialists': {
       const request = validateSpecialistRequest(payload)

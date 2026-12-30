@@ -1,3 +1,3 @@
-## 0.0.000264
+## 0.0.000265
 
-- Reuse the existing cancellation translation for scheduled runs.
+- Добавлена защищённая проверка каталога Antigravity из окна Евы.
