@@ -754,10 +754,7 @@ mod tests {
             "Invalid credentials; RPM limit reached",
             "Permission denied; too many concurrent requests",
         ] {
-            assert!(!known_request_cooldown(
-                StatusCode::TOO_MANY_REQUESTS,
-                body
-            ));
+            assert!(!known_request_cooldown(StatusCode::TOO_MANY_REQUESTS, body));
             assert!(!known_request_cooldown(StatusCode::FORBIDDEN, body));
         }
         assert!(!known_request_cooldown(

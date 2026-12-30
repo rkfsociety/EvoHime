@@ -59,7 +59,12 @@ impl VerifiedRequestCooldown {
             return None;
         }
         let current = Duration::from_millis(until.saturating_sub(now) as u64);
-        Some(current.max(self.monotonic_until.saturating_duration_since(monotonic_now)))
+        Some(
+            current.max(
+                self.monotonic_until
+                    .saturating_duration_since(monotonic_now),
+            ),
+        )
     }
 
     pub(crate) fn remaining(&self) -> Option<Duration> {

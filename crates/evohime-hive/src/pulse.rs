@@ -3630,7 +3630,10 @@ fn compact_work_survey(summary: Option<&str>, goals: &[RoadmapItem]) -> Option<S
         else {
             continue;
         };
-        let added_sector = !compact.sectors.iter().any(|current| current.id == sector.id);
+        let added_sector = !compact
+            .sectors
+            .iter()
+            .any(|current| current.id == sector.id);
         if added_sector {
             compact.sectors.push(sector.clone());
         }
