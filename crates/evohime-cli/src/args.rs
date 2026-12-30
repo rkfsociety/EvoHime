@@ -205,7 +205,7 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     project_id: bridge_project_arg(args, 5)?.ok_or(ParseError::InvalidValue)?,
                 })
             }
-            Some("task-submit" | "task-status")
+            Some("task-submit" | "task-submit-selected" | "task-status")
                 if args.get(2).is_some_and(|id| valid_bridge_connection(id))
                     && args.get(3).is_some_and(|id| valid_bridge_uuid(id)) =>
             {
@@ -219,6 +219,12 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                 let operation_id = args[3].clone();
                 if args[1] == "task-submit" {
                     Ok(Command::BridgeTaskSubmit {
+                        connection_id,
+                        project_id,
+                        operation_id,
+                    })
+                } else if args[1] == "task-submit-selected" {
+                    Ok(Command::BridgeTaskSubmitSelected {
                         connection_id,
                         project_id,
                         operation_id,

@@ -80,6 +80,10 @@ pub(crate) fn lineage(
     let Some(seed) = chat_seed(chat) else {
         return false;
     };
+    // A selected seed is not a legacy lineage authorization.
+    if crate::local_assistant_selected_seed::selected_origin(db, chat).unwrap_or(true) {
+        return false;
+    }
     let origin = format!("local-assistant-task-{seed}");
     let initial_message = format!("local-assistant-message-{seed}");
     if authority.origin_task_id != origin
@@ -173,6 +177,7 @@ pub(crate) type Liveness = std::sync::Arc<
 pub(crate) struct GatewayWitness {
     pub gateway: Arc<ModelGateway>,
     pub guard: Liveness,
+    generation: uuid::Uuid,
 }
 fn gateway_witnesses() -> &'static Mutex<HashMap<String, GatewayWitness>> {
     static WITNESSES: OnceLock<Mutex<HashMap<String, GatewayWitness>>> = OnceLock::new();
@@ -185,7 +190,11 @@ pub(crate) fn bind_gateway(task: &str, gateway: Arc<ModelGateway>, guard: Livene
     if map.len() >= 128 || map.contains_key(task) {
         return false;
     }
-    map.insert(task.into(), GatewayWitness { gateway, guard });
+    map.insert(task.into(), GatewayWitness {
+        gateway,
+        guard,
+        generation: uuid::Uuid::new_v4(),
+    });
     true
 }
 pub(crate) fn ensure_gateway(task: &str, gateway: Arc<ModelGateway>, guard: Liveness) -> bool {
@@ -198,9 +207,38 @@ pub(crate) fn ensure_gateway(task: &str, gateway: Arc<ModelGateway>, guard: Live
     if map.len() >= 128 {
         return false;
     }
-    map.insert(task.into(), GatewayWitness { gateway, guard });
+    map.insert(task.into(), GatewayWitness {
+        gateway,
+        guard,
+        generation: uuid::Uuid::new_v4(),
+    });
     true
 }
+/// Owns only the identity of a pending selected seed witness, not its gateway
+/// or credentials. Every abort/early terminal drops this guard; a newer
+/// witness with the same task key cannot be erased by a stale cleanup.
+pub(crate) struct SelectedWitnessCleanup {
+    task: String,
+    generation: uuid::Uuid,
+}
+impl SelectedWitnessCleanup {
+    pub(crate) fn for_task(task: &str) -> Option<Self> {
+        crate::local_assistant_selected_seed::seed(task)?;
+        let map = gateway_witnesses().lock().ok()?;
+        let generation = map.get(task)?.generation;
+        Some(Self { task: task.to_owned(), generation })
+    }
+}
+impl Drop for SelectedWitnessCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut map) = gateway_witnesses().lock() {
+            if map.get(&self.task).is_some_and(|entry| entry.generation == self.generation) {
+                map.remove(&self.task);
+            }
+        }
+    }
+}
+
 pub(crate) fn gateway_unchanged(task: &str, current: &Arc<ModelGateway>) -> bool {
     gateway_witnesses()
         .lock()
@@ -223,6 +261,31 @@ pub(crate) fn take_gateway(task: &str) -> Option<GatewayWitness> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_witness_cleanup_releases_gateway_and_only_its_exact_generation() {
+        let task = format!("local-assistant-task-selected-{}", uuid::Uuid::new_v4());
+        let gateway = Arc::new(evohime_model_gateway::mock_gateway(vec![]));
+        let weak = Arc::downgrade(&gateway);
+        let never: Liveness = Arc::new(|| Box::pin(async { false }));
+        assert!(bind_gateway(&task, gateway, never.clone()));
+        let cleanup = SelectedWitnessCleanup::for_task(&task).unwrap();
+        drop(cleanup);
+        assert!(gateway_guard(&task).is_none());
+        assert!(weak.upgrade().is_none());
+
+        // An early terminal releases a slot. The exact same key can be
+        // rebound in this synthetic test; stale cleanup cannot erase it.
+        assert!(bind_gateway(&task, Arc::new(evohime_model_gateway::mock_gateway(vec![])), never.clone()));
+        let stale = SelectedWitnessCleanup::for_task(&task).unwrap();
+        drop(take_gateway(&task).unwrap());
+        assert!(bind_gateway(&task, Arc::new(evohime_model_gateway::mock_gateway(vec![])), never));
+        let current = SelectedWitnessCleanup::for_task(&task).unwrap();
+        drop(stale);
+        assert!(gateway_guard(&task).is_some());
+        drop(current);
+        assert!(gateway_guard(&task).is_none());
+    }
+
     #[test]
     fn exact_ids_bind_chat_and_turn_separately() {
         let seed = "11111111-1111-4111-8111-111111111111";

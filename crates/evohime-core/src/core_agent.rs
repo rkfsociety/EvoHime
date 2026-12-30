@@ -1737,6 +1737,8 @@ impl TaskExecutor for ToolAgent {
         cancellation: CancellationToken,
         events: EventSink,
     ) -> BoxFuture<'static, Result<String, AgentRunError>> {
+        let selected_cleanup =
+            crate::local_assistant_followup::SelectedWitnessCleanup::for_task(&task_id);
         if crate::local_assistant_read_only::is_task(&task_id)
             && context.preferred_route_hint.as_deref() != Some("cloud")
         {
@@ -1758,14 +1760,24 @@ impl TaskExecutor for ToolAgent {
         }
         let mut agent = self.clone_for_task();
         Box::pin(async move {
-            if crate::local_assistant_followup::task_ids(&task_id).is_some() {
+            let _selected_cleanup = selected_cleanup;
+            if crate::local_assistant_read_only::requires_pinned_gateway(&task_id) {
+                // Consume a selected witness before any fallible async authority
+                // work. Revocation or removed configuration drops it on error.
+                let selected_witness = if crate::local_assistant_selected_seed::seed(&task_id).is_some() {
+                    Some(crate::local_assistant_followup::take_gateway(&task_id).ok_or_else(|| {
+                        AgentRunError::Internal("local_assistant_verified_free_route_required".into())
+                    })?)
+                } else {
+                    None
+                };
                 let journal = agent.journal.as_ref().ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
                 let chat = context.conversation_id.as_deref().ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
-                let a = crate::local_assistant_read_only::followup_authority(
+                let a = crate::local_assistant_read_only::pinned_authority(
                     journal,
                     &task_id,
                     chat,
@@ -1775,8 +1787,13 @@ impl TaskExecutor for ToolAgent {
                 .ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
-                let witness =
-                    crate::local_assistant_followup::take_gateway(&task_id).ok_or_else(|| {
+                if a.goal_digest.as_ref().is_some_and(|digest| crate::sha256_hex(prompt.as_bytes()) != *digest) {
+                    crate::local_assistant_followup::forget_gateway(&task_id);
+                    return Err(AgentRunError::Internal("local_assistant_admission_missing".into()));
+                }
+                let witness = selected_witness
+                    .or_else(|| crate::local_assistant_followup::take_gateway(&task_id))
+                    .ok_or_else(|| {
                         AgentRunError::Internal(
                             "local_assistant_verified_free_route_required".into(),
                         )
@@ -1803,7 +1820,7 @@ impl TaskExecutor for ToolAgent {
                         if cancel.is_cancelled() || !(original_guard)().await {
                             return false;
                         }
-                        let valid = crate::local_assistant_read_only::followup_authority(
+                        let valid = crate::local_assistant_read_only::pinned_authority(
                             &journal, &task, &chat, &workspace,
                         )
                         .await
@@ -1814,17 +1831,17 @@ impl TaskExecutor for ToolAgent {
                 });
                 if !Arc::ptr_eq(&source, &agent.latest_gateway())
                     || source
-                        .verified_free_route_identity(&a.route, &a.model)
+                        .verified_free_route_identity(&a.route.route, &a.route.model)
                         .ok()
                         .as_deref()
-                        != Some(a.route_identity.as_str())
+                        != Some(a.route.route_identity.as_str())
                 {
                     return Err(AgentRunError::Internal(
                         "local_assistant_verified_free_route_required".into(),
                     ));
                 }
                 source
-                    .refresh_verified_free_route_with_guard(&a.route, &a.model, guard.clone())
+                    .refresh_verified_free_route_with_guard(&a.route.route, &a.route.model, guard.clone())
                     .await
                     .map_err(AgentRunError::Provider)?;
                 if !Arc::ptr_eq(&source, &agent.latest_gateway()) {
@@ -1834,7 +1851,7 @@ impl TaskExecutor for ToolAgent {
                 }
                 agent.gateway = Arc::new(
                     source
-                        .restricted_verified_free_route_with_guard(&a.route, &a.model, guard)
+                        .restricted_verified_free_route_with_guard(&a.route.route, &a.route.model, guard)
                         .map_err(AgentRunError::Provider)?,
                 );
                 agent.gateway_slot = None;

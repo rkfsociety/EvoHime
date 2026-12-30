@@ -3,10 +3,14 @@
 //! installed Shell must reserve the exact chat under current project membership.
 
 use super::{
-    active_scope, authorize_ordinary_task_grant, load_active_connection, valid_goal,
+    active_scope, authorize_ordinary_task_grant, authorize_selected_task_grant,
+    load_active_connection, valid_goal,
     valid_proposal_id, IpcBridge,
 };
+use crate::local_assistant_selected_seed as selected;
 use evohime_local_storage::{domains::audit, LocalDatabase};
+use evohime_model_gateway::ModelGateway;
+use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock}};
 use evohime_service_contract::remote_conversation_channels::ChannelConnection;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
@@ -15,8 +19,7 @@ use serde_json::{json, Value};
 const MAX_PROJECTS: usize = 64;
 
 // This is an observation of the exact configured default compatible with the
-// existing signed-followup pin, not a catalog of all models or a seed-task
-// admission capability. Keep opaque generation identifiers independent of
+// existing signed-followup pin, not a catalog of all models. Keep opaque generation identifiers independent of
 // the configured name, credential, account and endpoint.
 struct RouteObservation<T> {
     gateway: std::sync::Weak<T>,
@@ -63,27 +66,33 @@ fn unavailable_route_catalog() -> Value {
 /// The caller must first verify the signed active ordinary-task grant. This
 /// only reports the exact default already recognized by the existing guarded
 /// followup route contract; no probe, model call, or arbitrary route scan.
-pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge) -> Value {
-    use evohime_model_gateway::ModelGateway;
-    use std::sync::{Mutex, OnceLock};
-    static GENERATION: OnceLock<Mutex<Option<RouteObservation<ModelGateway>>>> = OnceLock::new();
-    let Ok(mut slot) = GENERATION.get_or_init(|| Mutex::new(None)).lock() else {
+type RouteGenerations = HashMap<String, Option<RouteObservation<ModelGateway>>>;
+fn generation_slot() -> &'static Mutex<RouteGenerations> {
+    static GENERATION: OnceLock<Mutex<RouteGenerations>> = OnceLock::new();
+    GENERATION.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge, selectable: bool) -> Value {
+    let Ok(mut slots) = generation_slot().lock() else {
         return unavailable_route_catalog();
     };
     let Ok((gateway, _, model, identity)) = bridge.configured_signed_followup_gateway() else {
-        *slot = None;
+        slots.remove(&bridge.core_instance_id);
         return unavailable_route_catalog();
     };
-    // Until a trusted generic model catalog is wired to admission, never copy
-    // arbitrary configuration text into this external diagnostic.
     if model != "qwen/qwen4-35b" {
-        *slot = None;
+        slots.remove(&bridge.core_instance_id);
         return unavailable_route_catalog();
     }
-    let (route_id, revision) = observed_generation(&mut slot, &gateway, &identity);
+    slots.retain(|_, slot| slot.as_ref().is_some_and(|entry| entry.gateway.strong_count() > 0));
+    if slots.len() >= 32 && !slots.contains_key(&bridge.core_instance_id) {
+        return unavailable_route_catalog();
+    }
+    let slot = slots.entry(bridge.core_instance_id.clone()).or_default();
+    let (route_id, revision) = observed_generation(slot, &gateway, &identity);
     json!({
         "scope": "configured_followup_compatible_default_only",
-        "selection_available": false,
+        "selection_available": selectable && selected::owner_ready(&bridge.core_instance_id),
         "state": "configured",
         "truncated": false,
         "routes": [{
@@ -98,9 +107,60 @@ pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge) -> Value {
     })
 }
 
-// The only public ordinary-task contract today. This is a fixed ceiling, not
-// a user-selectable global preference. Future variable settings must be
-// included in the signed intent, persisted and rechecked at dispatch.
+struct PreparedSelection {
+    pin: selected::Pin,
+    gateway: Arc<ModelGateway>,
+    guard: crate::local_assistant_followup::Liveness,
+}
+
+fn resolve_selection(
+    bridge: &IpcBridge,
+    settings: selected::Settings,
+    goal_digest: &str,
+) -> Result<(selected::Pin, Arc<ModelGateway>), &'static str> {
+    let slot = generation_slot().lock().map_err(|_| "verified_free_route_unavailable")?;
+    let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()?;
+    let entry = slot.get(&bridge.core_instance_id).and_then(Option::as_ref)
+        .ok_or("verified_free_task_authority_stale")?;
+    if !settings.valid()
+        || entry.handle.to_string() != settings.route_id
+        || entry.revision.to_string() != settings.revision
+        || entry.identity != identity
+        || model != settings.model
+        || !entry.gateway.upgrade().is_some_and(|previous| Arc::ptr_eq(&previous, &gateway))
+    {
+        return Err("verified_free_task_authority_stale");
+    }
+    let pin = selected::Pin {
+        settings_digest: settings.settings_digest()?,
+        intent_digest: settings.intent_digest_from_goal_hash(goal_digest)?,
+        settings,
+        route,
+        route_identity: identity,
+    };
+    Ok((pin, gateway))
+}
+
+fn selected_gateway_status(bridge: &IpcBridge, request: &Request) -> Result<(), &'static str> {
+    let Some(pin) = request.pin.as_ref() else { return Ok(()); };
+    let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()
+        .map_err(|_| "verified_free_task_authority_stale")?;
+    if route != pin.route
+        || model != pin.settings.model
+        || identity != pin.route_identity
+        || !crate::local_assistant_followup::gateway_unchanged(&request.task, &gateway)
+    {
+        return Err("verified_free_task_authority_stale");
+    }
+    // A selected owner lease cannot be admitted with expired pricing proof.
+    // The execution path refreshes/rechecks again before every provider send.
+    gateway.restricted_verified_free_route(&route, &model)
+        .map_err(|_| "verified_free_route_unavailable")?;
+    Ok(())
+}
+
+// The legacy public ordinary-task contract remains unchanged. Selected tasks
+// use their own immutable receipt and never fall back to these defaults.
 pub(super) fn effective_task_settings() -> Value {
     json!({
         "permission_mode": "read_only",
@@ -176,7 +236,6 @@ fn now() -> i64 {
     crate::task_memory::now_millis() as i64
 }
 
-#[derive(Debug)]
 struct Request {
     connection: String,
     operation: String,
@@ -195,6 +254,7 @@ struct Request {
     lease: Option<String>,
     session: Option<String>,
     lease_expires: Option<i64>,
+    pin: Option<selected::Pin>,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +266,8 @@ pub(super) struct Acknowledge {
     goal_digest: String,
     lease: String,
     outcome: String,
+    #[serde(default)]
+    settings_digest: Option<String>,
 }
 
 fn schema(db: &Connection) -> Result<(), &'static str> {
@@ -220,9 +282,11 @@ fn schema(db: &Connection) -> Result<(), &'static str> {
             state TEXT NOT NULL CHECK(state IN ('pending','leased','dispatch_unknown','admitted','rejected','expired')),
             error_code TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
             lease TEXT, owner_session TEXT, lease_expires INTEGER,
+            selected_pin_json TEXT,
             PRIMARY KEY(connection_id,operation_id)
         )",
-    ).map_err(|_| "storage_failed")
+    ).map_err(|_| "storage_failed")?;
+    selected::install_pin_column(db).map_err(|_| "storage_failed")
 }
 
 fn load(
@@ -230,7 +294,7 @@ fn load(
     connection: &str,
     operation: &str,
 ) -> Result<Option<Request>, &'static str> {
-    db.query_row(
+    let mut request = db.query_row(
         "SELECT connection_id,operation_id,grant_revision,project_id,identity_digest,project_version,goal_digest,goal,
                 chat_id,task_id,message_id,state,error_code,expires_at,lease,owner_session,lease_expires
          FROM local_assistant_chat_requests WHERE connection_id=?1 AND operation_id=?2",
@@ -239,18 +303,41 @@ fn load(
             connection:r.get(0)?, operation:r.get(1)?, revision:r.get(2)?, project:r.get(3)?,
             identity_digest:r.get(4)?, project_version:r.get(5)?, goal_digest:r.get(6)?, goal:r.get(7)?,
             chat:r.get(8)?, task:r.get(9)?, message:r.get(10)?, state:r.get(11)?, error:r.get(12)?,
-            expires:r.get(13)?, lease:r.get(14)?, session:r.get(15)?, lease_expires:r.get(16)?,
+            expires:r.get(13)?, lease:r.get(14)?, session:r.get(15)?, lease_expires:r.get(16)?, pin:None,
         }),
-    ).optional().map_err(|_| "storage_failed")
+    ).optional().map_err(|_| "storage_failed")?;
+    if let Some(request) = request.as_mut() {
+        request.pin = selected::pin_for_request(db, connection, operation)?;
+        if request.pin.is_some() != selected::matches_chat(&request.task, &request.chat)
+            || request.pin.as_ref().is_some_and(|pin| {
+                selected::message_for(&request.task).as_deref() != Some(request.message.as_str())
+                    || !pin.matches_goal(&request.goal_digest)
+            })
+        {
+            return Err("storage_failed");
+        }
+    }
+    Ok(request)
 }
 
 fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
     // A disconnected or expired owner lease is never reissued. A fresh request
     // needs a new signed operation id; the old receipt remains a tombstone.
+    let mut expired = db.prepare("SELECT task_id FROM local_assistant_chat_requests
+        WHERE selected_pin_json IS NOT NULL AND state IN ('pending','leased')
+          AND (expires_at<=?1 OR (state='leased' AND lease_expires<=?1))")
+        .map_err(|_| "storage_failed")?;
+    let tasks = expired.query_map([current], |r| r.get::<_, String>(0))
+        .map_err(|_| "storage_failed")?.collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "storage_failed")?;
+    drop(expired);
     db.execute("UPDATE local_assistant_chat_requests SET state='expired',
         error_code='owner_shell_unavailable',goal='',lease=NULL,owner_session=NULL
         WHERE state IN ('pending','leased') AND (expires_at<=?1 OR (state='leased' AND lease_expires<=?1))", [current])
         .map_err(|_| "storage_failed")?;
+    for task in tasks {
+        crate::local_assistant_followup::forget_gateway(&task);
+    }
     Ok(())
 }
 
@@ -281,6 +368,7 @@ fn same_grant(db: &Connection, request: &Request, current: i64) -> bool {
         grant.revision == request.revision
             && active_scope(&grant, current).is_ok_and(|scope| {
                 scope.scope_kind.has_all_projects() && scope.allow_ordinary_tasks
+                    && (request.pin.is_none() || scope.allow_ordinary_task_selected)
             })
     })
 }
@@ -291,6 +379,10 @@ fn view(db: &Connection, request: &Request) -> Result<Value, &'static str> {
         value => value,
     };
     let mut result = json!({"schema_version":1,"project_id":request.project,"operation_id":request.operation,"state":state,"effective_settings":effective_task_settings()});
+    if let Some(pin) = request.pin.as_ref() {
+        result["effective_settings"] = pin.settings.effective();
+        result["settings_digest"] = json!(pin.settings_digest);
+    }
     if let Some(error) = &request.error {
         result["error_code"] = json!(error);
     }
@@ -351,29 +443,125 @@ pub(super) async fn submit(
     operation: &str,
     goal: &str,
 ) -> Result<Value, &'static str> {
+    submit_inner(bridge, grant, project_id, operation, goal, None).await
+}
+
+pub(super) async fn submit_selected(
+    bridge: &IpcBridge,
+    grant: &ChannelConnection,
+    project_id: &str,
+    operation: &str,
+    goal: &str,
+    settings: selected::Settings,
+) -> Result<Value, &'static str> {
+    submit_inner(bridge, grant, project_id, operation, goal, Some(settings)).await
+}
+
+fn replay(
+    db: &Connection,
+    previous: &Request,
+    grant: &ChannelConnection,
+    project_id: &str,
+    goal_digest: &str,
+    settings: Option<&selected::Settings>,
+) -> Result<Value, &'static str> {
+    if previous.revision != grant.revision
+        || previous.project != project_id
+        || previous.goal_digest != goal_digest
+        || previous.pin.as_ref().map(|pin| &pin.settings) != settings
+    {
+        return Err("operation_conflict");
+    }
+    view(db, previous)
+}
+
+async fn submit_inner(
+    bridge: &IpcBridge,
+    grant: &ChannelConnection,
+    project_id: &str,
+    operation: &str,
+    goal: &str,
+    settings: Option<selected::Settings>,
+) -> Result<Value, &'static str> {
     if !valid_proposal_id(operation) || !valid_goal(goal) {
         return Err("invalid_request");
     }
+    let digest = crate::sha256_hex(goal.as_bytes());
+    let identity = {
+        let db = bridge.journal.database().lock().await;
+        authorize_ordinary_task_grant(db.connection(), grant)?;
+        if settings.is_some() {
+            authorize_selected_task_grant(db.connection(), grant)?;
+        }
+        schema(db.connection())?;
+        expire(db.connection(), now())?;
+        let identity = project(&db, project_id)?;
+        if let Some(previous) = load(db.connection(), &grant.connection_id, operation)? {
+            if previous.identity_digest != identity.identity_digest
+                || previous.project_version != identity.project_version
+            {
+                return Err("operation_conflict");
+            }
+            return replay(db.connection(), &previous, grant, project_id, &digest, settings.as_ref());
+        }
+        identity
+    };
+
+    let prepared = if let Some(settings) = settings.as_ref() {
+        if !selected::owner_ready(&bridge.core_instance_id) {
+            return Err("owner_worker_unavailable");
+        }
+        let (pin, gateway) = resolve_selection(bridge, settings.clone(), &digest)?;
+        let guard = bridge.selected_seed_gate(grant, &identity, &pin, gateway.clone())?;
+        // GET-only pricing proof, under existing owner-authorized probe policy.
+        // No local DB lock is held while the gateway awaits the guarded refresh.
+        gateway.refresh_verified_free_route_with_guard(
+            &pin.route, &pin.settings.model, guard.clone()
+        ).await.map_err(|_| "verified_free_route_unavailable")?;
+        gateway.restricted_verified_free_route_with_guard(
+            &pin.route, &pin.settings.model, guard.clone()
+        ).map_err(|_| "verified_free_route_unavailable")?;
+        if !guard().await {
+            return Err("verified_free_task_authority_stale");
+        }
+        Some(PreparedSelection { pin, gateway, guard })
+    } else {
+        None
+    };
     let db = bridge.journal.database().lock().await;
     authorize_ordinary_task_grant(db.connection(), grant)?;
+    if prepared.is_some() {
+        authorize_selected_task_grant(db.connection(), grant)?;
+    }
     schema(db.connection())?;
     let current = now();
     expire(db.connection(), current)?;
-    let identity = project(&db, project_id)?;
-    let digest = crate::sha256_hex(goal.as_bytes());
+    if project(&db, project_id)? != identity {
+        return Err("project_or_grant_changed");
+    }
     let tx = Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate)
         .map_err(|_| "storage_failed")?;
     if let Some(previous) = load(&tx, &grant.connection_id, operation)? {
-        if previous.revision != grant.revision
-            || previous.project != project_id
-            || previous.identity_digest != identity.identity_digest
-            || previous.goal_digest != digest
+        if previous.identity_digest != identity.identity_digest
+            || previous.project_version != identity.project_version
         {
             return Err("operation_conflict");
         }
-        let result = view(&tx, &previous)?;
+        let result = replay(&tx, &previous, grant, project_id, &digest, settings.as_ref())?;
         tx.commit().map_err(|_| "storage_failed")?;
         return Ok(result);
+    }
+    if let Some(prepared) = prepared.as_ref() {
+        let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()?;
+        if !Arc::ptr_eq(&gateway, &prepared.gateway)
+            || route != prepared.pin.route
+            || model != prepared.pin.settings.model
+            || identity != prepared.pin.route_identity
+        {
+            return Err("verified_free_task_authority_stale");
+        }
+        gateway.restricted_verified_free_route(&route, &model)
+            .map_err(|_| "verified_free_route_unavailable")?;
     }
     let (all, own, pending):(u32,u32,u32)=tx.query_row(
         "SELECT COUNT(*),COUNT(CASE WHEN connection_id=?1 THEN 1 END),
@@ -388,20 +576,67 @@ pub(super) async fn submit(
     }
     let id = uuid::Uuid::new_v4().to_string();
     let chat = format!("local-assistant-chat-{id}");
-    let task = format!("local-assistant-task-{id}");
-    let message = format!("local-assistant-message-{id}");
+    let (task, message) = if prepared.is_some() {
+        (format!("local-assistant-task-selected-{id}"), format!("local-assistant-message-selected-{id}"))
+    } else {
+        (format!("local-assistant-task-{id}"), format!("local-assistant-message-{id}"))
+    };
+    let selected_pin = prepared.as_ref().map(|prepared| serde_json::to_string(&prepared.pin))
+        .transpose().map_err(|_| "storage_failed")?;
     tx.execute("INSERT INTO local_assistant_chat_requests
         (connection_id,operation_id,grant_revision,project_id,identity_digest,project_version,goal_digest,goal,
-        chat_id,task_id,message_id,state,created_at,expires_at)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'pending',?12,?13)",
+        chat_id,task_id,message_id,state,created_at,expires_at,selected_pin_json)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'pending',?12,?13,?14)",
         params![grant.connection_id,operation,grant.revision,project_id,identity.identity_digest,identity.project_version,
-        digest,goal,chat,task,message,current,current.saturating_add(REQUEST_TTL_MS)]
+        digest,goal,chat,task,message,current,current.saturating_add(REQUEST_TTL_MS),selected_pin]
     ).map_err(|_|"storage_failed")?;
     let result = view(
         &tx,
         &load(&tx, &grant.connection_id, operation)?.ok_or("storage_failed")?,
     )?;
-    tx.commit().map_err(|_| "storage_failed")?;
+    if let Some(prepared) = prepared {
+        let expected = selected::Authority {
+            route: crate::local_assistant_followup::Authority {
+                connection_id: grant.connection_id.clone(),
+                operation_id: operation.to_owned(),
+                grant_revision: grant.revision,
+                origin_task_id: task.clone(),
+                route: prepared.pin.route.clone(),
+                model: prepared.pin.settings.model.clone(),
+                route_identity: prepared.pin.route_identity.clone(),
+            },
+            settings_digest: prepared.pin.settings_digest.clone(),
+            intent_digest: prepared.pin.intent_digest.clone(),
+            goal_digest: digest.clone(),
+        };
+        let workspace = db.get_project(project_id).map_err(|_| "storage_failed")?
+            .ok_or("project_not_available")?.workspace_path;
+        let journal = bridge.journal.clone();
+        let authority_guard = prepared.guard;
+        let bound_task = task.clone();
+        let bound_chat = chat.clone();
+        let guard: crate::local_assistant_followup::Liveness = Arc::new(move || {
+            let (expected, journal, workspace, task, chat, authority_guard) = (
+                expected.clone(), journal.clone(), workspace.clone(), bound_task.clone(),
+                bound_chat.clone(), authority_guard.clone(),
+            );
+            Box::pin(async move {
+                if !authority_guard().await { return false; }
+                let db = journal.database().lock().await;
+                let admitted = selected::admitted_authority(&db, &task, &chat, &workspace)
+                    .as_ref() == Some(&expected);
+                drop(db);
+                admitted && authority_guard().await
+            })
+        });
+        if !crate::local_assistant_followup::bind_gateway(&task, prepared.gateway, guard) {
+            return Err("task_queue_unavailable");
+        }
+    }
+    if tx.commit().is_err() {
+        crate::local_assistant_followup::forget_gateway(&task);
+        return Err("storage_failed");
+    }
     Ok(result)
 }
 
@@ -424,6 +659,9 @@ pub(super) async fn status(
     if request.revision != grant.revision || request.project != project_id {
         return Err("task_request_not_available");
     }
+    if request.pin.is_some() {
+        authorize_selected_task_grant(db.connection(), grant)?;
+    }
     view(db.connection(), &request)
 }
 
@@ -432,9 +670,13 @@ pub(super) async fn status(
 pub(super) async fn owner_request(
     bridge: &IpcBridge,
     session: &str,
+    selected_capable: bool,
 ) -> Result<Value, &'static str> {
     if session.is_empty() {
         return Err("permission_denied");
+    }
+    if selected_capable {
+        selected::owner_seen(&bridge.core_instance_id);
     }
     let db = bridge.journal.database().lock().await;
     schema(db.connection())?;
@@ -444,8 +686,8 @@ pub(super) async fn owner_request(
         .connection()
         .query_row(
             "SELECT connection_id,operation_id FROM local_assistant_chat_requests
-        WHERE state='pending' ORDER BY created_at,operation_id LIMIT 1",
-            [],
+        WHERE state='pending' AND (?1 OR selected_pin_json IS NULL) ORDER BY created_at,operation_id LIMIT 1",
+            [selected_capable],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
@@ -454,9 +696,17 @@ pub(super) async fn owner_request(
         return Ok(json!({"schema_version":1,"request":null}));
     };
     let request = load(db.connection(), &connection, &operation)?.ok_or("storage_failed")?;
-    if !same_grant(db.connection(), &request, current) || !same_project(&db, &request) {
-        db.connection().execute("UPDATE local_assistant_chat_requests SET state='rejected',error_code='project_or_grant_changed',goal=''
-          WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",params![connection,operation]).map_err(|_|"storage_failed")?;
+    let error = if !same_grant(db.connection(), &request, current) || !same_project(&db, &request) {
+        Some("project_or_grant_changed")
+    } else if let Err(error) = selected_gateway_status(bridge, &request) {
+        Some(error)
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        db.connection().execute("UPDATE local_assistant_chat_requests SET state='rejected',error_code=?3,goal=''
+          WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",params![connection,operation,error]).map_err(|_|"storage_failed")?;
+        crate::local_assistant_followup::forget_gateway(&request.task);
         return Ok(json!({"schema_version":1,"request":null}));
     }
     let lease = uuid::Uuid::new_v4().to_string();
@@ -465,13 +715,18 @@ pub(super) async fn owner_request(
          WHERE connection_id=?1 AND operation_id=?2 AND state='pending'", params![connection,operation,lease,session,deadline]).map_err(|_|"storage_failed")? != 1 {
         return Err("task_request_conflict");
     }
-    Ok(json!({"schema_version":1,"request":{
+    let mut result = json!({"schema_version":1,"request":{
         "connection_id":connection,"operation_id":operation,"grant_revision":request.revision,
         "project_id":request.project,"identity_digest":request.identity_digest,"project_version":request.project_version,
         "goal":request.goal,"goal_digest":request.goal_digest,
         "chat_id":request.chat,"task_id":request.task,"client_message_id":request.message,
         "lease":lease,"lease_expires_at_ms":deadline
-    }}))
+    }});
+    if let Some(pin) = request.pin.as_ref() {
+        result["request"]["selected_settings"] = json!(pin.settings);
+        result["request"]["settings_digest"] = json!(pin.settings_digest);
+    }
+    Ok(result)
 }
 
 /// Acknowledgement is only accepted from the exact attested owner socket during
@@ -483,6 +738,7 @@ pub(super) async fn owner_ack(
     connection: &str,
     revision: u64,
     input: Acknowledge,
+    selected_capable: bool,
 ) -> Result<Value, &'static str> {
     if session.is_empty()
         || !valid_proposal_id(&input.operation_id)
@@ -504,6 +760,8 @@ pub(super) async fn owner_ack(
         || request.project != input.project_id
         || request.identity_digest != input.identity_digest
         || request.goal_digest != input.goal_digest
+        || request.pin.as_ref().map(|pin| pin.settings_digest.as_str()) != input.settings_digest.as_deref()
+        || (request.pin.is_some() && !selected_capable)
         || request.state != "leased"
         || request.lease.as_deref() != Some(input.lease.as_str())
         || request.session.as_deref() != Some(session)
@@ -516,6 +774,8 @@ pub(super) async fn owner_ack(
         Some("project_or_grant_changed")
     } else if input.outcome != "reserved" {
         Some(input.outcome.as_str())
+    } else if let Err(error) = selected_gateway_status(bridge, &request) {
+        Some(error)
     } else if bridge.coordinator.is_none() {
         Some("task_runtime_unavailable")
     } else {
@@ -529,6 +789,7 @@ pub(super) async fn owner_ack(
                 params![connection, input.operation_id, error],
             )
             .map_err(|_| "storage_failed")?;
+        crate::local_assistant_followup::forget_gateway(&request.task);
         return view(
             db.connection(),
             &load(db.connection(), connection, &input.operation_id)?.ok_or("storage_failed")?,
@@ -559,6 +820,9 @@ pub(super) async fn owner_ack(
         .lease_expires
         .is_none_or(|value| value <= admission_time)
         || !same_grant(&tx, &request, admission_time)
+        || selected_gateway_status(bridge, &request).is_err()
+        || crate::local_assistant_chat_lifecycle::admission_fenced(&tx, Some(&request.chat), &request.task)
+            .unwrap_or(true)
     {
         return Err("reservation_stale");
     }
@@ -603,7 +867,8 @@ pub(super) async fn owner_ack(
     // Still holding the grant database lock, perform a bounded nonwaiting
     // enqueue so revocation cannot slip between grant recheck and dispatch.
     // The coordinator cannot block us waiting for the journal lock.
-    let still_authorized = same_project(&db, &request)
+    let route_error = selected_gateway_status(bridge, &request).err();
+    let still_authorized = route_error.is_none() && same_project(&db, &request)
         && same_grant(db.connection(), &request, now())
         && request
             .lease_expires
@@ -622,10 +887,13 @@ pub(super) async fn owner_ack(
                     before_sequence: accepted.event.sequence,
                 }),
                 goal_id: None,
-                session_binding: Some(crate::SessionBinding {
-                    permission_mode: Some(evohime_permissions::PermissionMode::Deny),
-                    ..Default::default()
-                }),
+                session_binding: Some(request.pin.as_ref().map_or_else(
+                    || crate::SessionBinding {
+                        permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+                        ..Default::default()
+                    },
+                    |pin| pin.settings.binding(),
+                )),
             })
             .is_ok();
     let tx = Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate)
@@ -643,6 +911,8 @@ pub(super) async fn owner_ack(
                 None
             } else if still_authorized {
                 Some("task_queue_unavailable")
+            } else if route_error.is_some() {
+                route_error
             } else {
                 Some("project_or_grant_changed")
             }
@@ -650,6 +920,9 @@ pub(super) async fn owner_ack(
     )
     .map_err(|_| "storage_failed")?;
     tx.commit().map_err(|_| "storage_failed")?;
+    if !dispatched {
+        crate::local_assistant_followup::forget_gateway(&request.task);
+    }
     coordinator.notify_journalled(sequence.max(0) as u64);
     view(
         db.connection(),
@@ -822,6 +1095,150 @@ mod tests {
         assert_eq!(state(), "failed");
         insert("chat", "task", 22, "task_stopped", b"{}");
         assert_eq!(state(), "stopped");
+    }
+
+    #[tokio::test]
+    async fn selected_seed_reserves_exact_settings_never_leases_legacy_and_revocation_fences() {
+        use evohime_model_gateway::{config::{ModelRouteConfig, ProviderProfileId}, providers::ProviderError, ModelGatewayConfig, RoutePreflight};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        struct Evidence(String);
+        impl RoutePreflight for Evidence {
+            fn check(&self, _r: &str, _m: Option<&str>, _now: u64) -> Result<(), ProviderError> { Ok(()) }
+            fn verified_free_route_identity_matches(&self, route: &str, model: &str, identity: &str) -> bool {
+                route == "test-rout" && model == "qwen/qwen4-35b" && identity == self.0
+            }
+            fn is_verified_free_route(&self, route: &str, model: &str, _now: u64) -> bool {
+                route == "test-rout" && model == "qwen/qwen4-35b"
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().to_str().unwrap();
+        let project_id = format!("shell-project-{}", crate::task_memory::project_scope_id(workspace));
+        let journal = crate::EventJournal::open(dir.path().join("selected-test.db")).unwrap();
+        let grant = {
+            let db = journal.database().lock().await;
+            crate::typed_agent_handoff_contract::register_shell_project(
+                &db, &project_id, 0,
+                serde_json::from_value(json!({"title":"Synthetic","workspace_path":workspace})).unwrap(),
+            ).unwrap();
+            let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+            let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+            let current = now();
+            let pending = super::super::request_pairing(
+                db.connection(), &hex::encode(key.public_key().as_ref()), "selected-test-pair", current,
+            ).unwrap();
+            let id = pending["connection_id"].as_str().unwrap();
+            let fingerprint = pending["fingerprint"].as_str().unwrap();
+            let mut scope = super::super::all_projects_scope();
+            scope.allow_ordinary_tasks = true;
+            scope.allow_ordinary_task_selected = true;
+            super::super::approve_pairing(db.connection(), id, 1, "selected-test-approve", fingerprint, &scope, current).unwrap();
+            load_active_connection(db.connection(), id, current).unwrap()
+        };
+        // Synthetic exact fresh pricing evidence. No network refresh or model
+        // inference is needed; the coordinator below has no model executor.
+        let route = ModelRouteConfig::openai_compatible("dummy-key", "https://api.rout.my/v1", "qwen/qwen4-35b")
+            .with_provider_profile(ProviderProfileId::Rout, None)
+            .with_credential_binding(Some("credential:00000000-0000-4000-8000-000000000001".into()));
+        let identity = ModelGateway::verified_free_route_identity_for_config("test-rout", &route).unwrap();
+        let config = ModelGatewayConfig {
+            default_route: "test-rout".into(),
+            routes: std::collections::HashMap::from([("test-rout".into(), route)]),
+        };
+        let gateway = Arc::new(ModelGateway::from_config(&config).unwrap().with_route_preflight(Arc::new(Evidence(identity))));
+        let shared = Arc::new(std::sync::RwLock::new(gateway));
+        let (coordinator, _events) = crate::TaskCoordinator::new_with_journal(16, None, journal.clone());
+        let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator).with_shared_gateway(shared.clone());
+        *bridge.gateway_config.write().unwrap() = Some(config);
+        assert!(owner_request(&bridge, "modern", true).await.unwrap()["request"].is_null());
+        let catalog = ordinary_route_catalog_snapshot(&bridge, true);
+        assert_eq!(catalog["selection_available"], true);
+        let row = &catalog["routes"][0];
+        let settings: selected::Settings = serde_json::from_value(json!({
+            "route_id":row["route_id"],"revision":row["revision"],"provider":"openai_compatible",
+            "profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"
+        })).unwrap();
+        let op = uuid::Uuid::new_v4().to_string();
+        let goal = "Read the synthetic project";
+        let pending = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone()).await.unwrap();
+        assert_eq!(pending["state"], "pending");
+        assert_eq!(pending["settings_digest"], settings.settings_digest().unwrap());
+        assert_eq!(pending["effective_settings"], settings.effective());
+        assert!(owner_request(&bridge, "legacy", false).await.unwrap()["request"].is_null());
+        let lease = owner_request(&bridge, "modern", true).await.unwrap()["request"].clone();
+        let chat = lease["chat_id"].as_str().unwrap();
+        let task = lease["task_id"].as_str().unwrap();
+        assert!(selected::matches_chat(task, chat));
+        assert_eq!(lease["client_message_id"], selected::message_for(task).unwrap());
+        assert_eq!(lease["selected_settings"], serde_json::to_value(&settings).unwrap());
+        let ack = |settings_digest: Option<&str>| Acknowledge {
+            operation_id: op.clone(), project_id: project_id.clone(),
+            identity_digest: lease["identity_digest"].as_str().unwrap().into(),
+            goal_digest: lease["goal_digest"].as_str().unwrap().into(),
+            lease: lease["lease"].as_str().unwrap().into(), outcome: "reserved".into(),
+            settings_digest: settings_digest.map(str::to_owned),
+        };
+        assert_eq!(owner_ack(&bridge, "modern", &grant.connection_id, grant.revision, ack(None), true).await, Err("reservation_stale"));
+        let settings_digest = settings.settings_digest().unwrap();
+        assert_eq!(owner_ack(&bridge, "modern", &grant.connection_id, grant.revision, ack(Some(&settings_digest)), false).await, Err("reservation_stale"));
+        let admitted = owner_ack(&bridge, "modern", &grant.connection_id, grant.revision, ack(Some(&settings_digest)), true).await.unwrap();
+        assert_eq!(admitted["state"], "admitted");
+        assert_eq!(admitted["task_id"], task);
+        assert_eq!(admitted["settings_digest"], settings_digest);
+        let guard = crate::local_assistant_followup::gateway_guard(task).unwrap();
+        assert!(guard().await);
+        {
+            let db = journal.database().lock().await;
+            let authority = selected::admitted_authority(&db, task, chat, workspace).unwrap();
+            assert_eq!(authority.settings_digest, settings_digest);
+            assert_eq!(authority.goal_digest, crate::sha256_hex(goal.as_bytes()));
+            assert!(crate::local_assistant_chat_lifecycle::sole_terminal_seed(&db, &grant.connection_id, grant.revision, &project_id, chat).unwrap().is_none());
+        }
+        assert_eq!(submit(&bridge, &grant, &project_id, &op, goal).await, Err("operation_conflict"));
+        let mut changed = settings.clone();
+        changed.revision = uuid::Uuid::new_v4().to_string();
+        assert_eq!(submit_selected(&bridge, &grant, &project_id, &op, goal, changed).await, Err("operation_conflict"));
+        // Loss of the exact route/gateway cannot change a historical receipt or
+        // silently pick an alternative route.
+        *shared.write().unwrap() = Arc::new(evohime_model_gateway::mock_gateway(vec![]));
+        assert!(!guard().await);
+        let replayed = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone()).await.unwrap();
+        assert_eq!(replayed["task_id"], task);
+        assert_eq!(replayed["settings_digest"], settings_digest);
+        assert!(submit_selected(&bridge, &grant, &project_id, &uuid::Uuid::new_v4().to_string(), goal, settings).await.is_err());
+        {
+            let db = journal.database().lock().await;
+            super::super::revoke_grant(db.connection(), &grant.connection_id, grant.revision, "selected-test-revoke", now()).unwrap();
+            assert!(selected::admitted_authority(&db, task, chat, workspace).is_none());
+        }
+        assert!(!guard().await);
+        drop(guard);
+        // Actual executor entry after the grant was revoked and the route was
+        // removed. This mock-only executor must reject before any provider
+        // call, and cannot retain the old selected gateway witness.
+        let agent = crate::ToolAgent::new(
+            Arc::new(evohime_model_gateway::mock_gateway(vec![])),
+            Arc::new(evohime_tool_runtime::ToolRegistry::bootstrap()),
+        ).with_journal(journal.clone());
+        let (sender, _receiver) = tokio::sync::mpsc::channel(16);
+        let result = crate::TaskExecutor::execute_in_conversation(
+            &agent, task.to_owned(), goal.to_owned(), std::path::PathBuf::from(workspace),
+            crate::ConversationExecutionContext {
+                preferred_route_hint: Some("cloud".into()),
+                conversation_id: Some(chat.to_owned()),
+                session_binding: Some(crate::SessionBinding {
+                    provider: Some("openai_compatible".into()),
+                    profile_id: Some("rout".into()),
+                    model: Some("qwen/qwen4-35b".into()),
+                    permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            tokio_util::sync::CancellationToken::new(), crate::EventSink::new(sender),
+        ).await;
+        assert!(matches!(result, Err(crate::AgentRunError::Internal(ref code)) if code == "local_assistant_admission_missing"));
+        assert!(crate::local_assistant_followup::gateway_guard(task).is_none());
     }
 
     #[tokio::test]

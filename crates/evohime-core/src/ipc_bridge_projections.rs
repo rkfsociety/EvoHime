@@ -933,6 +933,7 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "ordinary_chat_turn_queue".into(),
             "antigravity_metadata_probe_v1".into(),
             "ordinary_chat_signed_followup".into(),
+            "ordinary_chat_selected_seed".into(),
             "local_assistant_chat_lifecycle".into(),
             "local_assistant_ui_view".into(),
             "local_assistant_ui_snapshot".into(),

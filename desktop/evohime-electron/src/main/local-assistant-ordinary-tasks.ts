@@ -3,6 +3,7 @@ import type { CoreEvent } from '@shared/api'
 import type { ChatStore } from './chat-store'
 import type { CorePipeClient } from './ipc/pipe-client'
 import type { WorkspaceService } from './workspace-service'
+import { parseSelectedOrdinaryReservation, selectedOrdinaryReceiptMatches, type SelectedOrdinarySettings } from './selected-ordinary-seed'
 
 /** These direct replies are private to the authenticated owner main process. */
 export const OWNER_TASK_REPLY = 'local_assistant_owner_task.result'
@@ -22,6 +23,8 @@ interface Lease {
   client_message_id: string
   lease: string
   lease_expires_at_ms: number
+  selected_settings?: SelectedOrdinarySettings
+  settings_digest?: string
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const DIGEST = /^[0-9a-f]{64}$/
@@ -43,9 +46,15 @@ export function parseOwnerTaskLease(value: unknown, now = Date.now()): Lease | n
     || typeof x.goal !== 'string' || !x.goal.trim() || Buffer.byteLength(x.goal, 'utf8') > 2000
     || createHash('sha256').update(x.goal, 'utf8').digest('hex') !== x.goal_digest
     || typeof x.chat_id !== 'string' || !x.chat_id.startsWith('local-assistant-chat-')
-    || !UUID.test(x.chat_id.slice('local-assistant-chat-'.length))
-    || x.task_id !== x.chat_id.replace('local-assistant-chat-', 'local-assistant-task-')
-    || x.client_message_id !== x.chat_id.replace('local-assistant-chat-', 'local-assistant-message-')) return null
+    || !UUID.test(x.chat_id.slice('local-assistant-chat-'.length))) return null
+  const suffix = x.chat_id.slice('local-assistant-chat-'.length)
+  if (Object.hasOwn(x,'selected_settings') || Object.hasOwn(x,'settings_digest')) {
+    const selected = parseSelectedOrdinaryReservation(x.selected_settings,x.settings_digest)
+    if (!selected || Object.keys(x).length !== 15 || x.task_id !== 'local-assistant-task-selected-'+suffix
+      || x.client_message_id !== 'local-assistant-message-selected-'+suffix) return null
+    return { ...x, selected_settings:selected.settings, settings_digest:selected.settingsDigest } as unknown as Lease
+  }
+  if (x.task_id !== 'local-assistant-task-'+suffix || x.client_message_id !== 'local-assistant-message-'+suffix) return null
   return x as unknown as Lease
 }
 
@@ -110,11 +119,15 @@ export class LocalAssistantOrdinaryTasks {
     const reply = await this.request('local_bridge.owner_task_ack', lease.connection_id, lease.grant_revision, {
       operation_id: lease.operation_id, project_id: lease.project_id,
       identity_digest: lease.identity_digest, goal_digest: lease.goal_digest,
-      lease: lease.lease, outcome
+      lease: lease.lease, outcome, ...(lease.selected_settings ? {settings_digest:lease.settings_digest} : {})
     }, lease.lease_expires_at_ms - Date.now() + 1000)
     const value = record(reply?.result)
     if (!reply?.accepted || value?.schema_version !== 1 || value.operation_id !== lease.operation_id
       || value.project_id !== lease.project_id) return 'unknown'
+    if (lease.selected_settings) {
+      const selected = parseSelectedOrdinaryReservation(lease.selected_settings,lease.settings_digest)
+      if (!selected || !selectedOrdinaryReceiptMatches(value.effective_settings,value.settings_digest,selected)) return 'unknown'
+    } else if (Object.hasOwn(value,'settings_digest')) return 'unknown'
     if (value.state === 'admitted' && value.chat_id === lease.chat_id && value.task_id === lease.task_id) return 'admitted'
     if (value.state === 'rejected' || value.state === 'expired') return 'rejected'
     return 'unknown'
@@ -135,6 +148,8 @@ export class LocalAssistantOrdinaryTasks {
       if (body?.schema_version !== 1 || body.request === null) return
       const lease = parseOwnerTaskLease(body.request)
       if (!lease) return
+      const selected = lease.selected_settings ? parseSelectedOrdinaryReservation(lease.selected_settings,lease.settings_digest) : undefined
+      if (lease.selected_settings && (!selected || !this.client.state.capabilities.includes('ordinary_chat_selected_seed'))) return
       let attempted = false
       try {
         const result = await this.workspaces.withRegisteredMembership(
@@ -151,7 +166,7 @@ export class LocalAssistantOrdinaryTasks {
             }, {
               connectionId:lease.connection_id, grantRevision:lease.grant_revision, projectId:lease.project_id,
               projectVersion:lease.project_version, identityDigest:lease.identity_digest, promptDigest:lease.goal_digest
-            })
+            }, selected ?? undefined)
           })
         if (result === 'admitted') this.onAdmitted(lease.chat_id)
         else if (result === null) await this.ack(lease, 'project_not_available')

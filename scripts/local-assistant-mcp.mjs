@@ -43,6 +43,7 @@ const objectValue = value => value !== null && typeof value === 'object' && !Arr
 let grantId = null
 let followupEnqueueAvailable = false
 let followupStatusAvailable = false
+let selectedSeedAvailable = false
 const appliedSnapshotViews=new Map()
 const snapshotOperations=new Map()
 const rememberBounded=(map,key,value)=>{ if(map.size>=64&&!map.has(key))map.delete(map.keys().next().value);map.set(key,value) }
@@ -138,6 +139,16 @@ const ordinarySubmitSchema={type:'object',properties:{project_id:ordinaryProject
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain read-only project task, at most 2000 UTF-8 bytes. No permission override.'},
   settings:ordinarySettingsSchema},
   required:['project_id','operation_id','goal'],additionalProperties:false}
+// Selected seeds have no caller-controlled provider, model or reasoning override.
+const selectedFixedSettings=Object.freeze({
+  provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default'
+})
+const selectedSettingsSchema={type:'object',properties:{route_id:proposalIdSchema,revision:proposalIdSchema,
+  ...Object.fromEntries(Object.entries(selectedFixedSettings).map(([key,value])=>[key,{type:'string',enum:[value]}]))},
+  required:['route_id','revision',...Object.keys(selectedFixedSettings)],additionalProperties:false}
+const selectedSubmitSchema={type:'object',properties:{...ordinarySubmitSchema.properties,settings:selectedSettingsSchema},
+  required:['project_id','operation_id','goal','settings'],additionalProperties:false}
+const selectedSeedTool={name:'control_task_submit_selected',description:'Queue a read-only ordinary task request on the exact owner-approved Rout/Qwen configured route from project_inventory. Supports only the signed route ID and revision, verified-free dispatch without fallback, and core-default reasoning. Configuration is not proof of dispatch. Keep the operation_id and query control_task_status after an uncertain result; never automatically retry.',inputSchema:selectedSubmitSchema}
 const scheduleInventorySchema={type:'object',properties:{project_id:projectIdSchema},required:['project_id'],additionalProperties:false}
 const scheduleSetSchema={type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,schedule_id:{type:'string',pattern:'^[A-Za-z0-9_.:-]{1,128}$'},expected_revision:{type:'string',pattern:'^[0-9a-f]{64}$'},enabled:{type:'boolean'}},required:['project_id','operation_id','schedule_id','expected_revision','enabled'],additionalProperties:false}
 const updateRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,action:{type:'string',enum:['status','check'],description:'Read the current updater status or request a normal update check. This never requests apply/restart.'}},required:['operation_id','action'],additionalProperties:false}
@@ -194,7 +205,12 @@ const write = value => process.stdout.write(JSON.stringify(value)+'\n')
 // Back-pressure avoids queuing unbounded output if the MCP host stops reading.
 const flushOutput = async () => { if (process.stdout.writableNeedDrain) await once(process.stdout,'drain') }
 const reply = (id,result) => write({jsonrpc:'2.0',id,result})
-const exposedTools=()=>[...toolList,...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+const exposedTools=()=>[...toolList,...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+function setSelectedSeedAvailable(available) {
+  if(selectedSeedAvailable===available)return
+  selectedSeedAvailable=available
+  write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
+}
 function setFollowupAvailable(enqueue,status) {
   if(followupEnqueueAvailable===enqueue&&followupStatusAvailable===status)return
   followupEnqueueAvailable=enqueue
@@ -386,18 +402,47 @@ function followupProjection(result,args) {
   }
   return projected
 }
+const validUuid=value=>typeof value==='string'&&value.length===36&&proposalIdPattern.test(value)
+function selectedSettingsValid(settings) {
+  return exactKeys(settings,['route_id','revision',...Object.keys(selectedFixedSettings)])&&
+    validUuid(settings.route_id)&&validUuid(settings.revision)&&settings.route_id!==settings.revision&&
+    Object.entries(selectedFixedSettings).every(([key,value])=>settings[key]===value)
+}
+function canonicalSelectedSettings(settings) {
+  return {route_id:settings.route_id,revision:settings.revision,...selectedFixedSettings}
+}
+function selectedSettingsDigest(settings) {
+  return createHash('sha256').update(JSON.stringify(canonicalSelectedSettings(settings)),'utf8').digest('hex')
+}
+function selectedReceiptProjection(result,args) {
+  const effective=result.effective_settings
+  if(!exactKeys(effective,['permission_mode','isolation_mode','route_policy','route_id','revision',...Object.keys(selectedFixedSettings)])||
+     effective.permission_mode!=='read_only'||effective.isolation_mode!=='shared_workspace'||effective.route_policy!=='verified_free_only')
+    throw new Error('local_bridge_invalid_response')
+  const settings={route_id:effective.route_id,revision:effective.revision,
+    provider:effective.provider,profile_id:effective.profile_id,model:effective.model,reasoning_selection:effective.reasoning_selection}
+  if(!selectedSettingsValid(settings)||result.settings_digest!==selectedSettingsDigest(settings)||
+     Object.hasOwn(args,'settings')&&(!selectedSettingsValid(args.settings)||selectedSettingsDigest(args.settings)!==result.settings_digest))
+    throw new Error('local_bridge_invalid_response')
+  return {effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',route_policy:'verified_free_only',
+    ...canonicalSelectedSettings(settings)},settings_digest:result.settings_digest}
+}
 function ordinaryTaskProjection(result,args) {
   const state=result.state
   if(result.schema_version!==1||result.project_id!==args.project_id||result.operation_id!==args.operation_id||
      !validShellProject(result.project_id)||!['pending','admitted','rejected','expired','dispatch_unknown'].includes(state))
     throw new Error('local_bridge_invalid_response')
   const projected={schema_version:1,project_id:result.project_id,operation_id:result.operation_id,state}
-  if(Object.hasOwn(result,'effective_settings')) {
-    if(!ordinarySettingsValid(result.effective_settings))throw new Error('local_bridge_invalid_response')
+  if(Object.hasOwn(result,'settings_digest')) {
+    if(Object.hasOwn(args,'goal')&&!selectedSettingsValid(args.settings))throw new Error('local_bridge_invalid_response')
+    Object.assign(projected,selectedReceiptProjection(result,args))
+  } else if(Object.hasOwn(result,'effective_settings')) {
+    if(!ordinarySettingsValid(result.effective_settings)||selectedSettingsValid(args.settings))throw new Error('local_bridge_invalid_response')
     projected.effective_settings={...ordinaryFixedSettings}
   } else if(Object.hasOwn(args,'settings'))throw new Error('local_bridge_invalid_response')
   if(state==='admitted'||state==='dispatch_unknown') {
-    const task=typeof result.task_id==='string'&&result.task_id.startsWith('local-assistant-task-')?result.task_id.slice('local-assistant-task-'.length):null
+    const taskPrefix=Object.hasOwn(result,'settings_digest')?'local-assistant-task-selected-':'local-assistant-task-'
+    const task=typeof result.task_id==='string'&&result.task_id.startsWith(taskPrefix)?result.task_id.slice(taskPrefix.length):null
     const chat=typeof result.chat_id==='string'&&result.chat_id.startsWith('local-assistant-chat-')?result.chat_id.slice('local-assistant-chat-'.length):null
     if(task===null||task!==chat||task.length!==36||!proposalIdPattern.test(task))throw new Error('local_bridge_invalid_response')
     projected.task_id=result.task_id; projected.chat_id=result.chat_id
@@ -409,8 +454,8 @@ function ordinaryTaskProjection(result,args) {
   } else if(Object.hasOwn(result,'execution_state'))throw new Error('local_bridge_invalid_response')
   if(Object.hasOwn(result,'error_code')) {
     const valid=state==='expired'?result.error_code==='owner_shell_unavailable':state==='rejected'&&
-      ['project_or_grant_changed','project_not_available','chat_capacity','reservation_failed','task_runtime_unavailable','task_queue_unavailable'].includes(result.error_code)
-    if(!valid)throw new Error('local_bridge_invalid_response')
+      ['project_or_grant_changed','project_not_available','chat_capacity','reservation_failed','task_runtime_unavailable','task_queue_unavailable','verified_free_route_unavailable','verified_free_task_authority_stale'].includes(result.error_code)
+    if(!valid||['verified_free_route_unavailable','verified_free_task_authority_stale'].includes(result.error_code)&&!Object.hasOwn(result,'settings_digest'))throw new Error('local_bridge_invalid_response')
     projected.error_code=result.error_code
   }
   return projected
@@ -431,10 +476,15 @@ function ordinaryInventoryProjection(result) {
     projected.ordinary_task_settings={...ordinaryFixedSettings}
     projected.ordinary_task_scope_allowed=result.ordinary_task_scope_allowed
   }
+  if(Object.hasOwn(result,'ordinary_task_selected_scope_allowed')) {
+    if(typeof result.ordinary_task_selected_scope_allowed!=='boolean'||result.ordinary_task_selected_scope_allowed&&projected.ordinary_task_scope_allowed!==true)
+      throw new Error('local_bridge_invalid_response')
+    projected.ordinary_task_selected_scope_allowed=result.ordinary_task_selected_scope_allowed
+  }
   if(Object.hasOwn(result,'ordinary_route_catalog')) {
     const catalog=result.ordinary_route_catalog
     if(projected.ordinary_task_scope_allowed!==true||!objectValue(catalog)||catalog.scope!=='configured_followup_compatible_default_only'||
-      catalog.selection_available!==false||catalog.truncated!==false||!Array.isArray(catalog.routes)||
+      typeof catalog.selection_available!=='boolean'||catalog.selection_available&&(projected.ordinary_task_selected_scope_allowed!==true||catalog.state!=='configured')||catalog.truncated!==false||!Array.isArray(catalog.routes)||
       !(catalog.state==='unavailable'&&catalog.routes.length===0||catalog.state==='configured'&&catalog.routes.length===1))throw new Error('local_bridge_invalid_response')
     const routes=catalog.routes.map(row=>{
       if(!objectValue(row)||![row.route_id,row.revision].every(id=>typeof id==='string'&&id.length===36&&proposalIdPattern.test(id))||
@@ -443,7 +493,7 @@ function ordinaryInventoryProjection(result) {
       return {route_id:row.route_id,revision:row.revision,provider:'openai_compatible',profile_id:'rout',
         model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false}
     })
-    projected.ordinary_route_catalog={scope:'configured_followup_compatible_default_only',selection_available:false,
+    projected.ordinary_route_catalog={scope:'configured_followup_compatible_default_only',selection_available:catalog.selection_available,
       state:catalog.state,truncated:false,routes}
   }
   for(const scope of ['chat_management_scope_allowed','chat_deletion_scope_allowed','ordinary_followup_scope_allowed','ordinary_followup_status_scope_allowed']) {
@@ -483,7 +533,7 @@ function scheduleSetProjection(result,args) {
   return {schema_version:1,project_id:result.project_id,operation_id:result.operation_id,schedule,changed:result.changed,replayed:result.replayed,affects_future_firings_only:true}
 }
 let nextSignedCallAt = 0
-async function usingKey(args,goal) {
+async function usingKey(args,goal,settings) {
   // The stdio dispatcher is serial. Pace actual calls, including errors,
   // before requesting a fresh challenge; never retry a mutation automatically.
   const wait = nextSignedCallAt - performance.now()
@@ -492,7 +542,7 @@ async function usingKey(args,goal) {
   const bytes=privateKey.export({type:'pkcs8',format:'der'})
   try {
     const key=bytes.toString('hex')
-    return await runCli(args,goal===undefined?key:JSON.stringify({private_key_pkcs8_hex:key,goal}))
+    return await runCli(args,goal===undefined?key:JSON.stringify({private_key_pkcs8_hex:key,goal,...(settings===undefined?{}:{settings})}))
   } finally {
     bytes.fill(0)
     nextSignedCallAt = performance.now() + SIGNED_CALL_GAP_MS
@@ -531,7 +581,8 @@ async function handle(request) {
   const isProposal=proposalCapabilities.includes(name)
   const followupEnqueue=name==='control_task_enqueue'
   const followupControl=followupEnqueue||name==='control_task_queue_status'
-  const ordinarySubmit=name==='control_task_submit'
+  const selectedSubmit=name==='control_task_submit_selected'
+  const ordinarySubmit=name==='control_task_submit'||selectedSubmit
   const ordinaryTask=ordinarySubmit||name==='control_task_status'
   const lifecycle=name==='hive_lifecycle'
   const updateRequest=name==='update_request'
@@ -559,7 +610,8 @@ async function handle(request) {
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
-      (explicitTaskSettings&&!ordinarySettingsValid(args.settings)) ||
+      (selectedSubmit&&(!explicitTaskSettings||!selectedSettingsValid(args.settings))) ||
+      (explicitTaskSettings&&!selectedSubmit&&!ordinarySettingsValid(args.settings)) ||
       (updateRequest&&!['status','check'].includes(args.action)) ||
       (snapshotRequest&&(snapshotHasNav?(
         (snapshotHasRegion&&args.region!=='appearance_theme_cards')||
@@ -587,6 +639,7 @@ async function handle(request) {
       }
       if(grantId!==result.connection_id){appliedSnapshotViews.clear();snapshotOperations.clear()}
       setFollowupAvailable(false,false)
+      setSelectedSeedAvailable(false)
       grantId=result.connection_id
       reply(id,resultText({connection_id:grantId,fingerprint:result.fingerprint,state:result.state,version:result.version,expires_at_ms:result.expires_at_ms}))
       return
@@ -599,6 +652,7 @@ async function handle(request) {
     if(name==='project_inventory') {
       const inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))
       setFollowupAvailable(inventory.ordinary_followup_scope_allowed===true,inventory.ordinary_followup_status_scope_allowed===true)
+      setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&inventory.ordinary_route_catalog?.selection_available===true)
       reply(id,resultText(inventory))
       return
     }
@@ -609,22 +663,25 @@ async function handle(request) {
       return
     }
     if(ordinaryTask) {
-      // Only a single canonical settings tuple is supported and enforced by
-      // Core. Thus omitted/explicit settings are semantically identical; no
-      // unsigned configurable field can change a goal's operation identity.
-      // An explicit selection requires a signed preflight proving the current
-      // Core advertises the tuple and the owner grant covers ordinary tasks.
+      // Legacy omitted/explicit fixed settings stay semantically identical.
+      // Selected seeds require an exact current signed inventory row and an
+      // additional grant scope. Core still validates and pins the selection.
       if(explicitTaskSettings) {
         let inventory
         try { inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId])) }
-        catch { reply(id,resultText({error:'task_preflight_unavailable'},true)); return }
+        catch { setSelectedSeedAvailable(false); reply(id,resultText({error:'task_preflight_unavailable'},true)); return }
+        setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&inventory.ordinary_route_catalog?.selection_available===true)
+        const selectedEligible=!selectedSubmit||selectedSeedAvailable&&inventory.ordinary_route_catalog.routes.some(row=>
+          row.route_id===args.settings.route_id&&row.revision===args.settings.revision&&
+          row.provider===args.settings.provider&&row.profile_id===args.settings.profile_id&&row.model===args.settings.model)
         if(inventory.ordinary_task_scope_allowed!==true||!ordinarySettingsValid(inventory.ordinary_task_settings)||
-           !inventory.projects.some(project=>project.project_id===args.project_id)) {
+           !inventory.projects.some(project=>project.project_id===args.project_id)||!selectedEligible) {
           reply(id,resultText({error:'task_settings_not_available'},true)); return
         }
       }
-      const command=ordinarySubmit?'task-submit':'task-status'
-      const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id],ordinarySubmit?args.goal:undefined)
+      const command=selectedSubmit?'task-submit-selected':ordinarySubmit?'task-submit':'task-status'
+      const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id],
+        ordinarySubmit?args.goal:undefined,selectedSubmit?canonicalSelectedSettings(args.settings):undefined)
       reply(id,resultText(ordinaryTaskProjection(result,args)))
       return
     }
@@ -693,7 +750,7 @@ async function handle(request) {
   } catch (failure) {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
-    if(name==='project_inventory')setFollowupAvailable(false,false)
+    if(name==='project_inventory'){setFollowupAvailable(false,false);setSelectedSeedAvailable(false)}
     if(followupControl) {
       const code=coreFollowupCode(failure?.message)
       const identity={project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id}

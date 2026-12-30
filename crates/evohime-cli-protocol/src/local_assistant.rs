@@ -420,6 +420,86 @@ fn safe_followup_receipt(
     Ok(result)
 }
 
+// Field order is part of the signed canonical JSON contract. Do not sign a
+// serde_json::Value (map ordering can differ from this typed serialization).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedTaskSettings {
+    route_id: String,
+    revision: String,
+    provider: String,
+    profile_id: String,
+    model: String,
+    reasoning_selection: String,
+}
+
+impl SelectedTaskSettings {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let settings: Self = serde_json::from_value(value.clone())
+            .map_err(|_| "invalid_local_bridge_task_settings".to_owned())?;
+        if !valid_uuid(&settings.route_id)
+            || !valid_uuid(&settings.revision)
+            || settings.route_id == settings.revision
+            || settings.provider != "openai_compatible"
+            || settings.profile_id != "rout"
+            || settings.model != "qwen/qwen4-35b"
+            || settings.reasoning_selection != "core_default"
+        {
+            return Err("invalid_local_bridge_task_settings".into());
+        }
+        Ok(settings)
+    }
+
+    fn digest(&self) -> Result<String, String> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| "invalid_local_bridge_task_settings".to_owned())?;
+        Ok(sha256_hex(&bytes))
+    }
+
+    fn intent_digest(&self, goal: &str) -> Result<String, String> {
+        #[derive(serde::Serialize)]
+        struct Intent<'a> {
+            goal_sha256: String,
+            settings: &'a SelectedTaskSettings,
+        }
+        let bytes = serde_json::to_vec(&Intent {
+            goal_sha256: sha256_hex(goal.as_bytes()),
+            settings: self,
+        })
+        .map_err(|_| "invalid_local_bridge_task_settings".to_owned())?;
+        Ok(sha256_hex(&bytes))
+    }
+
+    fn effective(&self) -> Value {
+        json!({
+            "permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "provider":self.provider,"profile_id":self.profile_id,"model":self.model,
+            "reasoning_selection":self.reasoning_selection,"route_policy":"verified_free_only",
+            "route_id":self.route_id,"revision":self.revision
+        })
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+fn selected_receipt_settings(value: &Value) -> Result<(Value, String), String> {
+    let invalid = "local_bridge_invalid_response";
+    let effective = value.get("effective_settings").ok_or(invalid)?;
+    let selection = SelectedTaskSettings::parse(&json!({
+        "route_id":effective["route_id"],"revision":effective["revision"],
+        "provider":effective["provider"],"profile_id":effective["profile_id"],
+        "model":effective["model"],"reasoning_selection":effective["reasoning_selection"]
+    }))
+    .map_err(|_| invalid.to_owned())?;
+    let digest = selection.digest().map_err(|_| invalid.to_owned())?;
+    if *effective != selection.effective() || value["settings_digest"] != digest {
+        return Err(invalid.into());
+    }
+    Ok((selection.effective(), digest))
+}
+
 fn safe_control_task(value: &Value, project_id: &str, operation_id: &str) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let state = value["state"].as_str().ok_or(invalid)?;
@@ -441,9 +521,15 @@ fn safe_control_task(value: &Value, project_id: &str, operation_id: &str) -> Res
     if matches!(state, "admitted" | "dispatch_unknown") {
         let task_id = value["task_id"].as_str().ok_or(invalid)?;
         let chat_id = value["chat_id"].as_str().ok_or(invalid)?;
-        let task_suffix = task_id
-            .strip_prefix("local-assistant-task-")
-            .ok_or(invalid)?;
+        // A selected seed has a distinct task namespace. Never accept a
+        // legacy task as evidence of verified-free selected dispatch, or
+        // interpret a selected task ID as a legacy default.
+        let task_prefix = if value.get("settings_digest").is_some() {
+            "local-assistant-task-selected-"
+        } else {
+            "local-assistant-task-"
+        };
+        let task_suffix = task_id.strip_prefix(task_prefix).ok_or(invalid)?;
         let chat_suffix = chat_id
             .strip_prefix("local-assistant-chat-")
             .ok_or(invalid)?;
@@ -487,15 +573,26 @@ fn safe_control_task(value: &Value, project_id: &str, operation_id: &str) -> Res
                     | "reservation_failed"
                     | "task_runtime_unavailable"
                     | "task_queue_unavailable"
+                    | "verified_free_route_unavailable"
+                    | "verified_free_task_authority_stale"
             ),
             _ => false,
         };
-        if !valid {
+        if !valid
+            || (matches!(
+                error,
+                "verified_free_route_unavailable" | "verified_free_task_authority_stale"
+            ) && value.get("settings_digest").is_none())
+        {
             return Err(invalid.into());
         }
         result["error_code"] = json!(error);
     }
-    if let Some(settings) = value.get("effective_settings") {
+    if value.get("settings_digest").is_some() {
+        let (settings, digest) = selected_receipt_settings(value)?;
+        result["effective_settings"] = settings;
+        result["settings_digest"] = json!(digest);
+    } else if let Some(settings) = value.get("effective_settings") {
         result["effective_settings"] = safe_fixed_ordinary_settings(settings)?;
     }
     Ok(result)
@@ -1049,14 +1146,25 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
             .as_bool()
             .ok_or(invalid)?);
     }
+    let selected_scope = match value.get("ordinary_task_selected_scope_allowed") {
+        Some(flag) => flag.as_bool().ok_or(invalid)?,
+        None => false,
+    };
+    if selected_scope && result["ordinary_task_scope_allowed"] != true {
+        return Err(invalid.into());
+    }
+    if value.get("ordinary_task_selected_scope_allowed").is_some() {
+        result["ordinary_task_selected_scope_allowed"] = json!(selected_scope);
+    }
     if let Some(catalog) = value.get("ordinary_route_catalog") {
         if result["ordinary_task_scope_allowed"] != true {
             return Err(invalid.into());
         }
         let routes = catalog["routes"].as_array().ok_or(invalid)?;
         let state = catalog["state"].as_str().ok_or(invalid)?;
+        let selection_available = catalog["selection_available"].as_bool().ok_or(invalid)?;
         if catalog["scope"] != "configured_followup_compatible_default_only"
-            || catalog["selection_available"] != false
+            || (selection_available && (!selected_scope || state != "configured"))
             || catalog["truncated"] != false
             || !matches!(
                 (state, routes.len()),
@@ -1092,7 +1200,7 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
         }
         result["ordinary_route_catalog"] = json!({
             "scope": "configured_followup_compatible_default_only",
-            "selection_available": false,
+            "selection_available": selection_available,
             "state": state, "truncated": false, "routes": safe_routes
         });
     }
@@ -1730,8 +1838,41 @@ where
         {
             return Err("invalid_local_bridge_task".into());
         }
-        self.local_bridge_control_task(id, key, project_id, operation_id, Some(goal))
+        self.local_bridge_control_task(id, key, project_id, operation_id, Some(goal), None)
             .await
+    }
+
+    /// Submit an ordinary read-only seed with one exact owner-authorized route
+    /// selection; the signed settings digest prevents a legacy default substitution.
+    pub async fn local_bridge_control_task_submit_selected(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+        goal: &str,
+        settings: &Value,
+    ) -> Result<Value, String> {
+        if !self.selected_seed_supported {
+            return Err("local_bridge_selected_seed_unavailable".into());
+        }
+        if !valid_connection(id)
+            || !valid_shell_project(project_id)
+            || !valid_uuid(operation_id)
+            || !valid_goal(goal)
+        {
+            return Err("invalid_local_bridge_task".into());
+        }
+        let selected = SelectedTaskSettings::parse(settings)?;
+        self.local_bridge_control_task(
+            id,
+            key,
+            project_id,
+            operation_id,
+            Some(goal),
+            Some(&selected),
+        )
+        .await
     }
 
     /// Read bounded status of the exact previously submitted ordinary task.
@@ -1745,7 +1886,7 @@ where
         if !valid_connection(id) || !valid_shell_project(project_id) || !valid_uuid(operation_id) {
             return Err("invalid_local_bridge_task".into());
         }
-        self.local_bridge_control_task(id, key, project_id, operation_id, None)
+        self.local_bridge_control_task(id, key, project_id, operation_id, None, None)
             .await
     }
 
@@ -1756,20 +1897,24 @@ where
         project_id: &str,
         operation_id: &str,
         goal: Option<&str>,
+        selected: Option<&SelectedTaskSettings>,
     ) -> Result<Value, String> {
         let keypair = credential(key)?;
         let challenge = self.bridge_challenge(id).await?;
-        let operation = if goal.is_some() {
+        let operation = if selected.is_some() {
+            "local_bridge.control_task_submit_selected"
+        } else if goal.is_some() {
             "local_bridge.control_task_submit"
         } else {
             "local_bridge.control_task_status"
         };
         let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
-        let hash = goal
-            .map(|text| {
-                hex::encode(ring::digest::digest(&ring::digest::SHA256, text.as_bytes()).as_ref())
-            })
-            .unwrap_or_default();
+        let hash = match (goal, selected) {
+            (Some(goal), Some(settings)) => settings.intent_digest(goal)?,
+            (Some(goal), None) => sha256_hex(goal.as_bytes()),
+            (None, None) => String::new(),
+            (None, Some(_)) => return Err("invalid_local_bridge_task".into()),
+        };
         let message = session::local_assistant_project_challenge_message(
             id,
             &self.client_id,
@@ -1788,12 +1933,28 @@ where
         if let Some(goal) = goal {
             payload["goal"] = json!(goal);
         }
+        if let Some(settings) = selected {
+            payload["settings"] = serde_json::to_value(settings)
+                .map_err(|_| "invalid_local_bridge_task_settings".to_owned())?;
+        }
         Self::set_bridge_payload(&mut envelope, payload)?;
-        safe_control_task(
+        let receipt = safe_control_task(
             &self.bridge_exchange(envelope).await?,
             project_id,
             operation_id,
-        )
+        )?;
+        if let Some(settings) = selected {
+            if receipt["effective_settings"] != settings.effective()
+                || receipt["settings_digest"] != settings.digest()?
+            {
+                return Err("local_bridge_invalid_response".into());
+            }
+        } else if receipt.get("settings_digest").is_some()
+            && (goal.is_some() || !self.selected_seed_supported)
+        {
+            return Err("local_bridge_invalid_response".into());
+        }
+        Ok(receipt)
     }
 
     /// Enqueue one signed follow-up on an exact own chat, or read its immutable receipt.
@@ -1882,6 +2043,14 @@ where
         if !self.signed_followup_supported {
             result["ordinary_followup_scope_allowed"] = json!(false);
             result["ordinary_followup_status_scope_allowed"] = json!(false);
+        }
+        if !self.selected_seed_supported {
+            if result.get("ordinary_task_selected_scope_allowed").is_some() {
+                result["ordinary_task_selected_scope_allowed"] = json!(false);
+            }
+            if let Some(catalog) = result.get_mut("ordinary_route_catalog") {
+                catalog["selection_available"] = json!(false);
+            }
         }
         Ok(result)
     }
@@ -2507,12 +2676,77 @@ mod projection_tests {
         inventory["ordinary_task_scope_allowed"] = json!(true);
         inventory["ordinary_route_catalog"]["selection_available"] = json!(true);
         assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["ordinary_task_selected_scope_allowed"] = json!(true);
+        assert_eq!(
+            safe_ordinary_inventory(&inventory).unwrap()["ordinary_route_catalog"]
+                ["selection_available"],
+            true
+        );
         inventory["ordinary_route_catalog"]["selection_available"] = json!(false);
         inventory["ordinary_route_catalog"]["routes"][0]["model"] = json!("secret-token");
         assert!(safe_ordinary_inventory(&inventory).is_err());
         inventory["ordinary_route_catalog"]["state"] = json!("unavailable");
         inventory["ordinary_route_catalog"]["routes"] = json!([]);
         assert!(safe_ordinary_inventory(&inventory).is_ok());
+    }
+
+    #[test]
+    fn selected_seed_canonical_intent_and_effective_receipt_fail_closed() {
+        let project_id = format!("shell-project-{}", "a".repeat(64));
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let mut settings = json!({
+            "route_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "revision":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "provider":"openai_compatible","profile_id":"rout",
+            "model":"qwen/qwen4-35b","reasoning_selection":"core_default"
+        });
+        let chosen = SelectedTaskSettings::parse(&settings).unwrap();
+        let canonical = r#"{"route_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","revision":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","provider":"openai_compatible","profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"}"#;
+        assert_eq!(chosen.digest().unwrap(), sha256_hex(canonical.as_bytes()));
+        let intent = format!(
+            r#"{{"goal_sha256":"{}","settings":{canonical}}}"#,
+            sha256_hex("Проверь проект".as_bytes())
+        );
+        assert_eq!(
+            chosen.intent_digest("Проверь проект").unwrap(),
+            sha256_hex(intent.as_bytes())
+        );
+        let mut receipt = json!({
+            "schema_version":1,"project_id":project_id,"operation_id":operation,
+            "state":"pending","effective_settings":chosen.effective(),
+            "settings_digest":chosen.digest().unwrap(),"credential":"private fixture"
+        });
+        let safe = safe_control_task(&receipt, &project_id, operation).unwrap();
+        assert_eq!(safe["effective_settings"], chosen.effective());
+        assert_eq!(safe["settings_digest"], chosen.digest().unwrap());
+        assert!(safe.get("credential").is_none());
+        receipt["state"] = json!("admitted");
+        receipt["execution_state"] = json!("queued");
+        receipt["chat_id"] = json!("local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        receipt["task_id"] = json!("local-assistant-task-selected-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        assert!(safe_control_task(&receipt, &project_id, operation).is_ok());
+        receipt["task_id"] = json!("local-assistant-task-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        assert!(safe_control_task(&receipt, &project_id, operation).is_err());
+        receipt["task_id"] = json!("local-assistant-task-selected-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        receipt["effective_settings"] = json!({
+            "permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "provider_selection":"core_default","model_selection":"core_default",
+            "reasoning_selection":"core_default"
+        });
+        receipt.as_object_mut().unwrap().remove("settings_digest");
+        assert!(safe_control_task(&receipt, &project_id, operation).is_err());
+        receipt["effective_settings"] = chosen.effective();
+        receipt["settings_digest"] = json!(chosen.digest().unwrap());
+        receipt["effective_settings"]["revision"] = json!("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        assert!(safe_control_task(&receipt, &project_id, operation).is_err());
+        receipt["effective_settings"] = chosen.effective();
+        receipt.as_object_mut().unwrap().remove("settings_digest");
+        assert!(safe_control_task(&receipt, &project_id, operation).is_err());
+        settings["model"] = json!("paid-model");
+        assert!(SelectedTaskSettings::parse(&settings).is_err());
+        settings["model"] = json!("qwen/qwen4-35b");
+        settings["permission_mode"] = json!("full");
+        assert!(SelectedTaskSettings::parse(&settings).is_err());
     }
 
     #[test]

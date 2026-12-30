@@ -170,6 +170,72 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
   console.info('Hive overview layout: ' + JSON.stringify(layout))
 }
 
+async function verifyLocalAssistantConsentLayout(page, origin, width, height, language) {
+  stage = `Local assistant consent layout ${language} ${width}x${height}`
+  await page.setViewportSize({ width, height })
+  await page.goto(`${origin}/consent-layout-studio.html?lang=${language}`, { waitUntil: 'domcontentloaded' })
+  const dialog = page.getByRole('dialog', { name: language === 'en' ? 'Connect a local assistant?' : 'Подключить локального ассистента?' })
+  await dialog.waitFor({ state: 'visible' })
+  const fullAccess = page.getByRole('radio', { name: language === 'en' ? 'Full access' : 'Полный доступ' })
+  await fullAccess.click()
+  const sticky = dialog.getByTestId('local-assistant-pairing-sticky')
+  const fingerprint = sticky.locator('.local-assistant-fingerprint')
+  const verify = sticky.getByRole('checkbox', { name: language === 'en' ? 'I verified the fingerprint of my local adapter.' : 'Я сравнил отпечаток моего локального адаптера.' })
+  const approve = sticky.getByRole('button', { name: language === 'en' ? 'Allow full access' : 'Разрешить полный доступ' })
+  const decline = sticky.getByRole('button', { name: language === 'en' ? 'Decline' : 'Отклонить' })
+  if (await verify.isChecked() || !(await approve.isDisabled())) {
+    throw new Error(`Consent was pre-verified or enabled before fingerprint review at ${width}x${height}`)
+  }
+  const summary = dialog.getByText(language === 'en' ? 'All permissions and limits' : 'Все разрешения и ограничения')
+  if (await summary.locator('..').evaluate(element => element.tagName !== 'DETAILS' || element.open)) {
+    throw new Error('Technical consent details must start collapsed')
+  }
+  const before = await dialog.evaluate(element => {
+    const rect = selector => {
+      const item = element.querySelector(selector)
+      if (!item) throw new Error(`Missing consent layout element ${selector}`)
+      const box = item.getBoundingClientRect()
+      return { top: box.top, right: box.right, bottom: box.bottom, left: box.left, width: box.width, height: box.height }
+    }
+    const stickyRect = rect('[data-testid="local-assistant-pairing-sticky"]')
+    const fingerprintRect = rect('.local-assistant-fingerprint')
+    const checkRect = rect('.local-assistant-pairing-identity input[type="checkbox"]')
+    const footerRect = rect('.local-assistant-pairing-footer')
+    const contentRect = rect('.local-assistant-pairing-content')
+    const dialogRect = element.getBoundingClientRect()
+    return {
+      dialog: { top: dialogRect.top, bottom: dialogRect.bottom, right: dialogRect.right, left: dialogRect.left },
+      sticky: stickyRect, fingerprint: fingerprintRect, check: checkRect, footer: footerRect, content: contentRect,
+      viewportHeight: window.innerHeight, viewportWidth: document.documentElement.clientWidth,
+      documentWidth: document.documentElement.scrollWidth,
+      contentOverflow: getComputedStyle(element.querySelector('.local-assistant-pairing-content')).overflowY
+    }
+  })
+  if (before.sticky.bottom > before.viewportHeight + 1 || before.sticky.bottom > before.dialog.bottom + 1 ||
+      before.sticky.top < before.dialog.top - 1 || before.fingerprint.bottom > before.check.top + 1 ||
+      before.check.bottom > before.footer.top + 1 || before.content.bottom > before.sticky.top + 1 ||
+      before.sticky.left < before.dialog.left - 1 || before.sticky.right > before.dialog.right + 1 ||
+      before.documentWidth > before.viewportWidth + 1 || before.contentOverflow !== 'auto') {
+    throw new Error(`Consent footer is clipped, overlapping or outside its viewport: ${JSON.stringify(before)}`)
+  }
+  const screenshot = await page.screenshot({ scale: 'css' })
+  if (screenshot.readUInt32BE(16) !== width || screenshot.readUInt32BE(20) !== height) {
+    throw new Error(`Consent fixture captured the wrong viewport at ${width}x${height}`)
+  }
+  await writeFile(resolve(output, `local-assistant-consent-${language}-${width}x${height}.png`), screenshot)
+  await verify.focus()
+  await page.keyboard.press('Space')
+  if (!(await verify.isChecked()) || (await approve.isDisabled()) || !(await decline.isVisible()) || !(await fingerprint.isVisible())) {
+    throw new Error(`Consent controls are not keyboard operable and visible at ${width}x${height}`)
+  }
+  await summary.click()
+  const after = await sticky.boundingBox()
+  if (!after || Math.abs(after.y - before.sticky.top) > 1 || after.y + after.height > height + 1) {
+    throw new Error(`Opening technical details moved the fixed consent controls at ${width}x${height}`)
+  }
+  console.info(`Local assistant consent layout verified: ${language} ${width}x${height}`)
+}
+
 // Assert real geometry (not jsdom): every tab and a synthetic RPM cooldown
 // must preserve the canvas's size, origin and current fit/zoom.
 async function verifyStableHiveLayout(page, width, height, exerciseRateLimit = false) {
@@ -780,6 +846,8 @@ try {
   page.setDefaultTimeout(20_000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  await verifyLocalAssistantConsentLayout(page, origin, 1280, 1032, 'ru')
+  await verifyLocalAssistantConsentLayout(page, origin, 390, 720, 'en')
   stage = 'load Hive Studio'
   await page.goto(origin + '/hive-studio.html', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'files', 16)

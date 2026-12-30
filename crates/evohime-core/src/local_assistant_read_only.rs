@@ -18,8 +18,10 @@ fn seed(task_id: &str) -> Option<&str> {
 pub(crate) fn exact_conversation(task_id: &str, conversation_id: Option<&str>) -> bool {
     seed(task_id)
         .is_some_and(|id| conversation_id == Some(format!("local-assistant-chat-{id}").as_str()))
-        || conversation_id
-            .is_some_and(|chat| crate::local_assistant_followup::matches_chat(task_id, chat))
+        || conversation_id.is_some_and(|chat| {
+            crate::local_assistant_followup::matches_chat(task_id, chat)
+                || crate::local_assistant_selected_seed::matches_chat(task_id, chat)
+        })
 }
 
 pub(crate) fn binding_allowed(binding: Option<&crate::SessionBinding>) -> bool {
@@ -38,8 +40,11 @@ pub(crate) fn binding_allowed_for_task(
     task_id: &str,
     binding: Option<&crate::SessionBinding>,
 ) -> bool {
+    if crate::local_assistant_selected_seed::seed(task_id).is_some() {
+        return selected_binding(binding);
+    }
     if crate::local_assistant_followup::task_ids(task_id).is_none() {
-        return binding_allowed(binding);
+        return seed(task_id).is_some() && binding_allowed(binding);
     }
     binding.is_some_and(|b| {
         b.permission_mode == Some(evohime_permissions::PermissionMode::Deny)
@@ -53,6 +58,72 @@ pub(crate) fn binding_allowed_for_task(
             && b.isolation_mode == crate::IsolationMode::SharedWorkspace
     })
 }
+fn selected_binding(binding: Option<&crate::SessionBinding>) -> bool {
+    binding.is_some_and(|b| {
+        b.permission_mode == Some(evohime_permissions::PermissionMode::Deny)
+            && b.provider.as_deref() == Some("openai_compatible")
+            && b.profile_id.as_deref() == Some("rout")
+            && b.model.as_deref() == Some("qwen/qwen4-35b")
+            && b.reasoning_effort.is_none()
+            && b.pinned_workspace.is_none()
+            && b.isolation_mode == crate::IsolationMode::SharedWorkspace
+    })
+}
+
+pub(crate) fn requires_pinned_gateway(task_id: &str) -> bool {
+    crate::local_assistant_followup::task_ids(task_id).is_some()
+        || crate::local_assistant_selected_seed::seed(task_id).is_some()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PinnedAuthority {
+    pub route: crate::local_assistant_followup::Authority,
+    pub settings_digest: Option<String>,
+    pub intent_digest: Option<String>,
+    pub goal_digest: Option<String>,
+}
+
+pub(crate) async fn pinned_authority(
+    journal: &crate::EventJournal,
+    task_id: &str,
+    chat: &str,
+    workspace: &std::path::Path,
+) -> Option<PinnedAuthority> {
+    if crate::local_assistant_followup::task_ids(task_id).is_some() {
+        return followup_authority(journal, task_id, chat, workspace).await.map(|route| {
+            PinnedAuthority { route, settings_digest: None, intent_digest: None, goal_digest: None }
+        });
+    }
+    let db = journal.database().lock().await;
+    let selected = crate::local_assistant_selected_seed::admitted_authority(
+        &db, task_id, chat, workspace.to_str()?,
+    )?;
+    Some(PinnedAuthority {
+        route: selected.route,
+        settings_digest: Some(selected.settings_digest),
+        intent_digest: Some(selected.intent_digest),
+        goal_digest: Some(selected.goal_digest),
+    })
+}
+
+pub(crate) async fn admitted_for_binding(
+    journal: &crate::EventJournal,
+    task_id: &str,
+    chat: &str,
+    workspace: &std::path::Path,
+    binding: Option<&crate::SessionBinding>,
+) -> bool {
+    if !binding_allowed_for_task(task_id, binding) {
+        return false;
+    }
+    if requires_pinned_gateway(task_id) {
+        return pinned_authority(journal, task_id, chat, workspace)
+            .await
+            .is_some_and(|authority| binding.and_then(|b| b.model.as_deref()) == Some(authority.route.model.as_str()));
+    }
+    admitted(journal, task_id, chat, workspace).await
+}
+
 pub(crate) async fn followup_authority(
     journal: &crate::EventJournal,
     task_id: &str,
@@ -137,6 +208,11 @@ pub(crate) async fn admitted(
     {
         return false;
     }
+    if crate::local_assistant_selected_seed::selected_origin(db.connection(), conversation_id)
+        .unwrap_or(true)
+    {
+        return false;
+    }
     let registration = db
         .connection()
         .query_row(
@@ -206,6 +282,28 @@ mod tests {
         binding.permission_mode = Some(evohime_permissions::PermissionMode::Deny);
         binding.provider = Some("codex_cli".into());
         assert!(!binding_allowed(Some(&binding)));
+    }
+
+    #[test]
+    fn selected_seed_binding_has_no_model_or_effort_fallback() {
+        let task = "local-assistant-task-selected-11111111-1111-4111-8111-111111111111";
+        let mut b = crate::SessionBinding {
+            provider: Some("openai_compatible".into()),
+            profile_id: Some("rout".into()),
+            model: Some("qwen/qwen4-35b".into()),
+            permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+            ..Default::default()
+        };
+        assert!(binding_allowed_for_task(task, Some(&b)));
+        assert!(requires_pinned_gateway(task));
+        assert!(!binding_allowed_for_task(task, None));
+        assert!(!binding_allowed_for_task("local-assistant-task-11111111-1111-4111-8111-111111111111", Some(&b)));
+        assert!(!binding_allowed(Some(&b)));
+        b.model = Some("different-model".into());
+        assert!(!binding_allowed_for_task(task, Some(&b)));
+        b.model = Some("qwen/qwen4-35b".into());
+        b.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
+        assert!(!binding_allowed_for_task(task, Some(&b)));
     }
 
     #[test]

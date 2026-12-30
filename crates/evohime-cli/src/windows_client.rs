@@ -173,6 +173,35 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeTaskSubmitSelected {
+            connection_id,
+            project_id,
+            operation_id,
+        } => match read_bridge_stdin(16 * 1024) {
+            Ok(input) => {
+                let parsed = serde_json::from_str::<SelectedSubmitInput>(&input);
+                input.into_bytes().fill(0);
+                match parsed {
+                    Ok(input) => {
+                        let result = client
+                            .local_bridge_control_task_submit_selected(
+                                &connection_id,
+                                &input.private_key_pkcs8_hex,
+                                &project_id,
+                                &operation_id,
+                                &input.goal,
+                                &input.settings,
+                            )
+                            .await;
+                        input.private_key_pkcs8_hex.into_bytes().fill(0);
+                        input.goal.into_bytes().fill(0);
+                        bridge_result(result)
+                    }
+                    Err(_) => ExitCode::InvalidInvocation,
+                }
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeTaskStatus {
             connection_id,
             project_id,
@@ -458,6 +487,14 @@ pub async fn run(command: Command) -> ExitCode {
 struct SubmitInput {
     private_key_pkcs8_hex: String,
     goal: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedSubmitInput {
+    private_key_pkcs8_hex: String,
+    goal: String,
+    settings: serde_json::Value,
 }
 
 fn read_bridge_stdin(max_bytes: usize) -> Result<String, ()> {

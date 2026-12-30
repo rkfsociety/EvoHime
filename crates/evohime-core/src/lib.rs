@@ -294,6 +294,7 @@ mod core_protocol;
 mod local_assistant_chat_lifecycle;
 mod local_assistant_followup;
 mod local_assistant_read_only;
+mod local_assistant_selected_seed;
 mod ordinary_chat_turn_queue;
 pub mod plan_context;
 /// Read-only multi-model plan review re-exported from `evohime-receipts`.

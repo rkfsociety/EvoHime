@@ -35,6 +35,11 @@ const MAX_NONCES: usize = 128;
 const NONCE_TTL_MS: i64 = 30_000;
 const MAX_INVENTORY_PROJECTS: usize = 64;
 const SIGNED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_followup";
+const SELECTED_SEED_CAPABILITY: &str = "ordinary_chat_selected_seed";
+fn selected_seed_negotiated(client: &AuthenticatedIpcClient) -> bool {
+    client.client_capabilities.iter().any(|cap| cap == SELECTED_SEED_CAPABILITY)
+}
+
 fn signed_followup_negotiated(client: &AuthenticatedIpcClient) -> bool {
     client
         .client_capabilities
@@ -111,6 +116,8 @@ struct GrantScope {
     allow_app_updates: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_ordinary_tasks: bool,
+    #[serde(default, rename = "s", alias = "allow_ordinary_task_selected", skip_serializing_if = "app_updates_disabled")]
+    allow_ordinary_task_selected: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_ui_snapshot: bool,
     #[serde(
@@ -150,6 +157,8 @@ struct ApproveRequest {
     #[serde(default)]
     allow_ordinary_tasks: bool,
     #[serde(default)]
+    allow_ordinary_task_selected: bool,
+    #[serde(default)]
     allow_ui_snapshot: bool,
     #[serde(default)]
     allow_ui_window_snapshot: bool,
@@ -175,6 +184,8 @@ struct UpdateScopeRequest {
     #[serde(default)]
     allow_ordinary_tasks: bool,
     #[serde(default)]
+    allow_ordinary_task_selected: bool,
+    #[serde(default)]
     allow_ui_snapshot: bool,
     #[serde(default)]
     allow_ui_window_snapshot: bool,
@@ -193,6 +204,7 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_proposals: value.allow_proposals,
             allow_app_updates: value.allow_app_updates,
             allow_ordinary_tasks: value.allow_ordinary_tasks,
+            allow_ordinary_task_selected: value.allow_ordinary_task_selected,
             allow_ui_snapshot: value.allow_ui_snapshot,
             allow_ui_window_snapshot: value.allow_ui_window_snapshot,
             allow_chat_management: value.allow_chat_management,
@@ -207,6 +219,16 @@ struct OrdinaryTaskRequest {
     project_id: String,
     operation_id: String,
     goal: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedOrdinaryTaskRequest {
+    project_id: String,
+    operation_id: String,
+    goal: String,
+    settings: crate::local_assistant_selected_seed::Settings,
     signature: String,
 }
 
@@ -382,6 +404,7 @@ fn project_scope(
         allow_proposals,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -397,6 +420,7 @@ fn inventory_scope() -> GrantScope {
         allow_proposals: false,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -415,6 +439,7 @@ fn all_projects_scope() -> GrantScope {
         allow_proposals: true,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -446,12 +471,14 @@ fn approved_scope(
 ) -> Result<GrantScope, &'static str> {
     if ((input.allow_app_updates
         || input.allow_ordinary_tasks
+        || input.allow_ordinary_task_selected
         || input.allow_ui_snapshot
         || input.allow_ui_window_snapshot
         || input.allow_chat_management
         || input.allow_chat_deletion)
         && !input.scope_kind.has_all_projects())
         || (input.allow_chat_management && !input.allow_ordinary_tasks)
+        || (input.allow_ordinary_task_selected && !input.allow_ordinary_tasks)
         || (input.allow_chat_deletion && !input.allow_chat_management)
     {
         return Err("invalid_request");
@@ -470,6 +497,7 @@ fn approved_scope(
             let mut scope = all_projects_scope();
             scope.allow_app_updates = input.allow_app_updates;
             scope.allow_ordinary_tasks = input.allow_ordinary_tasks;
+            scope.allow_ordinary_task_selected = input.allow_ordinary_task_selected;
             scope.allow_ui_snapshot = input.allow_ui_snapshot;
             scope.allow_ui_window_snapshot = input.allow_ui_window_snapshot;
             scope.allow_chat_management = input.allow_chat_management;
@@ -599,6 +627,19 @@ fn authorize_ordinary_task_grant(
     Ok(())
 }
 
+fn authorize_selected_task_grant(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+) -> Result<(), &'static str> {
+    authorize_ordinary_task_grant(db, record)?;
+    if !active_scope(record, crate::task_memory::now_millis() as i64)?
+        .allow_ordinary_task_selected
+    {
+        return Err("permission_denied");
+    }
+    Ok(())
+}
+
 fn save_connection(
     db: &rusqlite::Connection,
     record: &channel::ChannelConnection,
@@ -637,6 +678,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
         GrantScopeKind::Project | GrantScopeKind::ProjectAndHiveInventory
             if !scope.allow_app_updates
                 && !scope.allow_ordinary_tasks
+                && !scope.allow_ordinary_task_selected
                 && !scope.allow_ui_snapshot
                 && !scope.allow_ui_window_snapshot
                 && !scope.allow_chat_management
@@ -650,6 +692,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
             if scope.project_id.is_empty()
                 && scope.binding_digest.is_empty()
                 && scope.allow_proposals
+                && (!scope.allow_ordinary_task_selected || scope.allow_ordinary_tasks)
                 && (!scope.allow_chat_management || scope.allow_ordinary_tasks)
                 && (!scope.allow_chat_deletion || scope.allow_chat_management) => {}
         _ => return Err("invalid_grant_record"),
@@ -683,6 +726,7 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "scope_kind":scope_kind,"project_id":project_id,"allow_proposals":allow_proposals,
         "allow_app_updates":scope.as_ref().is_some_and(|value|value.allow_app_updates),
         "allow_ordinary_tasks":scope.as_ref().is_some_and(|value|value.allow_ordinary_tasks),
+        "allow_ordinary_task_selected":scope.as_ref().is_some_and(|value|value.allow_ordinary_task_selected),
         "allow_ui_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_snapshot),
         "allow_ui_window_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_window_snapshot),
         "allow_chat_management":scope.as_ref().is_some_and(|value|value.allow_chat_management),
@@ -701,6 +745,7 @@ fn public_pairing_projection(
         fields.remove("allow_proposals");
         fields.remove("allow_app_updates");
         fields.remove("allow_ordinary_tasks");
+        fields.remove("allow_ordinary_task_selected");
         fields.remove("allow_ui_snapshot");
         fields.remove("allow_ui_window_snapshot");
         fields.remove("allow_chat_management");
@@ -1204,6 +1249,7 @@ fn owner_proposal_target(
         allow_proposals: true,
         allow_app_updates: false,
         allow_ordinary_tasks: false,
+        allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -1362,6 +1408,67 @@ impl IpcBridge {
             record.revision == revision && authorize_ordinary_task_grant(db, &record).is_ok()
         })
     }
+    pub(crate) fn selected_seed_active_grant(
+        db: &rusqlite::Connection,
+        connection: &str,
+        revision: u64,
+    ) -> bool {
+        let now = crate::task_memory::now_millis() as i64;
+        load_active_connection(db, connection, now).is_ok_and(|record| {
+            record.revision == revision && authorize_selected_task_grant(db, &record).is_ok()
+        })
+    }
+
+    fn selected_seed_gate(
+        &self,
+        grant: &channel::ChannelConnection,
+        project: &crate::typed_agent_handoff_contract::ProjectHandoffIdentity,
+        pin: &crate::local_assistant_selected_seed::Pin,
+        source: std::sync::Arc<evohime_model_gateway::ModelGateway>,
+    ) -> Result<crate::local_assistant_followup::Liveness, &'static str> {
+        let shared = self.shared_gateway.clone().ok_or("verified_free_route_unavailable")?;
+        let config = self.gateway_config.clone();
+        let selection = self.selected_model.clone();
+        let journal = self.journal.clone();
+        let grant = grant.clone();
+        let project = project.clone();
+        let pin = pin.clone();
+        let guard: crate::local_assistant_followup::Liveness = std::sync::Arc::new(move || {
+            let (shared, config, selection, journal, grant, project, pin, source) = (
+                shared.clone(), config.clone(), selection.clone(), journal.clone(),
+                grant.clone(), project.clone(), pin.clone(), source.clone(),
+            );
+            Box::pin(async move {
+                let current = || {
+                    if !shared.read().ok().is_some_and(|g| std::sync::Arc::ptr_eq(&g, &source))
+                        || selection.get().is_some_and(|model| model.as_ref() != pin.settings.model.as_str())
+                    {
+                        return false;
+                    }
+                    let Ok(config) = config.read() else { return false; };
+                    let Some(config) = config.as_ref() else { return false; };
+                    config.default_route == pin.route
+                        && config.routes.get(&pin.route).is_some_and(|route| {
+                            route.configured()
+                                && route.literouter.model == pin.settings.model
+                                && evohime_model_gateway::ModelGateway::verified_free_route_identity_for_config(&pin.route, route)
+                                    .ok().as_deref() == Some(pin.route_identity.as_str())
+                        })
+                };
+                if !current() { return false; }
+                let db = journal.database().lock().await;
+                let valid = authorize_selected_task_grant(db.connection(), &grant).is_ok()
+                    && db.get_project(&project.project_id).ok().flatten().is_some_and(|record| {
+                        crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+                            .is_ok_and(|identity| identity == project)
+                    });
+                drop(db);
+                valid && current()
+            })
+        });
+        Ok(guard)
+    }
+
     pub(crate) fn configured_signed_followup_gateway(
         &self,
     ) -> Result<
@@ -2091,13 +2198,21 @@ impl IpcBridge {
                 // task scope, not shell membership or an admission promise.
                 result["ordinary_task_settings"] = chat_control::effective_task_settings();
                 result["ordinary_task_scope_allowed"] = json!(scope.allow_ordinary_tasks);
+                if selected_seed_negotiated(client) {
+                    result["ordinary_task_selected_scope_allowed"] = json!(false);
+                }
                 if scope.allow_ordinary_tasks {
                     // Recheck the exact grant after the inventory await, and
                     // before exposing even this narrow diagnostic.
                     let db = self.journal.database().lock().await;
                     authorize_ordinary_task_grant(db.connection(), &record)?;
+                    let selected_scope = scope.allow_ordinary_task_selected
+                        && selected_seed_negotiated(client);
+                    if selected_seed_negotiated(client) {
+                        result["ordinary_task_selected_scope_allowed"] = json!(selected_scope);
+                    }
                     result["ordinary_route_catalog"] =
-                        chat_control::ordinary_route_catalog_snapshot(self);
+                        chat_control::ordinary_route_catalog_snapshot(self, selected_scope);
                 }
                 project_signed_followup_scope(
                     &mut result,
@@ -2156,6 +2271,43 @@ impl IpcBridge {
                     &input.goal,
                 )
                 .await
+            }
+            ("cli", "local_bridge.control_task_submit_selected") => {
+                if !selected_seed_negotiated(client) {
+                    return Err("permission_denied");
+                }
+                let input: SelectedOrdinaryTaskRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id) || !valid_goal(&input.goal) {
+                    return Err("invalid_request");
+                }
+                let digest = input.settings.signed_intent_digest(&input.goal)?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let record = {
+                    let db = self.journal.database().lock().await;
+                    let record = load_active_connection(
+                        db.connection(), id, crate::task_memory::now_millis() as i64,
+                    )?;
+                    authorize_selected_task_grant(db.connection(), &record)?;
+                    record
+                };
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record, &client.client_id, request_id, &nonce, &input.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.control_task_submit_selected",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &digest,
+                        signature: &input.signature,
+                    },
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                status_admitted(id)?;
+                chat_control::submit_selected(
+                    self, &record, &input.project_id, &input.operation_id, &input.goal, input.settings,
+                ).await
             }
             ("cli", "local_bridge.control_task_status") => {
                 let input: OrdinaryTaskStatusRequest =
@@ -2403,7 +2555,7 @@ impl IpcBridge {
                 {
                     return Err("invalid_request");
                 }
-                chat_control::owner_request(self, &client.connection_generation).await
+                chat_control::owner_request(self, &client.connection_generation, selected_seed_negotiated(client)).await
             }
             ("shell", "local_bridge.owner_task_ack") => {
                 let input: chat_control::Acknowledge =
@@ -2414,6 +2566,7 @@ impl IpcBridge {
                     id,
                     request.expected_version,
                     input,
+                    selected_seed_negotiated(client),
                 )
                 .await
             }
@@ -3178,6 +3331,7 @@ mod tests {
             allow_proposals: false,
             allow_app_updates: false,
             allow_ordinary_tasks: false,
+            allow_ordinary_task_selected: false,
             allow_ui_snapshot: false,
             allow_ui_window_snapshot: false,
             allow_chat_management: false,
@@ -3318,6 +3472,35 @@ mod tests {
         revoke_grant(&database, id, 5, "revoke-window", 18).unwrap();
         let (_, revoked) = load_connection(&database, id).unwrap();
         assert_eq!(active_scope(&revoked, 19), Err("grant_not_active"));
+    }
+
+    #[test]
+    fn selected_seed_scope_is_explicit_owner_only_and_fits_full_scope() {
+        let settings = crate::hive_settings::HiveSettings::default();
+        let mut input: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
+            "allow_ordinary_tasks":true,"allow_app_updates":true,"allow_ui_snapshot":true,
+            "allow_ui_window_snapshot":true,"allow_chat_management":true,"allow_chat_deletion":true
+        })).unwrap();
+        assert!(!approved_scope(&settings, &input).unwrap().allow_ordinary_task_selected);
+        input.allow_ordinary_task_selected = true;
+        let scope = approved_scope(&settings, &input).unwrap();
+        let encoded = encode_scope(&scope).unwrap();
+        assert!(encoded.len() <= 256);
+        assert!(serde_json::from_str::<GrantScope>(&encoded).unwrap().allow_ordinary_task_selected);
+        let database = db();
+        let kp = key();
+        let pending = request_pairing(&database, &hex::encode(kp.public_key().as_ref()), "request", 10).unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let fingerprint = pending["fingerprint"].as_str().unwrap();
+        approve_pairing(&database, id, 1, "approve", fingerprint, &scope, 11).unwrap();
+        let record = load_active_connection(&database, id, 12).unwrap();
+        assert_eq!(projection(&record, 12).unwrap()["allow_ordinary_task_selected"], true);
+        assert!(public_pairing_projection(&record, 12).unwrap().get("allow_ordinary_task_selected").is_none());
+        input.allow_ordinary_tasks = false;
+        input.allow_chat_management = false;
+        input.allow_chat_deletion = false;
+        assert_eq!(approved_scope(&settings, &input), Err("invalid_request"));
     }
 
     #[test]

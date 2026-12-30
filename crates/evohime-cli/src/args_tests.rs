@@ -244,7 +244,19 @@ fn full_control_schedule_and_ordinary_task_cli_require_exact_identity() {
     assert!(
         matches!(parse_args(&status), Ok(Command::BridgeTaskStatus { project_id, .. }) if project_id == ordinary)
     );
-    for name in ["task-submit", "task-status"] {
+    let selected = [
+        "bridge",
+        "task-submit-selected",
+        id,
+        operation,
+        "--project",
+        &ordinary,
+    ]
+    .map(str::to_owned);
+    assert!(
+        matches!(parse_args(&selected), Ok(Command::BridgeTaskSubmitSelected { project_id, .. }) if project_id == ordinary)
+    );
+    for name in ["task-submit", "task-submit-selected", "task-status"] {
         for invalid in [
             vec!["bridge", name, id, operation, "--project", "project-a"],
             vec![

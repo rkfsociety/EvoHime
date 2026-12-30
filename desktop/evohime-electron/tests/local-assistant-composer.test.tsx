@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type { CommandOutcome, ConversationEventProjection, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
-import { TaskTimeline } from '../src/renderer/src/TaskTimeline'
+import { TaskTimeline, signedChatTurnState } from '../src/renderer/src/TaskTimeline'
+import { createConversationProjection } from '../src/renderer/src/conversation-projection'
 
 afterEach(() => cleanup())
 
@@ -166,4 +167,24 @@ it('selects only the exact durable signed followup for execution, model and stop
   view.rerender(<TaskTimeline {...props} chatId={regular} events={[]}/>)
   await waitFor(()=>expect(screen.getByLabelText('Задача').hasAttribute('disabled')).toBe(false))
   expect(screen.getByRole('button',{name:'Режим доступа'}).hasAttribute('disabled')).toBe(false)
+})
+
+it('recognizes selected seed only from an exact durable chat lifecycle and never the older legacy fallback',()=>{
+  const suffix='12345678-1234-4234-8234-123456789abc'
+  const chatId='local-assistant-chat-'+suffix
+  const selected='local-assistant-task-selected-'+suffix
+  const legacy='local-assistant-task-'+suffix
+  const foreign='local-assistant-task-selected-12345678-1234-4234-8234-123456789abd'
+  const row=(sequence:number,kind:string,taskId:string):ConversationEventProjection=>({
+    schemaVersion:1,conversationId:chatId,eventId:'selected-'+sequence,sequence,timestampMs:sequence,
+    kind,category:'task',payload:{},correlationId:'',causationId:'',taskId,runId:taskId,turnId:taskId,
+    clientMessageId:'',persistenceClass:'durable',sensitivity:'internal'
+  })
+  const log={...createConversationProjection(chatId),historyEvents:[
+    row(1,'task_started',foreign),row(2,'user_message_accepted',selected),row(3,'task_started',selected)]}
+  expect(signedChatTurnState(chatId,log,[]).activeTaskId).toBe(selected)
+  const raw:CoreEvent={sequenceId:5,taskId:legacy,eventType:'task.started',payload:'',executionEvent:null}
+  const terminal={...log,historyEvents:[...log.historyEvents,row(4,'task_completed',selected)]}
+  expect(signedChatTurnState(chatId,terminal,[raw])).toMatchObject({activeTaskId:null,hasTerminal:true})
+  expect(signedChatTurnState(chatId,null,[{...raw,taskId:selected}]).activeTaskId).toBeNull()
 })

@@ -108,6 +108,12 @@ pub(crate) fn sole_terminal_seed(
     let task_id = format!("local-assistant-task-{seed}");
     let message_id = format!("local-assistant-message-{seed}");
     let conn = db.connection();
+    // Selected seeds carry a different owner-reservation contract. Until the
+    // lifecycle protocol binds that exact intent, do not treat them as legacy
+    // disposable chats.
+    if crate::local_assistant_selected_seed::selected_origin(conn, chat_id)? {
+        return Ok(None);
+    }
     let count: i64 = conn.query_row(
         "SELECT count(*) FROM local_assistant_chat_requests WHERE chat_id=?1",
         [chat_id],

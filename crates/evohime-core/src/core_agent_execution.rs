@@ -4155,6 +4155,7 @@ impl ToolAgent {
     ) -> Result<String, AgentRunError> {
         let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
         let workspace_root: std::path::PathBuf = workspace_root.into();
+        let prompt = prompt.into();
         if local_assistant_read_only {
             // The namespace is a restriction, not a credential. Do not recover
             // an API task as an ordinary writable/remote/child executor.
@@ -4182,15 +4183,17 @@ impl ToolAgent {
                 .ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
-            if !crate::local_assistant_read_only::admitted(journal, &task_id, chat, &workspace_root)
+            if !crate::local_assistant_read_only::admitted_for_binding(
+                journal, &task_id, chat, &workspace_root, execution_context.session_binding.as_ref(),
+            )
                 .await
             {
                 return Err(AgentRunError::Internal(
                     "local_assistant_admission_missing".into(),
                 ));
             }
-            if crate::local_assistant_followup::task_ids(&task_id).is_some() {
-                let a = crate::local_assistant_read_only::followup_authority(
+            if crate::local_assistant_read_only::requires_pinned_gateway(&task_id) {
+                let a = crate::local_assistant_read_only::pinned_authority(
                     journal,
                     &task_id,
                     chat,
@@ -4200,21 +4203,22 @@ impl ToolAgent {
                 .ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
-                if self.gateway_slot.is_some()
+                if a.goal_digest.as_ref().is_some_and(|digest| crate::sha256_hex(prompt.as_bytes()) != *digest)
+                    || self.gateway_slot.is_some()
                     || execution_context
                         .session_binding
                         .as_ref()
                         .and_then(|b| b.model.as_deref())
-                        != Some(a.model.as_str())
+                        != Some(a.route.model.as_str())
                     || !self
                         .gateway
-                        .is_restricted_verified_free_route(&a.route, &a.model)
+                        .is_restricted_verified_free_route(&a.route.route, &a.route.model)
                     || self
                         .gateway
-                        .verified_free_route_identity(&a.route, &a.model)
+                        .verified_free_route_identity(&a.route.route, &a.route.model)
                         .ok()
                         .as_deref()
-                        != Some(a.route_identity.as_str())
+                        != Some(a.route.route_identity.as_str())
                 {
                     return Err(AgentRunError::Internal(
                         "local_assistant_verified_free_route_required".into(),
@@ -4691,7 +4695,6 @@ impl ToolAgent {
         let task_id = task_id.into();
         let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
-        let prompt = prompt.into();
         let pulse_task = hive_world
             && task_id.starts_with(evohime_hive_contract::pulse_boundary::EVA_PULSE_TASK_PREFIX);
         let pulse_queen = pulse_task

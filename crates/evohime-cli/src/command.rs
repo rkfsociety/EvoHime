@@ -119,6 +119,15 @@ pub enum Command {
         /// Stable operation UUID, reused for an identical uncertain request.
         operation_id: String,
     },
+    /// Queue one selected read-only ordinary task request, with settings in stdin.
+    BridgeTaskSubmitSelected {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Registered ordinary Shell project identity.
+        project_id: String,
+        /// Stable operation UUID, reused for an identical uncertain request.
+        operation_id: String,
+    },
     /// Read bounded status of the caller's ordinary task operation.
     BridgeTaskStatus {
         /// Exact owner-approved connection identifier.
@@ -244,6 +253,7 @@ impl Command {
                 | Self::BridgeCancelProposal { .. }
                 | Self::BridgeHiveLifecycle { .. }
                 | Self::BridgeTaskSubmit { .. }
+                | Self::BridgeTaskSubmitSelected { .. }
                 | Self::BridgeTaskStatus { .. }
                 | Self::BridgeTaskFollowup { .. }
                 | Self::BridgeProjectInventory { .. }

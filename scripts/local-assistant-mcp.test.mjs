@@ -35,6 +35,11 @@ const makeValidRgbPngBase64=(()=>{
 })()
 const ordinarySettings={permission_mode:'read_only',isolation_mode:'shared_workspace',
   provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'}
+const selectedSettings={route_id:proposal,revision:lostProposal,provider:'openai_compatible',profile_id:'rout',
+  model:'qwen/qwen4-35b',reasoning_selection:'core_default'}
+const selectedOperation='55555555-5555-4555-8555-555555555555'
+const selectedLost='66666666-6666-4666-8666-666666666666'
+
 
 // Only the expected argv forms are supported by this fixture. The fake
 // owner-controlled file enables proposals; all state is disposable.
@@ -48,6 +53,8 @@ const inventoryFlag=path.join(__dirname,'owner-inventory')
 const fullFlag=path.join(__dirname,'owner-full')
 const denyTaskFlag=path.join(__dirname,'owner-task-deny')
 const ordinarySettings=${JSON.stringify(ordinarySettings)}
+const selectedSettings=${JSON.stringify(selectedSettings)}
+const selectedFlag=path.join(__dirname,'owner-selected-seed')
 const updaterFlag=path.join(__dirname,'owner-updater')
 const windowSnapshotFlag=path.join(__dirname,'owner-window-snapshot')
 const logFile=path.join(__dirname,'calls.jsonl')
@@ -76,19 +83,32 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!/^[a-f0-9]{64}$/.test(input)) process.exit(2)
   fs.writeFileSync(pubFile,input);log()
   console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
-}else if(argv.length===6&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&['task-submit','task-status'].includes(argv[1])){
-  const submitting=argv[1]==='task-submit', data=submitting?JSON.parse(input):null
+}else if(argv.length===6&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&['task-submit','task-submit-selected','task-status'].includes(argv[1])){
+  const selected=argv[1]==='task-submit-selected', submitting=argv[1]!=='task-status', data=submitting?JSON.parse(input):null
   validateKey(submitting?data.private_key_pkcs8_hex:input);admit();log()
   if(!fs.existsSync(fullFlag)||argv[5]!=='${ordinaryId}')process.exit(7)
   const records=fs.existsSync(taskFile)?JSON.parse(fs.readFileSync(taskFile,'utf8')):{}
   const operation_id=argv[3];let row=records[operation_id]
   if(submitting){
-    if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex')process.exit(7)
-    if(row&&row.goal!==data.goal)process.exit(7)
-    if(!row){row={schema_version:1,project_id:argv[5],operation_id,state:'pending',goal:data.goal};records[operation_id]=row;fs.writeFileSync(taskFile,JSON.stringify(records))}
-    if(operation_id==='${lostProposal}')process.exit(7)
+    if(Object.keys(data).sort().join(',')!==(selected?'goal,private_key_pkcs8_hex,settings':'goal,private_key_pkcs8_hex'))process.exit(7)
+    if(selected&&(!fs.existsSync(selectedFlag)||JSON.stringify(data.settings)!==JSON.stringify(selectedSettings)))process.exit(7)
+    const digest=selected?crypto.createHash('sha256').update(JSON.stringify(data.settings),'utf8').digest('hex'):null
+    if(row&&(row.goal!==data.goal||(row.settings_digest??null)!==digest))process.exit(7)
+    if(!row){
+      row={schema_version:1,project_id:argv[5],operation_id,state:'pending',goal:data.goal,
+        effective_settings:selected?{permission_mode:'read_only',isolation_mode:'shared_workspace',route_policy:'verified_free_only',...data.settings}:ordinarySettings,
+        ...(selected?{settings_digest:digest}:{})}
+      records[operation_id]=row;fs.writeFileSync(taskFile,JSON.stringify(records))
+    }
+    if(operation_id==='${lostProposal}'||operation_id==='${selectedLost}')process.exit(7)
  }else if(!row)process.exit(7)
-  console.log(JSON.stringify({...row,effective_settings:ordinarySettings,path:'PRIVATE_PATH_FIXTURE',raw_log:'PRIVATE_LOG_FIXTURE'}))
+ else if(row.settings_digest&&operation_id==='${selectedOperation}'){
+   const seed='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+   const legacyShape=fs.existsSync(path.join(__dirname,'selected-legacy-shape'))
+   row={...row,state:'admitted',execution_state:'queued',chat_id:'local-assistant-chat-'+seed,
+     task_id:(legacyShape?'local-assistant-task-':'local-assistant-task-selected-')+seed}
+ }
+  console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE',raw_log:'PRIVATE_LOG_FIXTURE'}))
 }else if(argv[0]==='bridge'&&argv[2]==='${id}'&&((argv.length===5&&argv[1]==='update-request')||(argv.length===4&&argv[1]==='update-receipt'))){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||!fs.existsSync(updaterFlag))process.exit(7)
   const action=argv[1]==='update-request'?argv[4]:'check'
@@ -151,7 +171,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:false,state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
 }else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='schedule-inventory'&&argv[2]==='${id}'&&argv[3]==='--project'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[4]!=='other-project')process.exit(7)
   const schedule={schedule_id:'schedule-1',definition_id:'definition-1',definition_revision:1,expected_revision:'${revision}',enabled:true,kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false,path:'PRIVATE_PATH_FIXTURE'}
@@ -371,6 +391,41 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const taskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line))
     assert.equal(taskCalls.filter(argv=>argv[1]==='task-submit'&&argv[3]===lostProposal).length,1)
     assert(!JSON.stringify(taskCalls).includes('read only'))
+    assert(!(await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_submit_selected'))
+    const selectedArgs={project_id:ordinaryId,operation_id:selectedOperation,goal:'selected read-only',settings:selectedSettings}
+    assert.equal((await tool('control_task_submit_selected',selectedArgs)).rpcError,-32602)
+    await writeFile(join(root,'owner-selected-seed'),'explicit selected opt-in')
+    const selectedInventory=(await tool('project_inventory')).value
+    assert.equal(selectedInventory.ordinary_task_selected_scope_allowed,true)
+    assert.equal(selectedInventory.ordinary_route_catalog.selection_available,true)
+    assert((await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_submit_selected'))
+    assert.equal((await tool('control_task_submit_selected',{...selectedArgs,settings:{...selectedSettings,model:'paid'}})).rpcError,-32602)
+    const staleSelected=(await tool('control_task_submit_selected',{...selectedArgs,settings:{...selectedSettings,revision:selectedLost}})).value
+    assert.equal(staleSelected.error,'task_settings_not_available')
+    const selected=(await tool('control_task_submit_selected',selectedArgs)).value
+    assert.equal(selected.state,'pending')
+    assert.equal(selected.effective_settings.model,selectedSettings.model)
+    assert.equal(selected.effective_settings.route_id,selectedSettings.route_id)
+    assert.match(selected.settings_digest,/^[0-9a-f]{64}$/)
+    const selectedStatus=(await tool('control_task_status',{project_id:ordinaryId,operation_id:selectedOperation})).value
+    assert.deepEqual(selectedStatus,{...selected,state:'admitted',execution_state:'queued',
+      chat_id:'local-assistant-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      task_id:'local-assistant-task-selected-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'})
+    await writeFile(join(root,'selected-legacy-shape'),'legacy downgrade fixture')
+    assert.equal((await tool('control_task_status',{project_id:ordinaryId,operation_id:selectedOperation})).isError,true)
+    await rm(join(root,'selected-legacy-shape'))
+    const selectedUnknown=(await tool('control_task_submit_selected',{...selectedArgs,operation_id:selectedLost})).value
+    assert.equal(selectedUnknown.outcome,'unconfirmed')
+    assert.equal(selectedUnknown.next,'control_task_status')
+    await rm(join(root,'owner-selected-seed'))
+    assert.equal((await tool('control_task_submit_selected',selectedArgs)).value.error,'task_settings_not_available')
+    assert(!(await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_submit_selected'))
+    assert.equal((await tool('control_task_status',{project_id:ordinaryId,operation_id:selectedLost})).value.state,'pending')
+    const finalSelectedCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line))
+    assert.equal(finalSelectedCalls.filter(argv=>argv[1]==='task-submit-selected'&&argv[3]===selectedOperation).length,1)
+    assert.equal(finalSelectedCalls.filter(argv=>argv[1]==='task-submit-selected'&&argv[3]===selectedLost).length,1)
+    assert(!JSON.stringify(finalSelectedCalls).includes('qwen/qwen4-35b'))
+
     assert.equal((await tool('update_request',{operation_id:proposal,action:'apply'})).rpcError,-32602)
     assert.equal((await tool('update_request',{operation_id:proposal,action:'check',project_id:'other-project'})).rpcError,-32602)
     assert.equal((await tool('update_request',{operation_id:proposal,action:'check'})).isError,true)

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { ChatStore, HIVE_SYSTEM_CHAT_ID, MAX_CHATS_PER_WORKSPACE, ownerOrdinaryChatIds, titleFromPrompt } from '../src/main/chat-store'
 import { shellProjectId } from '../src/main/workspace-store'
+import { parseSelectedOrdinaryReservation } from '../src/main/selected-ordinary-seed'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 /**
@@ -52,6 +53,47 @@ describe('chat store', () => {
     const target={chatId:seed.chatId,taskId:seed.taskId,clientMessageId:seed.clientMessageId,workspacePath:seed.workspacePath,...authority}
     return {path,store,seed,authority,target}
   }
+
+  it('persists exact selected session and private digest before owner acknowledgement, never a legacy disposable marker',async()=>{
+    const settings={route_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default'}
+    const digest=createHash('sha256').update(JSON.stringify(settings),'utf8').digest('hex')
+    const selected=parseSelectedOrdinaryReservation(settings,digest)!
+    for(const outcome of ['admitted','unknown','rejected'] as const) {
+      const f=disposableFixture()
+      const selectedSeed={...f.seed,taskId:f.seed.taskId.replace('local-assistant-task-','local-assistant-task-selected-'),
+        clientMessageId:f.seed.clientMessageId.replace('local-assistant-message-','local-assistant-message-selected-')}
+      expect(await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority,selected)).toBe('reservation_failed')
+      expect(await f.store.withOrdinaryReservation(selectedSeed,async()=> 'admitted',f.authority)).toBe('reservation_failed')
+      expect(ownerOrdinaryChatIds(selectedSeed.taskId,selectedSeed.clientMessageId)).toEqual([selectedSeed.chatId])
+      expect(await f.store.withOrdinaryReservation(selectedSeed,async()=>{
+        const pending=JSON.parse(readFileSync(f.path,'utf8'))
+        expect(pending.selectedOrdinaryReservations).toHaveLength(1)
+        expect(pending.selectedOrdinaryReservations[0]).toMatchObject({settingsDigest:digest,chatId:f.seed.chatId,taskId:selectedSeed.taskId,clientMessageId:selectedSeed.clientMessageId})
+        expect(pending.disposableOrdinarySeeds).toBeUndefined()
+        expect(pending.chats[0].session).toEqual({provider:'openai_compatible',profileId:'rout',model:'qwen/qwen4-35b',
+          permissionMode:'read_only',isolationMode:'shared_workspace'})
+        return outcome
+      },f.authority,selected)).toBe(outcome)
+      const doc=JSON.parse(readFileSync(f.path,'utf8'))
+      expect(doc.disposableOrdinarySeeds).toBeUndefined()
+      const reopened=newStore(f.path)
+      expect(await reopened.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+      if(outcome==='rejected') {
+        expect(doc.selectedOrdinaryReservations).toBeUndefined()
+        expect(doc.chats).toEqual([])
+      } else {
+        expect(doc.selectedOrdinaryReservations).toHaveLength(1)
+        const row=await reopened.open(f.seed.chatId)
+        expect(row?.session?.model).toBe('qwen/qwen4-35b')
+        expect(JSON.stringify(row)).not.toContain(digest)
+        expect(JSON.stringify(await reopened.listAll())).not.toContain(digest)
+        expect(await reopened.withOrdinaryReservation(selectedSeed,async()=> 'admitted',f.authority,selected)).toBe('reservation_failed')
+        await reopened.withOrdinaryManualMutation([f.seed.chatId],()=>true)
+        expect(JSON.parse(readFileSync(f.path,'utf8')).selectedOrdinaryReservations).toBeUndefined()
+      }
+    }
+  })
 
   it('creates a main-private exact disposable seed only on definite trusted admission',async()=>{
     const f=disposableFixture()

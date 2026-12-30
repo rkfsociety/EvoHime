@@ -24,6 +24,7 @@ export { HIVE_SYSTEM_CHAT_ID }
 
 import { normalizeWorkspacePath, shellProjectId } from './workspace-store'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
+import { parseSelectedOrdinaryReservation, selectedOrdinarySession, type SelectedOrdinaryReservation } from './selected-ordinary-seed'
 
 /**
  * Conversations of the shell, grouped by workspace.
@@ -47,6 +48,8 @@ interface StoredDocument {
   readonly disposableOrdinarySeeds?: readonly DisposableOrdinarySeed[]
   readonly disposableDeletionTombstones?: readonly DisposableDeletionTombstone[]
   readonly signedOrdinaryLineages?: readonly SignedOrdinaryLineage[]
+  /** Main-private reservation evidence, never authority for legacy lifecycle or followup. */
+  readonly selectedOrdinaryReservations?: readonly SelectedSeedReservation[]
 }
 
 /** Exact admission receipt authority supplied only by the trusted owner lease. */
@@ -68,6 +71,7 @@ interface DisposableOrdinarySeed extends DisposableOrdinarySeedTarget {
   readonly createdMs: number
   readonly archived: boolean
 }
+type SelectedSeedReservation = DisposableOrdinarySeedTarget & SelectedOrdinaryReservation
 interface SignedOrdinaryLineage { readonly seed:DisposableOrdinarySeed; readonly chatDigest:string }
 interface DisposableDeletionTombstone extends DisposableOrdinarySeed { readonly operationId:string; readonly deletionGeneration:string }
 const MAX_DELETION_TOMBSTONES=4096
@@ -91,23 +95,26 @@ export function ownerOrdinaryChatIds(...identifiers: readonly string[]): readonl
   for (const id of identifiers) {
     const follow=/^local-assistant-(?:task|message)-followup-([0-9a-f-]{36})-([0-9a-f-]{36})$/.exec(id)
     if(follow&&OWNER_UUID.test(follow[1]!)&&OWNER_UUID.test(follow[2]!))result.add('local-assistant-chat-'+follow[1])
-    for (const prefix of ['local-assistant-chat-', 'local-assistant-task-', 'local-assistant-message-']) {
+    for (const prefix of ['local-assistant-chat-', 'local-assistant-task-', 'local-assistant-message-', 'local-assistant-task-selected-', 'local-assistant-message-selected-']) {
       if (ownerId(id, prefix)) result.add('local-assistant-chat-' + id.slice(prefix.length))
     }
   }
   return [...result]
 }
-function validDisposableTarget(value: unknown): value is DisposableOrdinarySeedTarget {
+function validOrdinaryTarget(value: unknown, selected: boolean): value is DisposableOrdinarySeedTarget {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const x = value as Record<string, unknown>
   return ownerId(x.connectionId, 'local-assistant-') && positive(x.grantRevision)
     && typeof x.projectId === 'string' && /^shell-project-[0-9a-f]{64}$/.test(x.projectId)
     && positive(x.projectVersion) && typeof x.identityDigest === 'string' && OWNER_DIGEST.test(x.identityDigest)
     && typeof x.promptDigest === 'string' && OWNER_DIGEST.test(x.promptDigest)
-    && ownerId(x.chatId, 'local-assistant-chat-') && x.taskId === x.chatId.replace('local-assistant-chat-', 'local-assistant-task-')
-    && x.clientMessageId === x.chatId.replace('local-assistant-chat-', 'local-assistant-message-')
+    && ownerId(x.chatId, 'local-assistant-chat-') && x.taskId === x.chatId.replace('local-assistant-chat-', selected ? 'local-assistant-task-selected-' : 'local-assistant-task-')
+    && x.clientMessageId === x.chatId.replace('local-assistant-chat-', selected ? 'local-assistant-message-selected-' : 'local-assistant-message-')
     && typeof x.workspacePath === 'string' && normalizeWorkspacePath(x.workspacePath) === x.workspacePath
     && shellProjectId(x.workspacePath) === x.projectId
+}
+function validDisposableTarget(value: unknown): value is DisposableOrdinarySeedTarget {
+  return validOrdinaryTarget(value,false)
 }
 function sameDisposableTarget(a: DisposableOrdinarySeedTarget, b: DisposableOrdinarySeedTarget): boolean {
   return a.connectionId === b.connectionId && a.grantRevision === b.grantRevision && a.projectId === b.projectId
@@ -135,6 +142,29 @@ function exactDisposableChat(seed: DisposableOrdinarySeed, chat: ChatRecord): bo
     && (chat.title === titleFromPrompt(message.prompt) || chat.title === titleFromPrompt(message.prompt).slice(0, MAX_TITLE_CHARS))
     && onlyReadOnly(chat.session) && defaultPresentation(chat.workbenchPresentation)
 }
+function privateSelectedSeed(value: unknown): SelectedSeedReservation | null {
+  if (!validOrdinaryTarget(value,true)) return null
+  const x = value as unknown as Record<string, unknown>
+  if (Object.keys(x).length !== 12) return null
+  const selection = parseSelectedOrdinaryReservation(x.settings,x.settingsDigest)
+  if (!selection) return null
+  return {...value,...selection}
+}
+
+function exactSelectedSeed(seed: SelectedSeedReservation, chat: ChatRecord): boolean {
+  const message = chat.messages[0]
+  const session = chat.session
+  const expected = selectedOrdinarySession(seed.settings)
+  return chat.id === seed.chatId && samePath(chat.workspacePath,seed.workspacePath)
+    && !chat.archived && !chat.automationScheduleId && !chat.automationRunId
+    && chat.taskIds.length === 1 && chat.taskIds[0] === seed.taskId
+    && chat.messages.length === 1 && message?.taskId === seed.taskId && message.clientMessageId === seed.clientMessageId
+    && createHash('sha256').update(message.prompt,'utf8').digest('hex') === seed.promptDigest
+    && !!session && Object.keys(session).length === Object.keys(expected).length
+    && session.provider === expected.provider && session.profileId === expected.profileId && session.model === expected.model
+    && session.permissionMode === expected.permissionMode && session.isolationMode === expected.isolationMode
+}
+
 function privateSeed(value: unknown): DisposableOrdinarySeed | null {
   if (!validDisposableTarget(value)) return null
   const x = value as unknown as Record<string, unknown>
@@ -360,14 +390,18 @@ export class ChatStore {
   async withOrdinaryReservation(
     seed: DelegatedChatSeed,
     acknowledge: () => Promise<'admitted' | 'rejected' | 'unknown'>,
-    authority?: OrdinarySeedAuthority
+    authority?: OrdinarySeedAuthority,
+    selected?: SelectedOrdinaryReservation
   ): Promise<'admitted' | 'rejected' | 'unknown' | 'chat_capacity' | 'reservation_failed'> {
     const { chatId, taskId, clientMessageId, prompt } = seed
     const workspacePath = normalizeChatWorkspacePath(seed.workspacePath)
-    if (!workspacePath || !/^local-assistant-chat-[0-9a-f-]{36}$/.test(chatId)
-      || taskId !== chatId.replace('local-assistant-chat-', 'local-assistant-task-')
-      || clientMessageId !== chatId.replace('local-assistant-chat-', 'local-assistant-message-')
+    if (!workspacePath || (selected ? !ownerId(chatId,'local-assistant-chat-') : !/^local-assistant-chat-[0-9a-f-]{36}$/.test(chatId))
+      || taskId !== chatId.replace('local-assistant-chat-', selected ? 'local-assistant-task-selected-' : 'local-assistant-task-')
+      || clientMessageId !== chatId.replace('local-assistant-chat-', selected ? 'local-assistant-message-selected-' : 'local-assistant-message-')
       || !prompt.trim() || prompt.length > MAX_PROMPT_CHARS || prompt.includes('\0')) return 'reservation_failed'
+    const selectedMarker = selected && authority
+      ? privateSelectedSeed({...authority,chatId,taskId,clientMessageId,workspacePath,...selected}) : null
+    if (selected && !selectedMarker) return 'reservation_failed'
     return this.mutate(async () => {
       const doc=await this.read()
       const current=doc.chats
@@ -379,13 +413,14 @@ export class ChatStore {
       const chat: ChatRecord = {
         id: chatId, workspacePath, title: titleFromPrompt(prompt), createdMs: atMs, updatedMs: atMs,
         taskIds: [taskId], messages: [{ taskId, clientMessageId, prompt, atMs }],
-        workbenchPresentation: DEFAULT_WORKBENCH, session: { permissionMode: 'read_only' }
+        workbenchPresentation: DEFAULT_WORKBENCH, session: selectedMarker ? selectedOrdinarySession(selectedMarker.settings) : { permissionMode: 'read_only' }
       }
-      await this.write({ chats: [chat, ...current] })
+      if (selectedMarker && !exactSelectedSeed(selectedMarker,chat)) return 'reservation_failed'
+      await this.write({ chats: [chat, ...current] }, [], undefined, undefined, undefined, selectedMarker ?? undefined)
       let outcome: 'admitted' | 'rejected' | 'unknown'
       try { outcome = await acknowledge() } catch { outcome = 'unknown' }
       if (outcome === 'rejected') await this.write({ chats: current })
-      if (outcome === 'admitted' && authority) {
+      if (outcome === 'admitted' && authority && !selectedMarker) {
         const disposable = {...authority, chatId, taskId, clientMessageId, workspacePath, createdMs:atMs, archived:false}
         if (privateSeed(disposable) && exactDisposableChat(disposable,chat)) {
           // Admission is already durable in Core. A failed marker write must
@@ -489,7 +524,8 @@ export class ChatStore {
         // never launch or resume from an archived disposable conversation.
         throw new ChatStoreError('write-failed','Archived ordinary chat.')
       }
-      if (document.disposableOrdinarySeeds?.some(seed=>ids.includes(seed.chatId))||document.signedOrdinaryLineages?.some(l=>ids.includes(l.seed.chatId))) {
+      if (document.disposableOrdinarySeeds?.some(seed=>ids.includes(seed.chatId))||document.signedOrdinaryLineages?.some(l=>ids.includes(l.seed.chatId))
+        || document.selectedOrdinaryReservations?.some(seed=>ids.includes(seed.chatId))) {
         await this.write({chats:document.chats},ids)
       }
       return dispatch()
@@ -996,7 +1032,12 @@ export class ChatStore {
         &&onlyReadOnly(raw.session)&&defaultPresentation(raw.workbenchPresentation)&&exactSignedLineage(l,rows[0]!))lineages.push(l)
     }
     const uniqueLineages=lineages.filter(l=>lineages.filter(other=>other.seed.chatId===l.seed.chatId).length===1)
-    return {chats:merged,...(uniqueLineages.length?{signedOrdinaryLineages:uniqueLineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(unique.length?{disposableDeletionTombstones:unique}:{})}
+    const rawSelected = parsedDocument.version === STORE_VERSION && Array.isArray(parsedDocument.selectedOrdinaryReservations)
+      && parsedDocument.selectedOrdinaryReservations.length <= list.length ? parsedDocument.selectedOrdinaryReservations : []
+    const selectedRows = rawSelected.map(privateSelectedSeed).filter((seed):seed is SelectedSeedReservation => seed !== null)
+    const selected = selectedRows.filter(seed => selectedRows.filter(other => other.chatId === seed.chatId).length === 1
+      && merged.filter(chat => exactSelectedSeed(seed,chat)).length === 1)
+    return {chats:merged,...(selected.length?{selectedOrdinaryReservations:selected}:{}),...(uniqueLineages.length?{signedOrdinaryLineages:uniqueLineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(unique.length?{disposableDeletionTombstones:unique}:{})}
   }
 
   private async readWorkbenchPresentations(): Promise<Record<string, WorkbenchPresentation> | null> {
@@ -1031,7 +1072,7 @@ export class ChatStore {
     }
   }
 
-  private write(document: StoredDocument, retired: readonly string[] = [], added?: DisposableOrdinarySeed, deleted?:DisposableDeletionTombstone,lineage?:SignedOrdinaryLineage): Promise<void> {
+  private write(document: StoredDocument, retired: readonly string[] = [], added?: DisposableOrdinarySeed, deleted?:DisposableDeletionTombstone,lineage?:SignedOrdinaryLineage, selected?:SelectedSeedReservation): Promise<void> {
     // Publish the new snapshot only after the atomic replacement succeeds.
     // A rejected write must not make an unsaved mutation visible to later reads.
     const operation = this.writeQueue.then(async () => {
@@ -1043,7 +1084,9 @@ export class ChatStore {
       })
       const tombstones=[...(this.cached?.disposableDeletionTombstones??[]),...(deleted?[deleted]:[])]
       const lineages=[...(this.cached?.signedOrdinaryLineages??[]).filter(l=>!retired.includes(l.seed.chatId)&&l.seed.chatId!==lineage?.seed.chatId),...(lineage?[lineage]:[])].filter(l=>document.chats.filter(c=>exactSignedLineage(l,c)).length===1)
-      const normalized:StoredDocument={chats:document.chats,...(lineages.length?{signedOrdinaryLineages:lineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(tombstones.length?{disposableDeletionTombstones:tombstones}:{})}
+      const selectedReservations=[...(this.cached?.selectedOrdinaryReservations??[]).filter(seed=>!retired.includes(seed.chatId)&&seed.chatId!==selected?.chatId),
+        ...(selected?[selected]:[])].filter(seed=>document.chats.filter(chat=>exactSelectedSeed(seed,chat)).length===1)
+      const normalized:StoredDocument={chats:document.chats,...(selectedReservations.length?{selectedOrdinaryReservations:selectedReservations}:{}),...(lineages.length?{signedOrdinaryLineages:lineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(tombstones.length?{disposableDeletionTombstones:tombstones}:{})}
       await this.writeOnce(normalized)
       this.cached = normalized
     })

@@ -129,14 +129,14 @@ function signedSeedTask(chatId: string | null): string | null {
 function belongsToSignedChat(chatId: string, taskId: string): boolean {
   const seed = signedSeedTask(chatId)
   if (seed === null) return false
-  if (taskId === seed) return true
+  if (taskId === seed || taskId === seed.replace('local-assistant-task-','local-assistant-task-selected-')) return true
   const prefix = 'local-assistant-task-followup-' + chatId.slice('local-assistant-chat-'.length) + '-'
   return taskId.startsWith(prefix) && QUEUE_UUID.test(taskId.slice(prefix.length))
 }
 
 /** Select an executing signed turn only from that conversation's exact durable
  * lifecycle, not from another runtime event or the last message's task id.
- * The original seed has an exact legacy id for older Core compatibility. */
+ * Selected seeds use a distinct exact id; only legacy seeds can use the older Core fallback. */
 export function signedChatTurnState(chatId: string | null, log: ConversationProjectionState | null, events: readonly CoreEvent[]): SignedChatTurnState {
   const turns = new Map<string, SignedTurnPhase>()
   const queue = new Map<string, QueueStatus>()
@@ -156,7 +156,7 @@ export function signedChatTurnState(chatId: string | null, log: ConversationProj
   }
   // Legacy Core may not yet have hydrated the durable seed lifecycle. Only
   // the exact original seed is eligible for this fallback; never a followup.
-  if (!turns.has(seed) && ![...turns.entries()].some(([id,phase]) => id !== seed && phase === 'running')) {
+  if (!turns.has(seed) && !turns.has(seed.replace('local-assistant-task-','local-assistant-task-selected-')) && ![...turns.entries()].some(([id,phase]) => id !== seed && phase === 'running')) {
     const seedEvents = events.filter(event => event.taskId === seed)
     if (seedEvents.some(event => ['task.completed','task.failed','task.stopped'].includes(event.eventType))) turns.set(seed,'terminal')
     else if (seedEvents.some(event => event.eventType === 'task.started')) turns.set(seed,'running')
