@@ -185,6 +185,7 @@ describe('pulse frame scheduler', () => {
     expect(reduced).toBe(orbitTime)
     expect(advanceCosmicTime(reduced, .1, true)).toBeGreaterThan(reduced)
   })
+
 })
 
 describe('decorative cosmic background', () => {
@@ -364,7 +365,10 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(scene.getAttribute('data-map-style')).toBe('project-network')
     expect(scene.getAttribute('data-status')).toBe('observing')
     expect(screen.getByTestId('hive-city-canvas')).toBeTruthy()
-    expect(screen.getByTestId('hive-map-loading')).toBeTruthy()
+    const loading = screen.getByTestId('hive-map-loading')
+    expect(loading.textContent).toBe('Сканирование карты…')
+    expect(loading.getAttribute('title')).toBe('Сканирование карты проекта…')
+    expect(loading.getAttribute('aria-label')).toBe('Сканирование карты проекта…')
 
     rerender(<HivePulseScene status="active" />)
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-status')).toBe('active')
@@ -520,6 +524,60 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
           ...city.agents.map(agent => ({ x: agent.x, y: agent.y, radius: 46 })),
           { x: city.centerX, y: city.centerY, radius: city.queenRadius + 18 }
         ])
+        const left = Math.min(...extents.map(item => width / 2 + (item.x - camera.x) * camera.zoom - item.radius * camera.zoom))
+        const right = Math.max(...extents.map(item => width / 2 + (item.x - camera.x) * camera.zoom + item.radius * camera.zoom))
+        const top = Math.min(...extents.map(item => height / 2 + (item.y - camera.y) * camera.zoom - item.radius * camera.zoom))
+        const bottom = Math.max(...extents.map(item => height / 2 + (item.y - camera.y) * camera.zoom + item.radius * camera.zoom))
+        expect(left).toBeGreaterThanOrEqual(width * .1 - 1)
+        expect(width - right).toBeGreaterThanOrEqual(width * .1 - 1)
+        expect(top).toBeGreaterThanOrEqual(height * .1 - 1)
+        expect(height - bottom).toBeGreaterThanOrEqual(height * .1 - 1)
+      }
+    }
+  })
+
+  it('keeps dense multi-project planet and label bounds apart through independent orbital phases', () => {
+    const world = buildHoneycombStudioWorld({
+      scenario: 'large', stage: 'pipeline', paused: true, primaryProjectConfigured: true,
+      projectCount: 3, agentCount: 64, remodelSeed: 7
+    })
+    const layout = buildPulseLayout(world, true, true, true, 1280 / 1032, true)
+    const cities = [layout.primary, ...layout.secondary]
+    expect(cities.length).toBeGreaterThan(1)
+    expect(cities.some(city => city.clusters.length >= 6)).toBe(true)
+    const phaseCity = cities.find(city => new Set(city.clusters.map(cluster =>
+      Math.round(Math.hypot((cluster.x - city.centerX) / (city.orbitStretch?.x ?? 1),
+        (cluster.y - city.centerY) / (city.orbitStretch?.y ?? 1)))).size > 1)
+    expect(phaseCity).toBeDefined()
+    const phaseStart = phaseCity!.clusters.map(cluster => cluster.angle)
+    const phaseTurn = rotateCosmicSectors(phaseCity!, Math.PI / 4)
+    expect(new Set(phaseTurn.clusters.map((cluster, index) =>
+      Math.round((cluster.angle - phaseStart[index]!) * 1e6) / 1e6)).size).toBeGreaterThan(1)
+    const safeLimits = new Map(cities.map(city => [city.city.id, pulseCitySafePlanetRadius(city)]))
+
+    for (let phaseIndex = 0; phaseIndex < 64; phaseIndex += 1) {
+      const phase = phaseIndex * Math.PI / 32
+      for (const city of cities) {
+        const turned = rotateCosmicSectors(city, phase)
+        const extent = (cluster: (typeof city.clusters)[number]): number =>
+          pulseClusterFitExtent(cluster, safeLimits.get(city.city.id)!)
+        for (let left = 0; left < turned.clusters.length; left += 1) {
+          const a = turned.clusters[left]!
+          for (const b of turned.clusters.slice(left + 1)) {
+            expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(extent(a) + extent(b))
+          }
+        }
+      }
+    }
+
+    const fitViewports = [[1280, 1032], [1440, 900], [900, 720], [640, 720]] as const
+    for (const [width, height] of fitViewports) {
+      const camera = fitPulseLayoutCamera(layout, width, height, overviewSceneInsets(width, height), undefined, true, true)
+      for (let phaseIndex = 0; phaseIndex < 8; phaseIndex += 1) {
+        const turnedCities = cities.map(city => rotateCosmicSectors(city, phaseIndex * Math.PI / 4))
+        const extents = turnedCities.flatMap(city => city.clusters.map(cluster => ({
+          x: cluster.x, y: cluster.y, radius: pulseClusterFitExtent(cluster, safeLimits.get(city.city.id)!)
+        })))
         const left = Math.min(...extents.map(item => width / 2 + (item.x - camera.x) * camera.zoom - item.radius * camera.zoom))
         const right = Math.max(...extents.map(item => width / 2 + (item.x - camera.x) * camera.zoom + item.radius * camera.zoom))
         const top = Math.min(...extents.map(item => height / 2 + (item.y - camera.y) * camera.zoom - item.radius * camera.zoom))
@@ -798,15 +856,21 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     )
 
     expect(screen.getByTestId('hive-active-work-status').textContent).toContain('Агенты выполняют задачи')
-    expect(screen.getByTestId('hive-observation-waiting-status').textContent).toContain('Фоновое наблюдение ждёт лимита')
+    const limit = screen.getByTestId('hive-observation-waiting-status')
+    expect(limit.textContent).toBe('Ожидание лимита')
+    expect(limit.getAttribute('title')).toBe('Фоновое наблюдение ждёт лимита')
+    expect(limit.getAttribute('aria-label')).toBe('Фоновое наблюдение ждёт лимита')
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
-  it('renders actual partial modules on a cold empty city and labels incomplete counts', () => {
+  it.each([
+    ['partial', 'Неполная карта', 'Сканирование неполное; счётчики могут быть неполными'],
+    ['stale', 'Карта устарела', 'Показана последняя доступная карта; данные могли измениться']
+  ] as const)('renders actual %s modules on a cold empty city with compact status', (status, label, detail) => {
     render(
       <HivePulseScene status="active" mapAvailability="available" projectMap={{
         id: 'capital-evohime', name: 'fixture', role: 'capital', source: 'live_workspace',
-        status: 'partial', reason: 'scan_timeout', ecosystem: 'rust',
+        status, reason: 'scan_timeout', ecosystem: 'rust',
         structure_hash: 'a', revision_hash: 'b', accent_hue: 200,
         districts: [{ id: 'core', label: 'Core', kind: 'core' }],
         buildings: [{ id: 'crate', name: 'crate', district_id: 'core', kind: 'library',
@@ -816,8 +880,9 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     )
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-project-building-count')).toBe('1')
     const partial = screen.getByTestId('hive-map-partial')
-    expect(partial.textContent).toContain('Сканирование неполное')
-    expect(partial.getAttribute('title')).toBe('Сканирование неполное; счётчики могут быть неполными')
+    expect(partial.textContent).toBe(label)
+    expect(partial.getAttribute('title')).toBe(detail)
+    expect(partial.getAttribute('aria-label')).toBe(detail)
     expect(partial.tabIndex).toBe(0)
     expect(screen.queryByTestId('hive-map-unavailable')).toBeNull()
   })
@@ -831,7 +896,10 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       />
     )
 
-    expect(screen.getByTestId('hive-map-unavailable')).toBeTruthy()
+    const unavailable = screen.getByTestId('hive-map-unavailable')
+    expect(unavailable.textContent).toBe('Карта недоступна')
+    expect(unavailable.getAttribute('title')).toBe('Карта проекта недоступна')
+    expect(unavailable.getAttribute('aria-label')).toBe('Карта проекта недоступна')
     expect(screen.getByTestId('hive-active-work-status').textContent).toContain('Агенты выполняют задачи')
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-visible-active-agents')).toBe('1')
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
@@ -867,7 +935,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-visible-active-agents')).toBe('1')
   })
 
-  it('shows the pause badge and stops journeys when the hive is paused', () => {
+  it('stops journeys without a redundant lower pause badge when the hive is paused', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: true,
@@ -877,12 +945,18 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       remodelSeed: 0
     })
 
-    render(<HivePulseScene status="disabled" world={world} />)
-    expect(screen.getByTestId('hive-pulse-paused')).toBeTruthy()
+    const { rerender } = render(<HivePulseScene status="disabled" world={world} />)
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-paused')).toBe('true')
+    expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
+    expect(document.querySelector('.hive-city-scene__status-badges')).toBeNull()
 
     const state = createPulseJourneyState()
     expect(stepForSec(state, world, 5)).toHaveLength(0)
     expect(state.journeys.size).toBe(0)
+
+    rerender(<HivePulseScene status="idle" world={{ ...world, paused: false }} overview activeAgentsOnly activeAgents={[]} />)
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-paused')).toBe('false')
+    expect(document.querySelector('.hive-city-scene__status-badges')).toBeNull()
   })
 })
 

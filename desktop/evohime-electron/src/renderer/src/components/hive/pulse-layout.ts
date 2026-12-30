@@ -597,11 +597,11 @@ export function buildPrimaryPulseLayout(
       const radii = chunk.map(blockRadius)
       const maxRadius = Math.max(...radii, 32)
       const step = Math.PI * 2 / chunk.length
-      let ringRadius = previousOuter + maxRadius + 30
+      let ringRadius = previousOuter + maxRadius + 60
       for (let a = 0; a < radii.length; a += 1) {
         for (let b = a + 1; b < radii.length; b += 1) {
           const chord = 2 * Math.sin((b - a) * step / 2)
-          if (chord > 0) ringRadius = Math.max(ringRadius, (radii[a]! + radii[b]! + 32) / chord)
+          if (chord > 0) ringRadius = Math.max(ringRadius, (radii[a]! + radii[b]! + 60) / chord)
         }
       }
       chunk.forEach((group, index) => {

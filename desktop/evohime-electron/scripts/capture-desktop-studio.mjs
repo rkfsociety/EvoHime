@@ -312,7 +312,8 @@ async function verifyStableHiveLayout(page, width, height, exerciseRateLimit = f
     await page.getByRole('checkbox', { name: 'Лимит RPM (симуляция)' }).check()
     await page.getByRole('button', { name: 'Скрыть пульт' }).click()
     await page.locator('.hive-work-notices').getByText(/лимит запросов за минуту достигнут/).waitFor({ state: 'visible' })
-    await page.getByTestId('hive-pulse-paused').waitFor({ state: 'visible' })
+    await page.locator('[data-testid="hive-city-scene"][data-paused="true"]').waitFor({ state: 'visible' })
+    if (await page.getByTestId('hive-pulse-paused').count()) throw new Error('Redundant lower pause badge is visible')
     await page.waitForTimeout(180)
     check(await read(), 'RPM cooldown')
     await snapshot(page, 'hive-stable-rpm-wide', width, height)
@@ -772,6 +773,74 @@ async function captureHiveSettings(page, width, height) {
   await dialog.waitFor({ state: 'hidden' })
 }
 
+// Production TaskTimeline/ProjectSidebar, with six synthetic chats. Geometry
+// is measured in Chromium; do not infer welcome height from the window size.
+async function captureChatWelcome(page, origin, width, height) {
+  stage = `chat welcome ${width}x${height}`
+  await page.setViewportSize({ width, height })
+  await page.goto(origin + '/chat-welcome-studio.html', { waitUntil: 'domcontentloaded' })
+  await page.waitForFunction(() => document.querySelectorAll('.chat--empty .home__chats > li').length === 5 &&
+    document.querySelectorAll('.chat-rail__project-chats .chats__item').length === 6 &&
+    !!document.querySelector('.chat--empty .composer__eva-stage .eva-companion--prominent'))
+  await page.evaluate(() => document.fonts.ready)
+  await page.waitForTimeout(300)
+  const layout = await page.locator('.chat--empty').evaluate(chat => {
+    const welcome = chat.querySelector('.chat__scroll')
+    const composer = chat.querySelector('.composer')
+    const suggestions = chat.querySelector('.home__section--suggestions')
+    const visible = node => !!node && node.getClientRects().length > 0 && node.getBoundingClientRect().height > 0
+    const bounds = node => node.getBoundingClientRect()
+    const inside = (node, parent) => visible(node) && bounds(node).top >= bounds(parent).top - 1 &&
+      bounds(node).bottom <= bounds(parent).bottom + 1 && bounds(node).left >= bounds(parent).left - 1 &&
+      bounds(node).right <= bounds(parent).right + 1
+    const rows = [...welcome.querySelectorAll('.home__chats > li')].filter(visible)
+    const items = [...welcome.querySelectorAll('.home__logo, .home__greeting, .home__subtitle, .home__section--recents, .home__chats > li')].filter(visible)
+    const editor = composer.querySelector('textarea')
+    const buttons = [...(suggestions?.querySelectorAll('button') ?? [])].filter(visible)
+    const header = [...welcome.querySelectorAll('.home__logo, .home__greeting, .home__subtitle, .home__section--recents')].filter(visible)
+    const ordered = header.every((node, index) => index === 0 || bounds(header[index - 1]).bottom <= bounds(node).top + 1) &&
+      rows.every((node, index) => index === 0 || bounds(rows[index - 1]).bottom <= bounds(node).top + 1)
+    return {
+      height: welcome.clientHeight, availableHeight: bounds(welcome).height, scrollHeight: welcome.scrollHeight, width: welcome.clientWidth, scrollWidth: welcome.scrollWidth,
+      outerHeight: chat.clientHeight, outerScrollHeight: chat.scrollHeight,
+      containerName: getComputedStyle(welcome).containerName,
+      loadedRows: welcome.querySelectorAll('.home__chats > li').length, visibleRows: rows.length,
+      sidebarRows: document.querySelectorAll('.chat-rail__project-chats .chats__item').length,
+      headingVisible: inside(welcome.querySelector('.home__logo'), welcome) &&
+        inside(welcome.querySelector('.home__greeting'), welcome) && inside(welcome.querySelector('.home__subtitle'), welcome),
+      welcomeFits: items.every(node => inside(node, welcome)), ordered,
+      composerFits: inside(composer, chat) && inside(editor, composer) && bounds(welcome).bottom <= bounds(composer).top + 1,
+      suggestionsFit: inside(suggestions, chat) && buttons.length === 4 && buttons.every(button => inside(button, suggestions)) &&
+        bounds(composer).bottom <= bounds(suggestions).top + 1
+    }
+  })
+  const expectedRows = layout.availableHeight <= 260 ? 0 : layout.availableHeight <= 310 ? 1 : layout.availableHeight <= 390 ? 2 :
+    layout.availableHeight <= 480 ? 3 : layout.availableHeight <= 570 ? 4 : 5
+  if (layout.containerName !== 'welcome-space' || layout.loadedRows !== 5 || layout.sidebarRows !== 6 ||
+      layout.visibleRows !== expectedRows || layout.scrollHeight > layout.height + 1 || layout.scrollWidth > layout.width + 1 ||
+      layout.outerScrollHeight > layout.outerHeight + 1 || !layout.headingVisible || !layout.welcomeFits || !layout.ordered ||
+      !layout.composerFits || !layout.suggestionsFit) {
+    throw new Error('Chat welcome should fit actual remaining area without scroll or overlap: ' + JSON.stringify(layout))
+  }
+  await snapshot(page, `chat-welcome-${width}x${height}`, width, height)
+  // The sixth chat is not duplicated on the start page but remains reachable
+  // in the actual ProjectSidebar. Opening it must restore ordinary history scroll.
+  if (width === 1280) {
+    await page.locator('.chat-rail__project-chats .chats__item').filter({ hasText: 'Архив работы над проектом' }).click()
+    const scroll = page.locator('.chat:not(.chat--empty) .chat__scroll')
+    await page.waitForFunction(() => {
+      const node = document.querySelector('.chat:not(.chat--empty) .chat__scroll')
+      return !!node && node.scrollHeight > node.clientHeight + 100
+    })
+    const historyScrolls = await scroll.evaluate(node => {
+      node.scrollTop = 100
+      return node.scrollTop > 0 && getComputedStyle(node).overflowY === 'auto' && getComputedStyle(node).containerName !== 'welcome-space'
+    })
+    if (!historyScrolls) throw new Error('Opening a sidebar-only chat lost native history scrolling')
+  }
+  console.info('Chat welcome layout: ' + JSON.stringify({ width, height, ...layout }))
+}
+
 async function captureGeneralSettings(page, origin, width, height) {
   stage = `general settings ${width}x${height}`
   await page.setViewportSize({ width, height })
@@ -896,6 +965,14 @@ try {
   await changeScenario(page, 'large', 5)
   await captureHive(page, 'hive-240-modules-wide', 1440, 900)
   await captureSceneEvidence(page, 'hive-240-modules-wide')
+  await captureHive(page, 'hive-240-modules-1280x1032', 1280, 1032)
+  await verifyHiveOverviewLayout(page, 1280, 1032, 5)
+  await captureHive(page, 'hive-240-modules-compact', 900, 720)
+  await verifyHiveOverviewLayout(page, 900, 720, 5)
+  await captureHive(page, 'hive-240-modules-narrow', 640, 720)
+  await verifyHiveOverviewLayout(page, 640, 720, 5)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByRole('button', { name: 'Вписать карту' }).click()
   await zoomHive(page, 'hive-240-modules-zoom', 1440, 900)
   await captureSceneEvidence(page, 'hive-240-modules-zoom')
   await page.getByRole('button', { name: 'Вписать карту' }).click()
@@ -940,6 +1017,9 @@ try {
     phaseProfile, closeUps }, null, 2) + '\n')
   await captureGeneralSettings(page, origin, 1440, 900)
   await captureGeneralSettings(page, origin, 900, 720)
+  await captureChatWelcome(page, origin, 1280, 1032)
+  await captureChatWelcome(page, origin, 900, 720)
+  await captureChatWelcome(page, origin, 1920, 1080)
 
   await page.setViewportSize({ width: 1240, height: 540 })
   for (const theme of ['dark', 'light']) {

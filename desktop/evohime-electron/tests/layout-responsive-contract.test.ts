@@ -114,7 +114,7 @@ describe('responsive shell layout contract', () => {
     expect(home).toContain('padding-bottom: 8px;')
     expect(home).toContain('overflow-y: auto;')
     expect(home).not.toMatch(/padding[^;]*vh/)
-    for (const declaration of ['display: flex;', 'flex-direction: column;', 'flex: 1 1 0;', 'min-height: 0;', 'margin-top: 0;', 'padding: 0;', 'overflow-y: auto;']) expect(scroll).toContain(declaration)
+    for (const declaration of ['container: welcome-space / size;', 'display: flex;', 'flex-direction: column;', 'flex: 1 1 0;', 'min-height: 0;', 'margin-top: 0;', 'padding: 0;', 'overflow-y: auto;']) expect(scroll).toContain(declaration)
     expect(welcome).toContain('flex: 0 0 auto;')
     expect(welcome).toContain('margin-block: auto;')
     expect(welcome).toContain('padding: 0 var(--chat-gutter) 4px;')
@@ -123,14 +123,16 @@ describe('responsive shell layout contract', () => {
     expect(composer).toContain('width: 100%;')
     expect(composer).toContain('margin-bottom: 0;')
     expect(interfaceFinish).toMatch(/\.chat--empty > \.home__section--suggestions,\s*\.chat--empty > \.composer__status \{[^}]*flex: 0 0 auto;/)
-    // Compress only optional art and recent rows using the actual chat
-    // container height; allow scrolling instead of clipping the editor
-    // only when the content really cannot fit.
+    // The flex remainder, not the entire empty-chat container, is the
+    // actual budget for optional art and recent rows. Tiny windows may
+    // still flow the editor and welcome in the outer scroll surface.
     for (const height of [900, 680, 520]) expect(interfaceFinish).toContain(`@container empty-chat (max-height: ${height}px)`)
+    for (const height of [570, 480, 390, 310, 260]) expect(interfaceFinish).toContain(`@container welcome-space (max-height: ${height}px)`)
+    expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 5) { display: none; }')
     expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 4) { display: none; }')
     expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 3) { display: none; }')
     expect(interfaceFinish).toContain('.chat--empty .home__chats > li:nth-child(n + 2) { display: none; }')
-    expect(interfaceFinish).toMatch(/@media \(max-height: 480px\), \(max-width: 700px\) and \(max-height: 600px\) \{\s*\.chat--empty \{ overflow-y: auto; \}\s*\.chat--empty \.chat__scroll \{ flex: 0 0 auto; overflow: visible; \}/)
+    expect(interfaceFinish).toMatch(/@media \(max-height: 480px\), \(max-width: 700px\) and \(max-height: 600px\) \{\s*\.chat--empty \{ overflow-y: auto; \}\s*\.chat--empty \.chat__scroll \{ container: none; flex: 0 0 auto; overflow: visible; \}/)
     expect(interfaceFinish).toContain('.chat--empty { padding-bottom: 4px; }')
     expect(interfaceFinish).not.toMatch(/\.chat--empty\s*\{[^}]*padding[^;]*vh/)
     expect(interfaceFinish).toContain('flex-direction: row;')

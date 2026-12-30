@@ -1,9 +1,10 @@
 // Локальный MCP-адаптер для подтверждённого владельцем канала Eva.
 // Только stdio: никакого сетевого listener, shell, сырых инструментов или ключей в аргументах.
 import { projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { loadLocalAssistantIdentity } from './local-assistant-credential.mjs'
 import { spawn } from 'node:child_process'
-import { isAbsolute, basename, dirname } from 'node:path'
+import { isAbsolute, basename, dirname, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { lstatSync } from 'node:fs'
 import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -15,46 +16,32 @@ const TIMEOUT_MS = 35_000
 // The Core shares a one-second admission gate across signed local calls.
 const SIGNED_CALL_GAP_MS = 1100
 const utf8 = new TextDecoder('utf-8', { fatal: true })
-const executable = process.argv[2]
-if (process.argv.length !== 3 || typeof executable !== 'string' || !isAbsolute(executable)
- || !/^eva(?:\.exe)?$/i.test(basename(executable))) {
-  process.stderr.write('Usage: node local-assistant-mcp.mjs <absolute path to installed eva.exe>\n')
-  process.exit(2)
-}
-try {
-  if (!lstatSync(executable).isFile()) throw new Error('not regular file')
-} catch {
-  process.stderr.write('Eva CLI is unavailable.\n')
-  process.exit(2)
-}
-const { privateKey, publicKey } = generateKeyPairSync('ed25519')
-const publicDer = publicKey.export({ type:'spki', format:'der' })
-const expectedPrefix = Buffer.from('302a300506032b6570032100','hex')
-if (publicDer.length !== 44 || !publicDer.subarray(0,12).equals(expectedPrefix)) {
-  process.stderr.write('Unexpected public key encoding.\n')
-  process.exit(2)
-}
-const publicBytes = publicDer.subarray(12)
-const publicHex = publicBytes.toString('hex')
-const fingerprint = createHash('sha256').update(publicBytes).digest('hex')
-const proposalIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const grantIdPattern = /^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const objectValue = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-let grantId = null
-let followupEnqueueAvailable = false
-let followupStatusAvailable = false
-let selectedSeedAvailable = false
-const appliedSnapshotViews=new Map()
-const snapshotOperations=new Map()
-const rememberBounded=(map,key,value)=>{ if(map.size>=64&&!map.has(key))map.delete(map.keys().next().value);map.set(key,value) }
+const profileIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-// Не пересылаем в дочерний процесс переменные провайдеров или dev-подмену
-// EVOHIME_LAUNCH_CONTEXT. CLI использует обычный контекст текущего Windows-владельца.
-const inheritedNames=new Set(['PATH','SYSTEMROOT','WINDIR','LOCALAPPDATA','APPDATA','USERPROFILE','TEMP','TMP'])
-const childEnv=Object.fromEntries(Object.entries(process.env).filter(([name])=>inheritedNames.has(name.toUpperCase())))
+export async function runMcpAdapter({ executable, profileId, credentialStore, input = process.stdin,
+  output = process.stdout, diagnostics = process.stderr, spawnProcess = spawn, env = process.env } = {}) {
+  if (typeof executable !== 'string' || !isAbsolute(executable) || !/^eva(?:\.exe)?$/i.test(basename(executable)) ||
+      typeof profileId !== 'string' || !profileIdPattern.test(profileId)) throw new Error('adapter_configuration_invalid')
+  try { if (!lstatSync(executable).isFile()) throw new Error('not regular file') }
+  catch { throw new Error('eva_cli_unavailable') }
+  const identity = await loadLocalAssistantIdentity(profileId, credentialStore)
+  const { privateKey, publicHex, fingerprint } = identity
+  const proposalIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const grantIdPattern = /^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const objectValue = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  let grantId = null
+  let followupEnqueueAvailable = false
+  let followupStatusAvailable = false
+  let selectedSeedAvailable = false
+  const appliedSnapshotViews=new Map()
+  const snapshotOperations=new Map()
+  const rememberBounded=(map,key,value)=>{ if(map.size>=64&&!map.has(key))map.delete(map.keys().next().value);map.set(key,value) }
 
-// A dedicated marker is emitted by the installed CLI only for an exact matched
-// negative Core response. Keep only a fixed allowlist; never export stderr.
+  // Не пересылаем в дочерний процесс переменные поставщиков или dev-подмену
+  // EVOHIME_LAUNCH_CONTEXT. CLI использует обычный контекст Windows-владельца.
+  const inheritedNames=new Set(['PATH','SYSTEMROOT','WINDIR','LOCALAPPDATA','APPDATA','USERPROFILE','TEMP','TMP'])
+  const childEnv=Object.fromEntries(Object.entries(env).filter(([name])=>inheritedNames.has(name.toUpperCase())))
+
 const followupCoreErrors=new Set(["permission_denied","invalid_request","revision_conflict","proof_rejected","connection_not_available","grant_not_active","invalid_grant_record","status_rate_limited","status_capacity","status_unavailable","project_not_available","operation_conflict","followup_authority_changed","owner_worker_unavailable","verified_free_route_unavailable","verified_free_refresh_not_authorized","verified_free_catalog_refresh_unverified","verified_free_task_authority_stale","verified_free_route_pin_rejected","task_runtime_unavailable","task_receipt_limit","task_queue_unavailable","task_request_not_available","chat_lifecycle_fenced","idempotency_conflict","storage_failed","conversation_accept_failed"])
 const ambiguousFollowupErrors=new Set(['storage_failed','conversation_accept_failed'])
 const followupMarkerPrefix='core_followup_rejected_'
@@ -74,7 +61,7 @@ function boundedFollowupMarker(bytes) {
 
 function runCli(args, secretInput) {
   return new Promise((resolve,reject) => {
-    const child = spawn(executable,args,{ cwd:dirname(executable), env:childEnv, shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'] })
+    const child = spawnProcess(executable,args,{ cwd:dirname(executable), env:childEnv, shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'] })
     let stdout = Buffer.alloc(0)
     const captureFollowup=args[0]==='bridge'&&['task-enqueue','task-queue-status'].includes(args[1])
     let boundedStderr=Buffer.alloc(0), stderrExceeded=false
@@ -127,6 +114,11 @@ const submitArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain proposal text, at most 2000 UTF-8 bytes. The local owner reviews it; no execution is triggered.'}},required:['proposal_id','goal'],additionalProperties:false}
 const lifecycleArgsSchema = {type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,
   action:{type:'string',enum:['pause','resume'],description:'Pause or resume the existing Hive project only.'}},required:['project_id','operation_id','action'],additionalProperties:false}
+const globalAutonomySchema={type:'object',properties:{operation_id:proposalIdSchema,
+  action:{type:'string',enum:['status','run','drain','stop'],description:'Read or change global Hive autonomy. stop is refused until durable idle evidence is available.'},
+  expected_settings_revision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER,
+    description:'Exact current global Hive settings revision. For the initial status read only, use 0 to request a signed read-current snapshot; then reuse the returned revision.'}},
+  required:['operation_id','action','expected_settings_revision'],additionalProperties:false}
 const ordinaryProjectSchema={type:'string',pattern:'^shell-project-[0-9a-f]{64}$',description:'Exact opaque ordinary-project ID returned by project_inventory.'}
 const ordinaryStatusSchema={type:'object',properties:{project_id:ordinaryProjectSchema,operation_id:proposalIdSchema},required:['project_id','operation_id'],additionalProperties:false}
 const ordinaryFixedSettings=Object.freeze({
@@ -186,6 +178,7 @@ const toolList = [
   {name:'submit_proposal',description:'Submit owner-reviewable text only if the owner explicitly enabled proposals for this grant. No task execution or permission changes. Specify project_id for full control; omit for fixed-project access. Keep the same ID and exact text if an uncertain result is retried.',inputSchema:submitArgsSchema},
   {name:'get_proposal_status',description:'Read the bounded status of one own proposal, only with the owner-approved proposal scope. Never returns the proposal text or logs. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
   {name:'hive_lifecycle',description:'Pause or resume the explicitly selected registered Hive project under the owner-approved full control scope. No new task creation, raw commands or settings outside that project. Reuse an operation_id only for the exact same project and action after an uncertain result.',inputSchema:lifecycleArgsSchema},
+  {name:'global_hive_autonomy',description:'Operate global Hive autonomy only with a separately owner-approved full-control grant capability. status reports live worker counts and explicit delivery evidence state; zero workers is not idle proof. run admits global autonomy; drain blocks new autonomous admissions while existing work completes. stop is refused until Core can provide revision-fenced durable idle evidence. Reuse operation_id only for the exact same action and settings revision.',inputSchema:globalAutonomySchema},
   {name:'control_task_submit',description:'Queue a bounded read-only ordinary task request on an exact registered Shell project, only with the explicit owner full-control grant. Pending is NOT execution; the local owner Shell must reserve and admit the request. Reuse the same operation_id and exact goal after uncertainty; query control_task_status first. Use project_inventory to check the fixed settings and grant scope; optional settings must exactly match that preflight. Custom provider/model/reasoning and writable mode are not supported. No command, raw history or approval override.',inputSchema:ordinarySubmitSchema},
   {name:'control_task_status',description:'Read only the safe receipt and execution status for this grant, exact ordinary project and operation UUID. No prompt, output, private history or paths. Admitted is queue admission; unknown is not success and must not trigger a new operation automatically.',inputSchema:ordinaryStatusSchema},
   {name:'project_inventory',description:'List Core-registered ordinary project metadata and fixed ordinary-task settings under full control. The task scope flag is not an admission promise; Shell membership and permission are rechecked on submission.',inputSchema:noArgsSchema},
@@ -201,9 +194,9 @@ const toolList = [
   {name:'chat_lifecycle_receipt',description:'Read the exact own chat lifecycle receipt only. No chat content or automatic retry.',inputSchema:chatLifecycleReceiptSchema},
   {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
 ]
-const write = value => process.stdout.write(JSON.stringify(value)+'\n')
+const write = value => output.write(JSON.stringify(value)+'\n')
 // Back-pressure avoids queuing unbounded output if the MCP host stops reading.
-const flushOutput = async () => { if (process.stdout.writableNeedDrain) await once(process.stdout,'drain') }
+const flushOutput = async () => { if (output.writableNeedDrain) await once(output,'drain') }
 const reply = (id,result) => write({jsonrpc:'2.0',id,result})
 const exposedTools=()=>[...toolList,...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
 function setSelectedSeedAvailable(available) {
@@ -254,6 +247,45 @@ function updateProjection(value,args) {
   } else if(value.state==='completed')throw new Error('local_bridge_invalid_response')
   return {schema_version:1,operation_id:value.operation_id,action:value.action,state:value.state,created_at_ms:value.created_at_ms,updated_at_ms:value.updated_at_ms,result}
 }
+function autonomyProjection(value,args) {
+  const validMode=['run','drain','stop']
+  if(!objectValue(value)||value.schema_version!==1||value.operation_id!==args.operation_id||value.action!==args.action)
+    throw new Error('local_bridge_invalid_response')
+  if(args.action==='status') {
+    const d=value.drain_observation
+    if(!objectValue(d)||!validMode.includes(value.mode)||!safeCount(value.settings_revision)||
+       (args.expected_settings_revision!==0&&value.settings_revision!==args.expected_settings_revision)||typeof value.autonomous_admission_enabled!=='boolean'||
+       typeof value.proactive_evolution_enabled!=='boolean'||typeof value.autonomous_admission_paused!=='boolean'||
+       !['not_draining','draining','unknown'].includes(d.state)||typeof d.idle_confirmed!=='boolean'||
+       !['settled','pending','unknown'].includes(d.delivery_status)||!safeCount(d.active_root_tasks)||
+       !safeCount(d.active_child_workers)||!safeCount(d.attention_observations)||d.evidence!=='coordinator_activity_only'||
+       (d.state==='unknown'&&d.delivery_status!=='unknown')||
+       (d.active_root_tasks===0&&d.active_child_workers===0&&(d.state!=='unknown'||d.delivery_status!=='unknown'))||d.idle_confirmed||
+       value.autonomous_admission_enabled!==(value.proactive_evolution_enabled&&!value.autonomous_admission_paused)||
+       value.mode!==(!value.proactive_evolution_enabled?'stop':value.autonomous_admission_paused?'drain':'run')||
+       (value.mode==='drain'&&d.state==='not_draining')||(value.mode!=='drain'&&d.state!=='not_draining'))
+      throw new Error('local_bridge_invalid_response')
+    return {schema_version:1,operation_id:args.operation_id,action:'status',mode:value.mode,settings_revision:value.settings_revision,
+      autonomous_admission_enabled:value.autonomous_admission_enabled,proactive_evolution_enabled:value.proactive_evolution_enabled,
+      autonomous_admission_paused:value.autonomous_admission_paused,drain_observation:{state:d.state,idle_confirmed:d.idle_confirmed,
+        active_root_tasks:d.active_root_tasks,active_child_workers:d.active_child_workers,attention_observations:d.attention_observations,
+        delivery_status:d.delivery_status,evidence:d.evidence}}
+  }
+  if(value.state!=='applied'||value.expected_settings_revision!==args.expected_settings_revision||
+     value.settings_revision!==args.expected_settings_revision+1||typeof value.replayed!=='boolean'||!objectValue(value.read_back)||
+     !safeCount(value.observed_at_ms)||!safeCount(value.settings_revision)||!safeCount(value.read_back.settings_revision)||
+     value.read_back.settings_revision<value.settings_revision||!validMode.includes(value.read_back.mode)||
+     typeof value.read_back.autonomous_admission_enabled!=='boolean'||typeof value.read_back.proactive_evolution_enabled!=='boolean'||
+     typeof value.read_back.autonomous_admission_paused!=='boolean'||
+     value.read_back.autonomous_admission_enabled!==(value.read_back.proactive_evolution_enabled&&!value.read_back.autonomous_admission_paused)||
+     value.read_back.mode!==(!value.read_back.proactive_evolution_enabled?'stop':value.read_back.autonomous_admission_paused?'drain':'run'))
+    throw new Error('local_bridge_invalid_response')
+  return {schema_version:1,operation_id:args.operation_id,action:args.action,state:'applied',
+    expected_settings_revision:value.expected_settings_revision,settings_revision:value.settings_revision,
+    observed_at_ms:value.observed_at_ms,replayed:value.replayed,read_back:{mode:value.read_back.mode,settings_revision:value.read_back.settings_revision,
+      autonomous_admission_enabled:value.read_back.autonomous_admission_enabled,proactive_evolution_enabled:value.read_back.proactive_evolution_enabled,
+      autonomous_admission_paused:value.read_back.autonomous_admission_paused}}
+}
 function snapshotProjection(value,operation,binding) {
   const region=binding.region??'appearance_theme_cards'
   const isWindow=region==='app_window'
@@ -268,10 +300,13 @@ function snapshotProjection(value,operation,binding) {
     if(!projected)throw new Error('local_bridge_invalid_response')
     return projected
   }
-  if(!exactKeys(value,['schema_version','operation_id','navigation_operation_id','view_generation','state','region']))
+  const diagnosticReasons=['window_precondition_rejected','renderer_attestation_rejected','presentation_changed','capture_failed','image_too_large']
+  const hasDiagnostic=Object.hasOwn(value,'diagnostic_reason')
+  if((hasDiagnostic&&(!['blocked','stale'].includes(value.state)||!diagnosticReasons.includes(value.diagnostic_reason)))
+    ||!exactKeys(value,['schema_version','operation_id','navigation_operation_id','view_generation','state','region',...(hasDiagnostic?['diagnostic_reason']:[])]))
     throw new Error('local_bridge_invalid_response')
   return resultText({schema_version:1,operation_id:operation,navigation_operation_id:expectedNav,view_generation:expectedGen,
-    state:value.state,region})
+    state:value.state,region,...(hasDiagnostic?{diagnostic_reason:value.diagnostic_reason}:{})})
 }
 function uiViewProjection(value,args) {
   const view=value.view, chatId=value.chat_id, generation=value.view_generation
@@ -585,6 +620,7 @@ async function handle(request) {
   const ordinarySubmit=name==='control_task_submit'||selectedSubmit
   const ordinaryTask=ordinarySubmit||name==='control_task_status'
   const lifecycle=name==='hive_lifecycle'
+  const globalAutonomy=name==='global_hive_autonomy'
   const updateRequest=name==='update_request'
   const updateControl=updateRequest||name==='update_receipt'
   const snapshotRequest=name==='ui_snapshot_request'
@@ -597,7 +633,7 @@ async function handle(request) {
   const scheduleControl=scheduleSet||name==='schedule_inventory'
   const snapshotHasNav=snapshotRequest&&objectValue(args)&&(Object.hasOwn(args,'navigation_operation_id')||Object.hasOwn(args,'view_generation'))
   const snapshotHasRegion=snapshotRequest&&objectValue(args)&&Object.hasOwn(args,'region')
-  const expected=followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:
+  const expected=followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:globalAutonomy?['operation_id','action','expected_settings_revision']:
     scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id',...(snapshotHasNav?['navigation_operation_id','view_generation']:[]),...(snapshotHasRegion?['region']:[])]:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
@@ -606,8 +642,9 @@ async function handle(request) {
   if(uiViewRequest&&objectValue(args)&&Object.hasOwn(args,'chat_id'))expected.push('chat_id')
   if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
       ((scheduleControl||lifecycle||ordinaryTask) && !targeted) ||
-      ((scheduleSet||lifecycle||ordinaryTask||updateControl||snapshotControl||uiViewControl||chatLifecycleControl||followupControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
+      ((scheduleSet||lifecycle||ordinaryTask||globalAutonomy||updateControl||snapshotControl||uiViewControl||chatLifecycleControl||followupControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
+      (globalAutonomy&&(!['status','run','drain','stop'].includes(args.action)||!safeCount(args.expected_settings_revision))) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
       (selectedSubmit&&(!explicitTaskSettings||!selectedSettingsValid(args.settings))) ||
@@ -645,6 +682,11 @@ async function handle(request) {
       return
     }
     if (!grantId) { reply(id,resultText({error:'request_pairing_first'},true)); return }
+    if(globalAutonomy) {
+      const result=await usingKey(['bridge','hive-autonomy',grantId,args.operation_id,args.action,String(args.expected_settings_revision)])
+      reply(id,resultText(autonomyProjection(result,args)))
+      return
+    }
     if (name==='hive_inventory') {
       reply(id,resultText(inventoryProjection(await usingKey(['bridge','inventory',grantId]))))
       return
@@ -789,14 +831,14 @@ async function handle(request) {
 }
 
 let pending=Buffer.alloc(0)
-for await (const chunk of process.stdin) {
+for await (const chunk of input) {
   if (pending.length+chunk.length>MAX_LINE*2) {
-    process.stderr.write('MCP request exceeds the bounded transport.\n'); process.exit(2)
+    diagnostics.write('MCP request exceeds the bounded transport.\n'); return
   }
   pending=Buffer.concat([pending,chunk])
   let index
   while ((index=pending.indexOf(10))>=0) {
-    if (index>MAX_LINE) { process.stderr.write('MCP line too large.\n'); process.exit(2) }
+    if (index>MAX_LINE) { diagnostics.write('MCP line too large.\n'); return }
     const bytes=pending.subarray(0,index)
     pending=pending.subarray(index+1)
     let request
@@ -808,5 +850,23 @@ for await (const chunk of process.stdin) {
     await handle(request)
     await flushOutput()
   }
-  if (pending.length>MAX_LINE) { process.stderr.write('MCP line too large.\n'); process.exit(2) }
+  if (pending.length>MAX_LINE) { diagnostics.write('MCP line too large.\n'); return }
 }
+}
+
+async function main() {
+  if (process.argv.length !== 4) {
+    process.stderr.write('Usage: node local-assistant-mcp.mjs <absolute path to installed eva.exe> <client profile UUID v4>\n')
+    process.exitCode = 2
+    return
+  }
+  try { await runMcpAdapter({ executable: process.argv[2], profileId: process.argv[3] }) }
+  catch (failure) {
+    if (failure?.message === 'eva_cli_unavailable') process.stderr.write('Eva CLI is unavailable.\n')
+    else if (failure?.message === 'adapter_configuration_invalid') process.stderr.write('Invalid MCP client profile. Use a unique lowercase UUID v4.\n')
+    else process.stderr.write('Secure local identity unavailable. Check Windows Credential Manager, then restart and request pairing again.\n')
+    process.exitCode = 2
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main()

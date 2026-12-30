@@ -145,6 +145,27 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeHiveAutonomy {
+            connection_id,
+            operation_id,
+            action,
+            expected_settings_revision,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_hive_autonomy(
+                        &connection_id,
+                        &key,
+                        &operation_id,
+                        &action,
+                        expected_settings_revision,
+                    )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeTaskSubmit {
             connection_id,
             project_id,

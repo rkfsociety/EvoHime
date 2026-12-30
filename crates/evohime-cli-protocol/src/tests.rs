@@ -860,6 +860,133 @@ async fn full_hive_status_and_proposal_operations_sign_the_exact_project_target(
     server.await.unwrap();
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn global_hive_autonomy_signs_expected_revision_and_checks_typed_drain_receipt() {
+    use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+    use serde_json::json;
+    let context = session::LaunchContext::generate(String::new(), String::new(), 1).unwrap();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let private_hex = hex::encode(pkcs8.as_ref());
+    let keypair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let public = keypair.public_key().as_ref().to_vec();
+    let connection = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let ids = [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    ];
+    let (client_stream, server_stream) = duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let (mut reader, mut writer) = tokio::io::split(server_stream);
+        transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+            .await
+            .unwrap();
+        let data = transport::read_frame(&mut reader).await.unwrap();
+        let handshake_envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+        let Some(generated::command_envelope::Command::Handshake(handshake)) =
+            handshake_envelope.command
+        else {
+            panic!("handshake")
+        };
+        transport::write_frame(&mut writer, &ready_event(2).encode_to_vec())
+            .await
+            .unwrap();
+        for (index, action) in ["status", "drain"].into_iter().enumerate() {
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let challenge_envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(challenge)) =
+                challenge_envelope.command
+            else {
+                panic!("challenge")
+            };
+            assert_eq!(challenge.operation, "local_bridge.challenge");
+            let nonce = hex::encode([u8::try_from(index + 1).unwrap(); 32]);
+            let reply = |request_id: &str, result: serde_json::Value| {
+                let mut event = ready_event(0);
+                event.event_type = "local_assistant_bridge.result".into();
+                event.event = None;
+                event.payload = serde_json::to_vec(
+                    &json!({"accepted":true,"request_id":request_id,"result":result}),
+                )
+                .unwrap();
+                event
+            };
+            transport::write_frame(
+                &mut writer,
+                &reply(
+                    &challenge_envelope.request_id,
+                    json!({"connection_id":connection,"version":3,"nonce":nonce}),
+                )
+                .encode_to_vec(),
+            )
+            .await
+            .unwrap();
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let call_envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) =
+                call_envelope.command
+            else {
+                panic!("autonomy call")
+            };
+            assert_eq!(call.operation, "local_bridge.hive_autonomy");
+            let payload: serde_json::Value = serde_json::from_slice(&call.payload).unwrap();
+            assert_eq!(payload["operation_id"], ids[index]);
+            assert_eq!(payload["action"], action);
+            let expected = 5;
+            assert_eq!(payload["expected_settings_revision"], expected);
+            let digest_input = format!("{action}\0{expected}");
+            let digest = hex::encode(
+                ring::digest::digest(&ring::digest::SHA256, digest_input.as_bytes()).as_ref(),
+            );
+            let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
+            let message = session::local_assistant_proposal_challenge_message(
+                connection,
+                &handshake.client_id,
+                3,
+                &call_envelope.request_id,
+                &nonce,
+                "local_bridge.hive_autonomy",
+                ids[index],
+                &digest,
+            );
+            UnparsedPublicKey::new(&ED25519, &public)
+                .verify(&message, &signature)
+                .unwrap();
+            let result = if action == "status" {
+                json!({"schema_version":1,"operation_id":ids[index],"action":"status","mode":"run","settings_revision":5,
+                    "autonomous_admission_enabled":true,"proactive_evolution_enabled":true,"autonomous_admission_paused":false,
+                    "drain_observation":{"state":"not_draining","idle_confirmed":false,"active_root_tasks":0,"active_child_workers":0,"attention_observations":0,"delivery_status":"unknown","evidence":"coordinator_activity_only"}})
+            } else {
+                json!({"schema_version":1,"operation_id":ids[index],"action":"drain","state":"applied","expected_settings_revision":5,
+                    "settings_revision":6,"observed_at_ms":20,"replayed":false,
+                    "read_back":{"mode":"drain","settings_revision":6,"autonomous_admission_enabled":false,
+                        "proactive_evolution_enabled":true,"autonomous_admission_paused":true}})
+            };
+            transport::write_frame(
+                &mut writer,
+                &reply(&call_envelope.request_id, result).encode_to_vec(),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    let mut client = CoreClient::connect(client_stream, &context, 0)
+        .await
+        .unwrap();
+    let status = client
+        .local_bridge_hive_autonomy(connection, &private_hex, ids[0], "status", 5)
+        .await
+        .unwrap();
+    assert_eq!(status["mode"], "run");
+    assert_eq!(status["settings_revision"], 5);
+    let drain = client
+        .local_bridge_hive_autonomy(connection, &private_hex, ids[1], "drain", 5)
+        .await
+        .unwrap();
+    assert_eq!(drain["state"], "applied");
+    assert_eq!(drain["read_back"]["mode"], "drain");
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn ordinary_task_control_signs_exact_goal_and_status_and_redacts_response() {
     use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};

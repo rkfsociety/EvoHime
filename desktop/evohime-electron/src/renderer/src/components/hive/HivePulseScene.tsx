@@ -523,6 +523,18 @@ function mapUnavailableText(reason: CityIslandUnavailableReason | null | undefin
   }
 }
 
+function mapUnavailableShortText(reason: CityIslandUnavailableReason | null | undefined): string {
+  switch (reason) {
+    case 'repo_not_found': return 'Папка не найдена'
+    case 'repo_unreadable': return 'Папка недоступна'
+    case 'permission_denied': return 'Нет доступа к папке'
+    case 'invalid_manifest': return 'Ошибка структуры проекта'
+    case 'scan_timeout': return 'Сканирование: тайм-аут'
+    case 'scan_limit': return 'Лимит сканирования'
+    default: return 'Карта недоступна'
+  }
+}
+
 /** Converts the theme's CSS color (including oklch) to canvas sRGB. */
 function resolvePulseAccent(color: string, context: CanvasRenderingContext2D): string {
   context.clearRect(0, 0, 1, 1)
@@ -1168,6 +1180,8 @@ function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): n
  * Считается в нерастянутых круговых координатах орбиты и масштабируется на min(sx, sy),
  * поэтому абсолютно НЕ зависит от фазы вращения (планеты не меняют размер туда-сюда)
  * и гарантирует зазор между соседями и звездой в любой точке эллипса.
+ * Планеты на одной полосе сохраняют общий угловой ход; разные полосы могут
+ * встретиться по фазе, поэтому для них учитывается именно разница радиусов.
  */
 export function pulseCitySafePlanetRadius(
   city: {
@@ -1186,10 +1200,18 @@ export function pulseCitySafePlanetRadius(
     x: (p.x - city.centerX) / sx,
     y: (p.y - city.centerY) / sy
   }))
+  const radii = unstretched.map(point => Math.hypot(point.x, point.y))
   let minPair = Number.POSITIVE_INFINITY
   for (let i = 0; i < unstretched.length; i += 1) {
     for (let j = i + 1; j < unstretched.length; j += 1) {
-      const d = Math.hypot(unstretched[i]!.x - unstretched[j]!.x, unstretched[i]!.y - unstretched[j]!.y) * minScale
+      const radialGap = Math.abs(radii[i]! - radii[j]!)
+      // Same-radius planets keep their initial angular separation because
+      // their orbital rates match. Different lanes can align, so their
+      // guaranteed minimum is the radial gap, regardless of current phase.
+      const normalizedGap = radialGap < 1e-5
+        ? Math.hypot(unstretched[i]!.x - unstretched[j]!.x, unstretched[i]!.y - unstretched[j]!.y)
+        : radialGap
+      const d = normalizedGap * minScale
       if (d < minPair) minPair = d
     }
   }
@@ -1198,7 +1220,9 @@ export function pulseCitySafePlanetRadius(
     const d = Math.hypot(p.x, p.y) * minScale
     if (d < minSun) minSun = d
   }
-  const byPair = Number.isFinite(minPair) ? minPair * 0.41 : Number.POSITIVE_INFINITY
+  // Leave room for the planet's outer bevel/halo and its fixed sector label.
+  // Their conservative bound is 1.52 platform radii plus a small edge.
+  const byPair = Number.isFinite(minPair) ? minPair * 0.30 : Number.POSITIVE_INFINITY
   const bySun = Number.isFinite(minSun) ? minSun * 0.42 : Number.POSITIVE_INFINITY
   return Math.max(22, Math.min(byPair, bySun))
 }
@@ -2316,7 +2340,7 @@ export function HivePulseScene({
           ctx.beginPath()
           ctx.ellipse(0, 0, radial * sx, radial * sy, 0, 0, Math.PI * 2)
           ctx.strokeStyle = color
-          ctx.lineWidth = 1.1
+          ctx.lineWidth = 1.35
           ctx.stroke()
           if (dashed) {
             ctx.save()
@@ -2357,7 +2381,7 @@ export function HivePulseScene({
         } else {
           for (const radial of orbitRadii(initial.agents)) strokeOrbit(radial, palette.accent + '4a')
         }
-        for (const radial of clusterOrbits) strokeOrbit(radial, palette.accent + '58', true)
+        for (const radial of clusterOrbits) strokeOrbit(radial, palette.accent + '88', true)
 
         // Астрометрические засечки на внешней орбите (ощущение высокоточной звёздной карты).
         if (maxOrbit > 0) {
@@ -3412,31 +3436,27 @@ export function HivePulseScene({
         <span className="hive-city-scene__zoom-value" data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>
 
-      {mapAvailability !== 'available' || projectMap?.status === 'partial' || projectMap?.status === 'stale' || (world.paused && hasAvailableWorld) || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
+      {mapAvailability !== 'available' || projectMap?.status === 'partial' || projectMap?.status === 'stale' || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading" tabIndex={0} title={translate('Сканирование карты проекта…')}>
-              {translate('Сканирование карты проекта…')}
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading" tabIndex={0} title={translate('Сканирование карты проекта…')} aria-label={translate('Сканирование карты проекта…')}>
+              {translate('Сканирование карты…')}
             </span>
           ) : null}
           {mapAvailability === 'unavailable' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable" tabIndex={0} title={translate(mapUnavailableText(mapUnavailableReason))}>
-              {translate(mapUnavailableText(mapUnavailableReason))}
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable" tabIndex={0} title={translate(mapUnavailableText(mapUnavailableReason))} aria-label={translate(mapUnavailableText(mapUnavailableReason))}>
+              {translate(mapUnavailableShortText(mapUnavailableReason))}
             </span>
           ) : null}
           {mapAvailability === 'available' && (projectMap?.status === 'partial' || projectMap?.status === 'stale') ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-partial" tabIndex={0} title={translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}>
-              {translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-partial" tabIndex={0} title={translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}
+              aria-label={translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}>
+              {translate(projectMap.status === 'stale' ? 'Карта устарела' : 'Неполная карта')}
             </span>
           ) : null}
           {mapAvailability === 'project-not-found' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing" tabIndex={0} title={translate('Карта выбранного проекта не найдена')}>
-              {translate('Карта выбранного проекта не найдена')}
-            </span>
-          ) : null}
-          {hasAvailableWorld && world.paused ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--paused" data-testid="hive-pulse-paused" tabIndex={0} title={translate('Пульсы остановлены')}>
-              {translate('Пульсы остановлены')}
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing" tabIndex={0} title={translate('Карта выбранного проекта не найдена')} aria-label={translate('Карта выбранного проекта не найдена')}>
+              {translate('Карта не найдена')}
             </span>
           ) : null}
           {!overview && visibleActiveAgentCount > 0 ? (
@@ -3445,8 +3465,8 @@ export function HivePulseScene({
             </span>
           ) : null}
           {normalizedStatus === 'waiting_for_limits' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--observation" data-testid="hive-observation-waiting-status" tabIndex={0} title={translate('Фоновое наблюдение ждёт лимита')}>
-              {translate('Фоновое наблюдение ждёт лимита')}
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--observation" data-testid="hive-observation-waiting-status" tabIndex={0} title={translate('Фоновое наблюдение ждёт лимита')} aria-label={translate('Фоновое наблюдение ждёт лимита')}>
+              {translate('Ожидание лимита')}
             </span>
           ) : null}
         </div>

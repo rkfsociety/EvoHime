@@ -69,6 +69,22 @@ describe('deny-by-default window privacy fence',()=>{
     expect(await fence.attest()).toBeNull()
     fence.dispose()
   })
+  it('accepts an idle moving scene after the owned shield pauses CSS motion',async()=>{
+    document.body.innerHTML='<div id="root"><svg id="idle-scene"><circle cx="20" cy="20" r="8"/></svg></div>'
+    const fence=createWindowSnapshotAttestor(()=>true)
+    expect(await fence.attest()).not.toBeNull()
+    expect(document.querySelector('style')?.textContent).toContain('animation-play-state: paused !important')
+    expect(await fence.attest()).not.toBeNull()
+    fence.dispose()
+  })
+  it('rejects hidden and protected states without weakening the redaction fence',async()=>{
+    const visibility=vi.spyOn(document,'visibilityState','get').mockReturnValue('hidden')
+    expect(await createWindowSnapshotAttestor(()=>true).attest()).toBeNull()
+    visibility.mockReturnValue('visible')
+    const protectedFence=createWindowSnapshotAttestor(()=>false)
+    expect(await protectedFence.attest()).toBeNull()
+    protectedFence.dispose()
+  })
   it('blocks unknown iframe, shadow root, input interaction and changed geometry',async()=>{
     const frame=document.createElement('iframe')
     document.body.append(frame)

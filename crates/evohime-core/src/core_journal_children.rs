@@ -427,7 +427,21 @@ impl EventJournal {
         &self,
         mode: crate::hive_settings::HiveAutonomyMode,
     ) -> Result<u64, String> {
+        let (_, revision) = self.load_hive_autonomy_revision().await?;
+        self.apply_hive_autonomy_mode_at_revision(mode, revision)
+            .await
+    }
+
+    /// Apply a signed owner autonomy request against the exact observed settings revision.
+    pub(crate) async fn apply_hive_autonomy_mode_at_revision(
+        &self,
+        mode: crate::hive_settings::HiveAutonomyMode,
+        expected_revision: u64,
+    ) -> Result<u64, String> {
         let (mut settings, revision) = self.load_hive_autonomy_revision().await?;
+        if revision != expected_revision {
+            return Err("revision_conflict".into());
+        }
         if !settings.apply_autonomy_mode(mode) {
             return Err("hive_autonomy_drain_requires_enabled".into());
         }

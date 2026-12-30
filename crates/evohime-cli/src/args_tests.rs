@@ -215,6 +215,43 @@ fn hive_lifecycle_cli_accepts_only_pause_resume_and_requires_project() {
 }
 
 #[test]
+fn global_hive_autonomy_cli_requires_exact_operation_action_and_revision() {
+    let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    for action in ["status", "run", "drain", "stop"] {
+        let args = ["bridge", "hive-autonomy", id, operation, action, "7"].map(str::to_owned);
+        assert!(
+            matches!(parse_args(&args), Ok(Command::BridgeHiveAutonomy { action: parsed, expected_settings_revision: 7, .. }) if parsed == action)
+        );
+    }
+    for action in ["pause", "restart", "apply"] {
+        let args = ["bridge", "hive-autonomy", id, operation, action, "7"].map(str::to_owned);
+        assert!(parse_args(&args).is_err());
+    }
+    let invalid = [
+        "bridge",
+        "hive-autonomy",
+        id,
+        operation,
+        "drain",
+        "revision",
+    ]
+    .map(str::to_owned);
+    assert!(parse_args(&invalid).is_err());
+    let trailing = [
+        "bridge",
+        "hive-autonomy",
+        id,
+        operation,
+        "drain",
+        "7",
+        "extra",
+    ]
+    .map(str::to_owned);
+    assert!(parse_args(&trailing).is_err());
+}
+
+#[test]
 fn full_control_schedule_and_ordinary_task_cli_require_exact_identity() {
     let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

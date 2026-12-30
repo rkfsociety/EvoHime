@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+#[path = "ipc_bridge_local_assistant_autonomy.rs"]
+mod autonomy_control;
 #[path = "ipc_bridge_local_assistant_chat.rs"]
 mod chat_control;
 #[path = "ipc_bridge_local_assistant_chat_lifecycle.rs"]
@@ -115,9 +117,11 @@ struct GrantScope {
     binding_digest: String,
     #[serde(default, alias = "a")]
     allow_proposals: bool,
-    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    #[serde(default, alias = "u", skip_serializing_if = "app_updates_disabled")]
     allow_app_updates: bool,
-    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    #[serde(default, alias = "g", skip_serializing_if = "app_updates_disabled")]
+    allow_global_autonomy: bool,
+    #[serde(default, alias = "o", skip_serializing_if = "app_updates_disabled")]
     allow_ordinary_tasks: bool,
     #[serde(
         default,
@@ -126,7 +130,7 @@ struct GrantScope {
         skip_serializing_if = "app_updates_disabled"
     )]
     allow_ordinary_task_selected: bool,
-    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    #[serde(default, alias = "i", skip_serializing_if = "app_updates_disabled")]
     allow_ui_snapshot: bool,
     #[serde(
         default,
@@ -135,9 +139,9 @@ struct GrantScope {
         skip_serializing_if = "app_updates_disabled"
     )]
     allow_ui_window_snapshot: bool,
-    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    #[serde(default, alias = "m", skip_serializing_if = "app_updates_disabled")]
     allow_chat_management: bool,
-    #[serde(default, skip_serializing_if = "app_updates_disabled")]
+    #[serde(default, alias = "d", skip_serializing_if = "app_updates_disabled")]
     allow_chat_deletion: bool,
 }
 fn app_updates_disabled(value: &bool) -> bool {
@@ -162,6 +166,8 @@ struct ApproveRequest {
     allow_proposals: bool,
     #[serde(default)]
     allow_app_updates: bool,
+    #[serde(default)]
+    allow_global_autonomy: bool,
     #[serde(default)]
     allow_ordinary_tasks: bool,
     #[serde(default)]
@@ -190,6 +196,8 @@ struct UpdateScopeRequest {
     #[serde(default)]
     allow_app_updates: bool,
     #[serde(default)]
+    allow_global_autonomy: bool,
+    #[serde(default)]
     allow_ordinary_tasks: bool,
     #[serde(default)]
     allow_ordinary_task_selected: bool,
@@ -211,6 +219,7 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             project_id: value.project_id,
             allow_proposals: value.allow_proposals,
             allow_app_updates: value.allow_app_updates,
+            allow_global_autonomy: value.allow_global_autonomy,
             allow_ordinary_tasks: value.allow_ordinary_tasks,
             allow_ordinary_task_selected: value.allow_ordinary_task_selected,
             allow_ui_snapshot: value.allow_ui_snapshot,
@@ -326,6 +335,15 @@ struct HiveLifecycleRequest {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HiveAutonomyRequest {
+    operation_id: String,
+    action: String,
+    expected_settings_revision: u64,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProjectReadRequest {
     project_id: String,
     signature: String,
@@ -411,6 +429,7 @@ fn project_scope(
         binding_digest: project_binding_digest(project_id, &project.path)?,
         allow_proposals,
         allow_app_updates: false,
+        allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
@@ -427,6 +446,7 @@ fn inventory_scope() -> GrantScope {
         binding_digest: String::new(),
         allow_proposals: false,
         allow_app_updates: false,
+        allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
@@ -446,6 +466,7 @@ fn all_projects_scope() -> GrantScope {
         binding_digest: String::new(),
         allow_proposals: true,
         allow_app_updates: false,
+        allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
@@ -467,6 +488,19 @@ fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
         serde_json::to_string(scope)
     }
     .map_err(|_| "storage_failed")?;
+    let encoded = if encoded.len() > 256 && scope.scope_kind == GrantScopeKind::FullControl {
+        serde_json::to_string(&json!({
+            "k": scope.scope_kind, "p": scope.project_id, "b": scope.binding_digest,
+            "a": scope.allow_proposals, "u": scope.allow_app_updates,
+            "g": scope.allow_global_autonomy, "o": scope.allow_ordinary_tasks,
+            "s": scope.allow_ordinary_task_selected, "i": scope.allow_ui_snapshot,
+            "w": scope.allow_ui_window_snapshot,
+            "m": scope.allow_chat_management, "d": scope.allow_chat_deletion,
+        }))
+        .map_err(|_| "storage_failed")?
+    } else {
+        encoded
+    };
     if encoded.len() > 256 {
         return Err("scope_too_large");
     }
@@ -478,6 +512,7 @@ fn approved_scope(
     input: &ApproveRequest,
 ) -> Result<GrantScope, &'static str> {
     if ((input.allow_app_updates
+        || input.allow_global_autonomy
         || input.allow_ordinary_tasks
         || input.allow_ordinary_task_selected
         || input.allow_ui_snapshot
@@ -504,6 +539,7 @@ fn approved_scope(
         GrantScopeKind::FullControl if input.project_id.is_empty() && input.allow_proposals => {
             let mut scope = all_projects_scope();
             scope.allow_app_updates = input.allow_app_updates;
+            scope.allow_global_autonomy = input.allow_global_autonomy;
             scope.allow_ordinary_tasks = input.allow_ordinary_tasks;
             scope.allow_ordinary_task_selected = input.allow_ordinary_task_selected;
             scope.allow_ui_snapshot = input.allow_ui_snapshot;
@@ -684,6 +720,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
     match scope.scope_kind {
         GrantScopeKind::Project | GrantScopeKind::ProjectAndHiveInventory
             if !scope.allow_app_updates
+                && !scope.allow_global_autonomy
                 && !scope.allow_ordinary_tasks
                 && !scope.allow_ordinary_task_selected
                 && !scope.allow_ui_snapshot
@@ -732,6 +769,7 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "state":state, "version":record.revision, "expires_at_ms":record.expires_at_ms,
         "scope_kind":scope_kind,"project_id":project_id,"allow_proposals":allow_proposals,
         "allow_app_updates":scope.as_ref().is_some_and(|value|value.allow_app_updates),
+        "allow_global_autonomy":scope.as_ref().is_some_and(|value|value.allow_global_autonomy),
         "allow_ordinary_tasks":scope.as_ref().is_some_and(|value|value.allow_ordinary_tasks),
         "allow_ordinary_task_selected":scope.as_ref().is_some_and(|value|value.allow_ordinary_task_selected),
         "allow_ui_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_snapshot),
@@ -751,6 +789,7 @@ fn public_pairing_projection(
         fields.remove("project_id");
         fields.remove("allow_proposals");
         fields.remove("allow_app_updates");
+        fields.remove("allow_global_autonomy");
         fields.remove("allow_ordinary_tasks");
         fields.remove("allow_ordinary_task_selected");
         fields.remove("allow_ui_snapshot");
@@ -1255,6 +1294,7 @@ fn owner_proposal_target(
         binding_digest: proposal.binding_digest,
         allow_proposals: true,
         allow_app_updates: false,
+        allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
         allow_ui_snapshot: false,
@@ -3238,6 +3278,156 @@ impl IpcBridge {
                 self.notify_observation_settings_changed();
                 Ok(result)
             }
+            ("cli", "local_bridge.hive_autonomy") => {
+                let input: HiveAutonomyRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id)
+                    || !matches!(input.action.as_str(), "status" | "run" | "drain" | "stop")
+                {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_global_autonomy {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                let digest = crate::sha256_hex(
+                    format!("{}\0{}", input.action, input.expected_settings_revision).as_bytes(),
+                );
+                verify_proposal_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &SignedProposal {
+                        operation: "local_bridge.hive_autonomy",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &digest,
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                let result = if input.action == "status" {
+                    let stored_revision =
+                        evohime_local_storage::schema_driven_agent_configuration_store::load(
+                            settings_db.connection(),
+                            crate::hive_settings::HIVE_SETTINGS_SCOPE,
+                        )
+                        .map_err(|_| "storage_failed")?
+                        .map(|(_, _, revision)| revision)
+                        .unwrap_or(0);
+                    // Zero is the signed read-current sentinel; nonzero reads
+                    // are fenced to the exact caller-observed settings revision.
+                    if input.expected_settings_revision != 0
+                        && stored_revision != input.expected_settings_revision
+                    {
+                        return Err("revision_conflict");
+                    }
+                    let mut state = autonomy_control::status(settings_db.connection())?;
+                    if let Some(fields) = state.as_object_mut() {
+                        fields.insert("operation_id".into(), json!(input.operation_id));
+                        fields.insert("action".into(), json!("status"));
+                    }
+                    state
+                } else {
+                    let result = autonomy_control::apply(
+                        settings_db.connection(),
+                        db.connection(),
+                        id,
+                        &public_fingerprint(&record.external_identity)?,
+                        &input.operation_id,
+                        &input.action,
+                        record.revision,
+                        record.expires_at_ms,
+                        input.expected_settings_revision,
+                        now,
+                    )?;
+                    result
+                };
+                drop(db);
+                drop(settings_db);
+                if input.action != "status" {
+                    self.notify_observation_settings_changed();
+                    let settings_db = self.journal.settings_database().lock().await;
+                    let state = autonomy_control::status(settings_db.connection())?;
+                    drop(settings_db);
+                    let mut result = result;
+                    if let Some(fields) = result.as_object_mut() {
+                        fields.insert("read_back".into(), state);
+                    }
+                    Ok(result)
+                } else {
+                    let snapshot = self
+                        .hive_state_snapshot_with_options(true)
+                        .await
+                        .map_err(|_| "hive_state_unavailable")?;
+                    let mut active_roots = 0usize;
+                    let coordinator_available = if let Some(coordinator) = &self.coordinator {
+                        for project in &snapshot.projects {
+                            active_roots = active_roots.saturating_add(
+                                coordinator
+                                    .active_hive_task_ids(&project.project_id)
+                                    .await
+                                    .len(),
+                            );
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    let active_children: usize = snapshot
+                        .projects
+                        .iter()
+                        .map(|project| usize::from(project.active_agents_count))
+                        .sum();
+                    let attention: usize = snapshot
+                        .projects
+                        .iter()
+                        .map(|project| usize::from(project.attention_count))
+                        .sum();
+                    let settings_match = snapshot.proactive_evolution_enabled
+                        == result["proactive_evolution_enabled"]
+                            .as_bool()
+                            .unwrap_or(false)
+                        && snapshot.autonomous_admission_paused
+                            == result["autonomous_admission_paused"]
+                                .as_bool()
+                                .unwrap_or(false);
+                    let drain_state = if result["mode"] != "drain" {
+                        "not_draining"
+                    } else if !coordinator_available || !settings_match {
+                        "unknown"
+                    } else if active_roots > 0 || active_children > 0 {
+                        "draining"
+                    } else {
+                        // No independent durable delivery owner/epoch is
+                        // currently available, so zero live workers is not
+                        // proof that commit/push/CI work has settled.
+                        "unknown"
+                    };
+                    let mut result = result;
+                    if let Some(fields) = result.as_object_mut() {
+                        fields.insert("drain_observation".into(), json!({
+                            "state": drain_state,
+                            "idle_confirmed": false,
+                            "active_root_tasks": active_roots,
+                            "active_child_workers": active_children,
+                            "attention_observations": attention,
+                            "delivery_status": if drain_state == "draining" { "pending" } else { "unknown" },
+                            "evidence": "coordinator_activity_only"
+                        }));
+                    }
+                    Ok(result)
+                }
+            }
             ("cli", "local_bridge.status") => {
                 let input: StatusRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
@@ -3378,6 +3568,7 @@ mod tests {
             binding_digest: "a".repeat(64),
             allow_proposals: false,
             allow_app_updates: false,
+            allow_global_autonomy: false,
             allow_ordinary_tasks: false,
             allow_ordinary_task_selected: false,
             allow_ui_snapshot: false,
@@ -3414,6 +3605,26 @@ mod tests {
         }))
         .unwrap();
         assert!(!ApproveRequest::from(update).allow_ui_snapshot);
+
+        let mut maximal = all_projects_scope();
+        maximal.allow_app_updates = true;
+        maximal.allow_global_autonomy = true;
+        maximal.allow_ordinary_tasks = true;
+        maximal.allow_ordinary_task_selected = true;
+        maximal.allow_ui_snapshot = true;
+        maximal.allow_ui_window_snapshot = true;
+        maximal.allow_chat_management = true;
+        maximal.allow_chat_deletion = true;
+        let encoded = encode_scope(&maximal).unwrap();
+        assert!(encoded.len() <= 256);
+        assert!(encoded.contains("\"g\":true"));
+        assert!(encoded.contains("\"s\":true"));
+        assert!(encoded.contains("\"i\":true"));
+        assert!(!encoded.contains("allow_global_autonomy"));
+        assert_eq!(
+            serde_json::from_str::<GrantScope>(&encoded).unwrap(),
+            maximal
+        );
     }
 
     #[test]
@@ -3659,7 +3870,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(approved_scope(&settings, &input), Ok(full.clone()));
-        let mut invalid = input;
+        let mut autonomy_input = input;
+        autonomy_input.allow_global_autonomy = true;
+        let autonomy_scope = approved_scope(&settings, &autonomy_input).unwrap();
+        assert!(autonomy_scope.allow_global_autonomy);
+        assert!(!all_projects_scope().allow_global_autonomy);
+        autonomy_input.scope_kind = GrantScopeKind::Project;
+        assert_eq!(
+            approved_scope(&settings, &autonomy_input),
+            Err("invalid_request")
+        );
+        autonomy_input.scope_kind = GrantScopeKind::FullControl;
+        let mut invalid = autonomy_input;
         invalid.project_id = one.clone();
         assert_eq!(approved_scope(&settings, &invalid), Err("invalid_request"));
         assert_eq!(
@@ -4267,7 +4489,12 @@ mod tests {
         assert_eq!(active["state"], "active");
         assert_eq!(active["project_id"], "project-a");
         let unsigned = request_pairing(&db, &public, "unsigned-retry", 14).unwrap();
+        assert_eq!(unsigned["connection_id"], active["connection_id"]);
+        assert_eq!(unsigned["version"], active["version"]);
+        assert_eq!(unsigned["expires_at_ms"], active["expires_at_ms"]);
+        assert_eq!(unsigned["state"], "active");
         assert!(unsigned.get("project_id").is_none());
+        assert!(unsigned.get("allow_proposals").is_none());
         assert!(!active.to_string().contains(&public));
         assert_eq!(
             approve_pairing(&db, id, expected, "approve", fingerprint, &scope(), 14).unwrap(),
@@ -4315,6 +4542,47 @@ mod tests {
             load_active_connection(&db, fresh["connection_id"].as_str().unwrap(), expiry).is_err()
         );
     }
+
+    #[test]
+    fn expired_active_grant_requires_new_owner_pairing_without_renewing_scope() {
+        let db = db();
+        let kp = key();
+        let public = hex::encode(kp.public_key().as_ref());
+        let pending = request_pairing(&db, &public, "request", 10).unwrap();
+        let id = pending["connection_id"].as_str().unwrap();
+        let active = approve_pairing(
+            &db,
+            id,
+            1,
+            "approve",
+            pending["fingerprint"].as_str().unwrap(),
+            &scope(),
+            11,
+        )
+        .unwrap();
+        let expiry = active["expires_at_ms"].as_i64().unwrap();
+
+        let before_expiry =
+            request_pairing(&db, &public, "same-owner-before-expiry", expiry - 1).unwrap();
+        assert_eq!(before_expiry["connection_id"], active["connection_id"]);
+        assert_eq!(before_expiry["version"], active["version"]);
+        assert_eq!(before_expiry["expires_at_ms"], active["expires_at_ms"]);
+        assert_eq!(before_expiry["state"], "active");
+        assert!(before_expiry.get("scope_kind").is_none());
+
+        let after_expiry = request_pairing(&db, &public, "new-owner-pairing", expiry).unwrap();
+        assert_ne!(after_expiry["connection_id"], active["connection_id"]);
+        assert_eq!(after_expiry["state"], "pairing");
+        assert_eq!(after_expiry["version"], 1);
+        assert!(after_expiry.get("scope_kind").is_none());
+        assert!(load_active_connection(
+            &db,
+            after_expiry["connection_id"].as_str().unwrap(),
+            expiry
+        )
+        .is_err());
+    }
+
     #[test]
     fn expired_pending_claim_cannot_be_approved() {
         let db = db();

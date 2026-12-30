@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { deflateSync } from 'node:zlib'
 import { validSnapshotPng, projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
+import { loadLocalAssistantIdentity, localAssistantCredentialTarget } from './local-assistant-credential.mjs'
 
 const id='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const profileId='12345678-1234-4234-8234-123456789abc'
 const proposal='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const lostProposal='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const followupProofDenied='11111111-1111-4111-8111-111111111111'
@@ -25,6 +27,7 @@ const snapshotNav='12345678-1234-4234-8234-123456789abc'
 const snapshotOp='87654321-4321-4321-8321-cba987654321'
 const windowSnapshotOp='99999999-4444-4444-8444-999999999999'
 const deniedWindowOp='99999999-4444-4444-8444-999999999998'
+const diagnosticWindowOp='99999999-4444-4444-8444-999999999997'
 const viewGeneration='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
 const makeValidRgbPngBase64=(()=>{
   const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return (c^0xffffffff)>>>0}
@@ -37,6 +40,60 @@ const ordinarySettings={permission_mode:'read_only',isolation_mode:'shared_works
   provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'}
 const selectedSettings={route_id:proposal,revision:lostProposal,provider:'openai_compatible',profile_id:'rout',
   model:'qwen/qwen4-35b',reasoning_selection:'core_default'}
+test('local assistant identity survives client restart and Eva update without exporting the signer', async()=>{
+  let protectedBlob=null
+  let storeCalls=0
+  let createCalls=0
+  const credentialStore={
+    async read(){storeCalls++;return protectedBlob===null?null:Buffer.from(protectedBlob)},
+    async createIfAbsent(candidate){
+      createCalls++
+      if(protectedBlob===null)protectedBlob=Buffer.from(candidate)
+      return Buffer.from(protectedBlob)
+    },
+  }
+  const first=await loadLocalAssistantIdentity(profileId,credentialStore)
+  const afterRestart=await loadLocalAssistantIdentity(profileId,credentialStore)
+  const afterUpdate=await loadLocalAssistantIdentity(profileId,credentialStore)
+  assert.equal(storeCalls,3)
+  assert.equal(createCalls,1)
+  assert.equal(first.fingerprint,afterRestart.fingerprint)
+  assert.equal(first.fingerprint,afterUpdate.fingerprint)
+  assert.equal(first.publicHex,afterRestart.publicHex)
+  assert.equal(localAssistantCredentialTarget(profileId),`EvoHime.LocalAssistant.Ed25519.v1.${profileId}`)
+  assert.notEqual(localAssistantCredentialTarget(profileId),localAssistantCredentialTarget('87654321-4321-4321-8321-cba987654321'))
+  const publicProjection={fingerprint:first.fingerprint,public_key:first.publicHex}
+  assert.equal(JSON.stringify(publicProjection).includes('private_key'),false)
+  assert.equal(JSON.stringify(publicProjection).includes(first.privateKey.export({type:'pkcs8',format:'der'}).toString('hex')),false)
+  protectedBlob.fill(0)
+})
+
+test('local assistant identity is device scoped and corrupt credentials fail closed', async()=>{
+  let deviceABlob=null
+  let deviceBBlob=null
+  const deviceA={read:async()=>deviceABlob===null?null:Buffer.from(deviceABlob),createIfAbsent:async candidate=>{
+    if(deviceABlob===null)deviceABlob=Buffer.from(candidate)
+    return Buffer.from(deviceABlob)
+  }}
+  const deviceB={read:async()=>deviceBBlob===null?null:Buffer.from(deviceBBlob),createIfAbsent:async candidate=>{
+    if(deviceBBlob===null)deviceBBlob=Buffer.from(candidate)
+    return Buffer.from(deviceBBlob)
+  }}
+  const first=await loadLocalAssistantIdentity(profileId,deviceA)
+  const second=await loadLocalAssistantIdentity('87654321-4321-4321-8321-cba987654321',deviceB)
+  assert.notEqual(first.fingerprint,second.fingerprint)
+  const corrupt=Buffer.from('not-an-ed25519-private-key')
+  let corruptCreates=0
+  await assert.rejects(loadLocalAssistantIdentity(profileId,{read:async()=>Buffer.from(corrupt),createIfAbsent:async()=>{
+    corruptCreates++
+    return Buffer.from(corrupt)
+  }}),/stored_identity_invalid/)
+  assert.equal(corruptCreates,0)
+  deviceABlob.fill(0)
+  deviceBBlob.fill(0)
+  corrupt.fill(0)
+})
+
 const selectedOperation='55555555-5555-4555-8555-555555555555'
 const selectedLost='66666666-6666-4666-8666-666666666666'
 
@@ -51,6 +108,7 @@ const pubFile=path.join(__dirname,'public.txt')
 const ownerFlag=path.join(__dirname,'owner-proposals')
 const inventoryFlag=path.join(__dirname,'owner-inventory')
 const fullFlag=path.join(__dirname,'owner-full')
+const autonomyFlag=path.join(__dirname,'owner-autonomy')
 const denyTaskFlag=path.join(__dirname,'owner-task-deny')
 const ordinarySettings=${JSON.stringify(ordinarySettings)}
 const selectedSettings=${JSON.stringify(selectedSettings)}
@@ -83,6 +141,23 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!/^[a-f0-9]{64}$/.test(input)) process.exit(2)
   fs.writeFileSync(pubFile,input);log()
   console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
+}else if(argv.length===6&&argv[0]==='bridge'&&argv[1]==='hive-autonomy'&&argv[2]==='${id}'){
+  validateKey(input);admit();log()
+  if(!fs.existsSync(fullFlag)||!fs.existsSync(autonomyFlag)||!['status','run','drain','stop'].includes(argv[4])||!['0','4','5'].includes(argv[5]))process.exit(7)
+  const action=argv[4],operation_id=argv[3]
+  if(action==='stop')process.exit(7)
+  if(action==='run'&&argv[5]==='4')console.log(JSON.stringify({schema_version:1,operation_id,action,state:'applied',expected_settings_revision:4,settings_revision:5,
+    observed_at_ms:100,replayed:false,read_back:{mode:'run',settings_revision:'5',autonomous_admission_enabled:true,
+      proactive_evolution_enabled:true,autonomous_admission_paused:false}}))
+  if(action==='status'&&argv[5]==='4')console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'drain',settings_revision:4,
+    autonomous_admission_enabled:false,proactive_evolution_enabled:true,autonomous_admission_paused:true,
+    drain_observation:{state:'draining',idle_confirmed:false,active_root_tasks:0,active_child_workers:0,attention_observations:0,delivery_status:'pending',evidence:'coordinator_activity_only'}}))
+  else if(action==='status')console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'drain',settings_revision:5,
+    autonomous_admission_enabled:false,proactive_evolution_enabled:true,autonomous_admission_paused:true,
+    drain_observation:{state:'unknown',idle_confirmed:false,active_root_tasks:0,active_child_workers:0,attention_observations:0,delivery_status:'unknown',evidence:'coordinator_activity_only'},secret:'PRIVATE_SECRET_FIXTURE'}))
+  else if(action!=='run')console.log(JSON.stringify({schema_version:1,operation_id,action,state:'applied',expected_settings_revision:5,settings_revision:6,
+    observed_at_ms:100,replayed:false,read_back:{mode:action,settings_revision:6,autonomous_admission_enabled:action==='run',
+      proactive_evolution_enabled:true,autonomous_admission_paused:action==='drain'},secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===6&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&['task-submit','task-submit-selected','task-status'].includes(argv[1])){
   const selected=argv[1]==='task-submit-selected', submitting=argv[1]!=='task-status', data=submitting?JSON.parse(input):null
   validateKey(submitting?data.private_key_pkcs8_hex:input);admit();log()
@@ -118,9 +193,10 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
 }else if(argv[0]==='bridge'&&argv[2]==='${id}'&&['ui-snapshot-request','ui-snapshot-receipt'].includes(argv[1])){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
   const request=argv[1]==='ui-snapshot-request'
-  if([ '${windowSnapshotOp}', '${deniedWindowOp}' ].includes(argv[3])){
+  if([ '${windowSnapshotOp}', '${deniedWindowOp}', '${diagnosticWindowOp}' ].includes(argv[3])){
     if(argv.length!==5||argv[4]!=='app-window'||!fs.existsSync(windowSnapshotFlag))process.exit(7)
-    console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:null,view_generation:null,region:'app_window',state:request?'pending':'captured',...(!request?{mime_type:'image/png',width:1,height:1,image_base64:'${makeValidRgbPngBase64}'}:{})}))
+    const blocked=argv[3]==='${diagnosticWindowOp}'&&!request
+    console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:null,view_generation:null,region:'app_window',state:blocked?'blocked':request?'pending':'captured',...(blocked?{diagnostic_reason:'renderer_attestation_rejected'}:!request?{mime_type:'image/png',width:1,height:1,image_base64:'${makeValidRgbPngBase64}'}:{})}))
   }else if(argv[3]==='${snapshotOp}'){
     if(request&&(argv.length!==6||argv[4]!=='${snapshotNav}'||argv[5]!=='${viewGeneration}')||!request&&argv.length!==4)process.exit(7)
     console.log(JSON.stringify({schema_version:1,operation_id:argv[3],navigation_operation_id:'${snapshotNav}',view_generation:'${viewGeneration}',region:'appearance_theme_cards',state:request?'pending':'captured',...(!request?{mime_type:'image/png',width:1,height:1,image_base64:'PRIVATE_NOT_PNG'}:{})}))
@@ -234,13 +310,13 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
 }else process.exit(4)
 `
 
-test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {skip:process.platform === 'win32',timeout:150_000},async()=>{
+test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {timeout:150_000},async()=>{
   const root=await mkdtemp(join(tmpdir(),'eva-local-bridge-fixture-'))
   const executable=join(root,'eva')
   await writeFile(executable,fake)
   await chmod(executable,0o700)
-  const adapter=fileURLToPath(new URL('./local-assistant-mcp.mjs',import.meta.url))
-  const child=spawn(process.execPath,[adapter,executable],{stdio:['pipe','pipe','pipe'],shell:false,env:{...process.env,MCP_TEST_SECRET:'SYNTHETIC_SECRET',EVOHIME_LAUNCH_CONTEXT:'SYNTHETIC_DEV_OVERRIDE'}})
+  const adapter=fileURLToPath(new URL('./local-assistant-mcp-test-runner.mjs',import.meta.url))
+  const child=spawn(process.execPath,[adapter,executable,profileId],{stdio:['pipe','pipe','pipe'],shell:false,env:{...process.env,MCP_TEST_SECRET:'SYNTHETIC_SECRET',EVOHIME_LAUNCH_CONTEXT:'SYNTHETIC_DEV_OVERRIDE'}})
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
   const closed=new Promise((resolve,reject)=>{child.on('close',code=>resolve(code));child.on('error',reject)})
   child.stderr.resume()
@@ -266,7 +342,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
-    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt','ui_view_request','ui_view_receipt','ui_snapshot_request','ui_snapshot_receipt','chat_lifecycle_request','chat_lifecycle_receipt',caps[3]])
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','global_hive_autonomy','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt','ui_view_request','ui_view_receipt','ui_snapshot_request','ui_snapshot_receipt','chat_lifecycle_request','chat_lifecycle_receipt',caps[3]])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
     assert.equal((await tool('approve',{proposal_id:proposal})).rpcError,-32602)
@@ -275,6 +351,12 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(pairing.version,1)
     assert.match(pairing.fingerprint,/^[a-f0-9]{64}$/)
     assert.equal(pairing.project_id,undefined)
+    const sameProfilePairing=(await tool('request_pairing')).value
+    assert.equal(sameProfilePairing.connection_id,pairing.connection_id)
+    assert.equal(sameProfilePairing.fingerprint,pairing.fingerprint)
+    assert.equal(sameProfilePairing.version,pairing.version)
+    assert.equal(sameProfilePairing.expires_at_ms,pairing.expires_at_ms)
+    assert.equal(sameProfilePairing.project_id,undefined)
     const status=(await tool('project_status')).value
     assert.equal(status.project_id,'safe-project')
     assert.equal(status.active_agents,2)
@@ -336,6 +418,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('ui_view_request',{operation_id:proposal,view:'hive'})).value.outcome,'unconfirmed')
     assert.equal((await tool('ui_view_receipt',{operation_id:proposal})).isError,true)
     await writeFile(join(root,'owner-full'),'explicit full scope')
+    await writeFile(join(root,'owner-autonomy'),'explicit global autonomy capability')
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('project_status',{project_id:'other-project'})).value.project_id,'other-project')
     assert.equal((await tool('project_status',{project_id:'wrong-projection'})).isError,true)
@@ -356,6 +439,21 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const uncertainLifecycle=await tool('hive_lifecycle',{project_id:'wrong-project',operation_id:lostProposal,action:'resume'})
     assert.equal(uncertainLifecycle.value.outcome,'unconfirmed')
     assert.equal(uncertainLifecycle.value.project_id,'wrong-project')
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'drain'})).rpcError,-32602)
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'run',expected_settings_revision:-1})).rpcError,-32602)
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'apply',expected_settings_revision:5})).rpcError,-32602)
+    const autonomyStatus=(await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:5})).value
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})).value.settings_revision,5)
+    assert.equal(autonomyStatus.drain_observation.state,'unknown')
+    assert.equal(autonomyStatus.drain_observation.delivery_status,'unknown')
+    assert.equal(autonomyStatus.drain_observation.idle_confirmed,false)
+    assert.equal(autonomyStatus.secret,undefined)
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:4})).isError,true)
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'run',expected_settings_revision:4})).isError,true)
+    const autonomyDrain=(await tool('global_hive_autonomy',{operation_id:lostProposal,action:'drain',expected_settings_revision:5})).value
+    assert.equal(autonomyDrain.read_back.mode,'drain')
+    assert.equal(autonomyDrain.secret,undefined)
+    assert.equal((await tool('global_hive_autonomy',{operation_id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',action:'stop',expected_settings_revision:5})).isError,true)
     const ordinary=(await tool('project_inventory')).value
     assert.deepEqual(ordinary.projects,[{project_id:ordinaryId,label:'Ordinary project',identity_digest:revision}])
     assert.deepEqual(ordinary.ordinary_task_settings,ordinarySettings)
@@ -488,13 +586,19 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(winReceipt.result.content[1].type,'image')
     assert.equal(winReceipt.result.content[1].mimeType,'image/png')
     assert.equal(winReceipt.result.content[1].data,makeValidRgbPngBase64)
+    await tool('ui_snapshot_request',{operation_id:diagnosticWindowOp,region:'app_window'})
+    const blockedReceipt=(await tool('ui_snapshot_receipt',{operation_id:diagnosticWindowOp})).value
+    assert.equal(blockedReceipt.state,'blocked')
+    assert.equal(blockedReceipt.diagnostic_reason,'renderer_attestation_rejected')
     const snapshotCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line)).filter(argv=>argv[1].startsWith('ui-snapshot-'))
     assert.deepEqual(snapshotCalls,[
       ['bridge','ui-snapshot-request',id,snapshotOp,snapshotNav,viewGeneration],
       ['bridge','ui-snapshot-receipt',id,snapshotOp],
       ['bridge','ui-snapshot-request',id,deniedWindowOp,'app-window'],
       ['bridge','ui-snapshot-request',id,windowSnapshotOp,'app-window'],
-      ['bridge','ui-snapshot-receipt',id,windowSnapshotOp,'app-window']
+      ['bridge','ui-snapshot-receipt',id,windowSnapshotOp,'app-window'],
+      ['bridge','ui-snapshot-request',id,diagnosticWindowOp,'app-window'],
+      ['bridge','ui-snapshot-receipt',id,diagnosticWindowOp,'app-window']
     ])
     const chatArgs={operation_id:proposal,project_id:ordinaryId,chat_id:viewChatId}
     assert.equal((await tool('chat_lifecycle_request',{...chatArgs,action:'purge'})).rpcError,-32602)

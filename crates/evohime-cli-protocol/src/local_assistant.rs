@@ -948,7 +948,23 @@ fn safe_ui_snapshot_receipt_for_region(
         })
         .ok_or(invalid)?;
     let captured = state == "captured";
-    let fields = if captured { 10 } else { 6 };
+    let diagnostic_reason = value["diagnostic_reason"].as_str();
+    if value.get("diagnostic_reason").is_some()
+        && (!matches!(state, "blocked" | "stale")
+            || !diagnostic_reason.is_some_and(|reason| {
+                matches!(
+                    reason,
+                    "window_precondition_rejected"
+                        | "renderer_attestation_rejected"
+                        | "presentation_changed"
+                        | "capture_failed"
+                        | "image_too_large"
+                )
+            }))
+    {
+        return Err(invalid.into());
+    }
+    let fields = (if captured { 10 } else { 6 }) + if diagnostic_reason.is_some() { 1 } else { 0 };
     if value["schema_version"] != 1
         || value["operation_id"] != id
         || value.as_object().is_none_or(|obj| obj.len() != fields)
@@ -963,6 +979,9 @@ fn safe_ui_snapshot_receipt_for_region(
         "state": state,
         "region": region
     });
+    if let Some(reason) = diagnostic_reason {
+        result["diagnostic_reason"] = json!(reason);
+    }
     if captured {
         let (max_width, max_height, max_bytes, max_b64) = if is_window {
             (
@@ -1091,6 +1110,151 @@ fn safe_update_receipt(
     Ok(
         json!({"schema_version":1,"operation_id":id,"action":action,"state":state,"created_at_ms":created,"updated_at_ms":updated,"result":result}),
     )
+}
+
+fn safe_hive_autonomy_receipt(
+    value: &Value,
+    operation_id: &str,
+    action: &str,
+    requested_revision: u64,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    if value["schema_version"].as_u64() != Some(1)
+        || value["operation_id"].as_str() != Some(operation_id)
+    {
+        return Err(invalid.into());
+    }
+    if action == "status" {
+        let mode = value["mode"]
+            .as_str()
+            .filter(|v| matches!(*v, "run" | "drain" | "stop"))
+            .ok_or(invalid)?;
+        let revision = value["settings_revision"].as_u64().ok_or(invalid)?;
+        if requested_revision != 0 && revision != requested_revision {
+            return Err(invalid.into());
+        }
+        let admitted = value["autonomous_admission_enabled"]
+            .as_bool()
+            .ok_or(invalid)?;
+        let enabled = value["proactive_evolution_enabled"]
+            .as_bool()
+            .ok_or(invalid)?;
+        let paused = value["autonomous_admission_paused"]
+            .as_bool()
+            .ok_or(invalid)?;
+        let expected_mode = if !enabled {
+            "stop"
+        } else if paused {
+            "drain"
+        } else {
+            "run"
+        };
+        if admitted != (enabled && !paused) || mode != expected_mode {
+            return Err(invalid.into());
+        }
+        let drain = &value["drain_observation"];
+        let drain_state = drain["state"]
+            .as_str()
+            .filter(|v| matches!(*v, "not_draining" | "draining" | "unknown"))
+            .ok_or(invalid)?;
+        let idle = drain["idle_confirmed"].as_bool().ok_or(invalid)?;
+        let delivery = drain["delivery_status"]
+            .as_str()
+            .filter(|v| matches!(*v, "settled" | "pending" | "unknown"))
+            .ok_or(invalid)?;
+        if idle
+            || (mode != "drain" && drain_state != "not_draining")
+            || (drain_state == "draining" && delivery != "pending")
+            || (drain_state == "unknown" && delivery != "unknown")
+        {
+            return Err(invalid.into());
+        }
+        let safe_count = |key: &str| {
+            drain[key]
+                .as_u64()
+                .filter(|count| *count <= 1_000_000)
+                .ok_or(invalid)
+        };
+        return Ok(json!({
+            "schema_version":1,"operation_id":operation_id,"action":"status","mode":mode,
+            "settings_revision":revision,"autonomous_admission_enabled":admitted,
+            "proactive_evolution_enabled":enabled,"autonomous_admission_paused":paused,
+            "drain_observation":{
+                "state":drain_state,"idle_confirmed":idle,
+                "active_root_tasks":safe_count("active_root_tasks")?,
+                "active_child_workers":safe_count("active_child_workers")?,
+                "attention_observations":safe_count("attention_observations")?,
+                "delivery_status":delivery,
+                "evidence":drain["evidence"].as_str().filter(|evidence| *evidence == "coordinator_activity_only").ok_or(invalid)?
+            }
+        }));
+    }
+    let result_action = value["action"].as_str().ok_or(invalid)?;
+    let expected_revision = value["expected_settings_revision"]
+        .as_u64()
+        .filter(|revision| *revision <= 9_007_199_254_740_991)
+        .ok_or(invalid)?;
+    if expected_revision != requested_revision {
+        return Err(invalid.into());
+    }
+    let receipt_revision = value["settings_revision"]
+        .as_u64()
+        .filter(|revision| *revision <= 9_007_199_254_740_991)
+        .ok_or(invalid)?;
+    let observed_at_ms = value["observed_at_ms"]
+        .as_u64()
+        .filter(|time| *time <= 9_007_199_254_740_991)
+        .ok_or(invalid)?;
+    if result_action != action
+        || !matches!(action, "run" | "drain" | "stop")
+        || value["state"].as_str() != Some("applied")
+        || expected_revision.checked_add(1) != Some(receipt_revision)
+        || value["replayed"].as_bool().is_none()
+    {
+        return Err(invalid.into());
+    }
+    let read_back = &value["read_back"];
+    let mode = read_back["mode"]
+        .as_str()
+        .filter(|v| matches!(*v, "run" | "drain" | "stop"))
+        .ok_or(invalid)?;
+    let replayed = value["replayed"].as_bool().ok_or(invalid)?;
+    let current_revision = read_back["settings_revision"].as_u64().ok_or(invalid)?;
+    let admitted = read_back["autonomous_admission_enabled"]
+        .as_bool()
+        .ok_or(invalid)?;
+    let enabled = read_back["proactive_evolution_enabled"]
+        .as_bool()
+        .ok_or(invalid)?;
+    let paused = read_back["autonomous_admission_paused"]
+        .as_bool()
+        .ok_or(invalid)?;
+    let current_mode = if !enabled {
+        "stop"
+    } else if paused {
+        "drain"
+    } else {
+        "run"
+    };
+    if current_revision < receipt_revision
+        || current_revision > 9_007_199_254_740_991
+        || admitted != (enabled && !paused)
+        || current_mode != mode
+        || (!replayed && mode != action)
+    {
+        return Err(invalid.into());
+    }
+    Ok(json!({
+        "schema_version":1,"operation_id":operation_id,"action":action,"state":"applied",
+        "expected_settings_revision":expected_revision,
+        "settings_revision":receipt_revision,"observed_at_ms":observed_at_ms,
+        "replayed":replayed,"read_back":{
+            "mode":current_mode,"settings_revision":current_revision,
+            "autonomous_admission_enabled":admitted,
+            "proactive_evolution_enabled":enabled,
+            "autonomous_admission_paused":paused
+        }
+    }))
 }
 
 fn safe_fixed_ordinary_settings(value: &Value) -> Result<Value, String> {
@@ -1818,6 +1982,56 @@ where
             "action":action,"paused":value["paused"],"settings_revision":value["settings_revision"],
             "observed_at_ms":value["observed_at_ms"]
         }))
+    }
+
+    /// Requests or reads the explicitly granted global Hive autonomy lifecycle.
+    /// Every mutation is signed with both its action and expected settings revision.
+    pub async fn local_bridge_hive_autonomy(
+        &mut self,
+        id: &str,
+        key: &str,
+        operation_id: &str,
+        action: &str,
+        expected_settings_revision: u64,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_uuid(operation_id)
+            || !matches!(action, "status" | "run" | "drain" | "stop")
+        {
+            return Err("invalid_local_bridge_hive_autonomy".into());
+        }
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.hive_autonomy";
+        let digest_input = format!("{action}\0{expected_settings_revision}");
+        let digest = hex::encode(
+            ring::digest::digest(&ring::digest::SHA256, digest_input.as_bytes()).as_ref(),
+        );
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_proposal_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            operation_id,
+            &digest,
+        );
+        Self::set_bridge_payload(
+            &mut envelope,
+            json!({
+                "operation_id":operation_id,"action":action,
+                "expected_settings_revision":expected_settings_revision,
+                "signature":hex::encode(keypair.sign(&message).as_ref())
+            }),
+        )?;
+        safe_hive_autonomy_receipt(
+            &self.bridge_exchange(envelope).await?,
+            operation_id,
+            action,
+            expected_settings_revision,
+        )
     }
 
     /// Queue one owner-granted read-only ordinary task request. A pending
@@ -2825,6 +3039,45 @@ mod projection_tests {
     }
 
     #[test]
+    fn global_autonomy_receipts_require_readback_and_reject_untrusted_fields() {
+        let id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let status = json!({
+            "schema_version":1,"operation_id":id,"action":"status","mode":"drain",
+            "settings_revision":7,"autonomous_admission_enabled":false,
+            "proactive_evolution_enabled":true,"autonomous_admission_paused":true,
+            "drain_observation":{"state":"draining","idle_confirmed":false,
+                "active_root_tasks":1,"active_child_workers":2,"attention_observations":0,
+                "delivery_status":"pending","evidence":"coordinator_activity_only"},"private_path":"redacted"
+        });
+        let projected = safe_hive_autonomy_receipt(&status, id, "status", 7).unwrap();
+        assert!(safe_hive_autonomy_receipt(&status, id, "status", 6).is_err());
+        assert!(safe_hive_autonomy_receipt(&status, id, "status", 0).is_ok());
+        assert!(projected.get("private_path").is_none());
+        assert_eq!(projected["drain_observation"]["idle_confirmed"], false);
+        let mut applying = json!({
+            "schema_version":1,"operation_id":id,"action":"drain","state":"applied",
+            "expected_settings_revision":6,"settings_revision":7,"observed_at_ms":20,"replayed":false,
+            "read_back":{"mode":"drain","settings_revision":7,"autonomous_admission_enabled":false,
+                "proactive_evolution_enabled":true,"autonomous_admission_paused":true}
+        });
+        assert!(safe_hive_autonomy_receipt(&applying, id, "drain", 6).is_ok());
+        applying["read_back"]["mode"] = json!("run");
+        assert!(safe_hive_autonomy_receipt(&applying, id, "drain", 6).is_err());
+        applying["read_back"]["mode"] = json!("drain");
+        applying["settings_revision"] = json!(5);
+        assert!(safe_hive_autonomy_receipt(&applying, id, "drain", 6).is_err());
+        applying["settings_revision"] = json!(7);
+        applying["replayed"] = json!(true);
+        applying["action"] = json!("run");
+        applying["read_back"]["mode"] = json!("stop");
+        applying["read_back"]["settings_revision"] = json!(9);
+        applying["read_back"]["autonomous_admission_enabled"] = json!(false);
+        applying["read_back"]["proactive_evolution_enabled"] = json!(false);
+        applying["read_back"]["autonomous_admission_paused"] = json!(false);
+        assert!(safe_hive_autonomy_receipt(&applying, id, "run", 6).is_ok());
+    }
+
+    #[test]
     fn snapshot_binds_exact_navigation_and_rejects_non_image_payloads() {
         let id = "11111111-1111-4111-8111-111111111111";
         let navigation = "22222222-2222-4222-8222-222222222222";
@@ -2869,6 +3122,24 @@ mod projection_tests {
             safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"))
                 .is_ok()
         );
+        window_receipt["state"] = json!("blocked");
+        window_receipt["diagnostic_reason"] = json!("renderer_attestation_rejected");
+        let projected =
+            safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"))
+                .unwrap();
+        assert_eq!(
+            projected["diagnostic_reason"],
+            "renderer_attestation_rejected"
+        );
+        window_receipt["diagnostic_reason"] = json!("user_data_must_never_be_a_reason");
+        assert!(
+            safe_ui_snapshot_receipt_for_region(&window_receipt, id, None, Some("app_window"),)
+                .is_err()
+        );
+        window_receipt
+            .as_object_mut()
+            .unwrap()
+            .remove("diagnostic_reason");
         assert!(safe_ui_snapshot_receipt_for_region(
             &window_receipt,
             id,

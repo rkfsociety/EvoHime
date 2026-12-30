@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "signed-local-assistant-1391-restart-2026-12-30",
+      "date": "2026-12-30",
+      "platform": "Windows",
+      "version": "0.0.001029",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1391-2026-12-30.md",
+      "note": {
+        "ru": "Прежнее подписанное соединение сохранилось после штатного обновления; статус компонентов и инвентарь Улья получены. Выбор маршрута и новое постоянное подключение не проверены.",
+        "en": "Existing signed connection survived the normal update; component status and Hive inventory succeeded. Selected-route execution and a new persistent connection remain untested."
+      }
+    },
+    {
       "id": "signed-local-assistant-1389-inventory-2026-12-30",
       "date": "2026-12-30",
       "platform": "Windows",

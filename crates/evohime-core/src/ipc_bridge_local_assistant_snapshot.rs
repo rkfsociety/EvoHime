@@ -165,6 +165,18 @@ pub(super) struct OwnerFinish {
     #[serde(default)]
     view_generation: Option<String>,
     outcome: String,
+    #[serde(default)]
+    diagnostic_reason: Option<SnapshotDiagnosticReason>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SnapshotDiagnosticReason {
+    WindowPreconditionRejected,
+    RendererAttestationRejected,
+    PresentationChanged,
+    CaptureFailed,
+    ImageTooLarge,
 }
 
 #[derive(Debug)]
@@ -182,6 +194,7 @@ struct Row {
     lease: Option<String>,
     owner: Option<String>,
     lease_expires: Option<i64>,
+    diagnostic_reason: Option<String>,
 }
 
 impl Row {
@@ -205,6 +218,7 @@ fn schema(db: &Connection) -> Result<(), &'static str> {
          fingerprint TEXT NOT NULL, navigation_operation_id TEXT NOT NULL, view_generation TEXT NOT NULL,
          state TEXT NOT NULL CHECK(state IN ('pending','leased','authorized','captured','blocked','stale','expired','unknown','consumed')),
          expires_at INTEGER NOT NULL, lease TEXT, owner_session TEXT, lease_expires INTEGER,
+         diagnostic_reason TEXT,
          PRIMARY KEY(connection_id,operation_id), UNIQUE(connection_id,navigation_operation_id,view_generation));
          CREATE TABLE IF NOT EXISTS local_assistant_ui_window_snapshots (
          connection_id TEXT NOT NULL, operation_id TEXT NOT NULL, grant_revision INTEGER NOT NULL,
@@ -212,6 +226,7 @@ fn schema(db: &Connection) -> Result<(), &'static str> {
          state TEXT NOT NULL CHECK(state IN ('pending','leased','authorized','captured','blocked','stale','expired','unknown','consumed')),
          expires_at INTEGER NOT NULL, lease TEXT, owner_session TEXT, lease_expires INTEGER,
          scope_version INTEGER NOT NULL DEFAULT 0,
+         diagnostic_reason TEXT,
          PRIMARY KEY(connection_id,operation_id));"
     ).map_err(|_| "storage_failed")?;
     // Rows from the earlier appearance-only experiment are not a grant. A
@@ -227,6 +242,26 @@ fn schema(db: &Connection) -> Result<(), &'static str> {
             [],
         ).map_err(|_| "storage_failed")?;
     }
+    for table in [
+        "local_assistant_ui_snapshots",
+        "local_assistant_ui_window_snapshots",
+    ] {
+        let has_reason: bool = db
+            .query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='diagnostic_reason')"
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| "storage_failed")?;
+        if !has_reason {
+            db.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN diagnostic_reason TEXT"
+            ))
+            .map_err(|_| "storage_failed")?;
+        }
+    }
     Ok(())
 }
 
@@ -237,7 +272,7 @@ fn load_window(
 ) -> Result<Option<Row>, &'static str> {
     db.query_row(
         "SELECT connection_id,operation_id,grant_revision,fingerprint,
-         state,expires_at,lease,owner_session,lease_expires,scope_version FROM local_assistant_ui_window_snapshots WHERE connection_id=?1 AND operation_id=?2",
+         state,expires_at,lease,owner_session,lease_expires,scope_version,diagnostic_reason FROM local_assistant_ui_window_snapshots WHERE connection_id=?1 AND operation_id=?2",
         params![connection, operation],
         |r| Ok(Row {
             connection: r.get(0)?,
@@ -253,6 +288,7 @@ fn load_window(
             lease: r.get(6)?,
             owner: r.get(7)?,
             lease_expires: r.get(8)?,
+            diagnostic_reason: r.get(10)?,
         }),
     ).optional().map_err(|_| "storage_failed")
 }
@@ -264,7 +300,7 @@ fn load_appearance(
 ) -> Result<Option<Row>, &'static str> {
     db.query_row(
         "SELECT connection_id,operation_id,grant_revision,fingerprint,navigation_operation_id,view_generation,
-         state,expires_at,lease,owner_session,lease_expires FROM local_assistant_ui_snapshots WHERE connection_id=?1 AND operation_id=?2",
+         state,expires_at,lease,owner_session,lease_expires,diagnostic_reason FROM local_assistant_ui_snapshots WHERE connection_id=?1 AND operation_id=?2",
         params![connection, operation],
         |r| Ok(Row {
             connection: r.get(0)?,
@@ -280,6 +316,7 @@ fn load_appearance(
             lease: r.get(8)?,
             owner: r.get(9)?,
             lease_expires: r.get(10)?,
+            diagnostic_reason: r.get(11)?,
         }),
     ).optional().map_err(|_| "storage_failed")
 }
@@ -397,14 +434,18 @@ fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
 }
 
 fn project(row: &Row) -> Value {
-    json!({
+    let mut value = json!({
         "schema_version": 1,
         "operation_id": row.operation,
         "navigation_operation_id": row.navigation,
         "view_generation": row.generation,
         "state": row.state,
         "region": row.region
-    })
+    });
+    if let Some(reason) = row.diagnostic_reason.as_deref() {
+        value["diagnostic_reason"] = json!(reason);
+    }
+    value
 }
 
 fn public_metadata(row: &Row) -> Value {
@@ -1018,6 +1059,22 @@ pub(super) fn owner_finish(
         )
     })?;
     discard(&row);
+    if let Some(reason) = input.diagnostic_reason {
+        let reason = serde_json::to_value(reason).map_err(|_| "invalid_request")?;
+        let reason = reason.as_str().ok_or("invalid_request")?;
+        let table = if row.is_window() {
+            "local_assistant_ui_window_snapshots"
+        } else {
+            "local_assistant_ui_snapshots"
+        };
+        db.execute(
+            &format!(
+                "UPDATE {table} SET diagnostic_reason=?3 WHERE connection_id=?1 AND operation_id=?2"
+            ),
+            params![row.connection, row.operation, reason],
+        )
+        .map_err(|_| "storage_failed")?;
+    }
     change(db, &row, &input.outcome)
 }
 
@@ -1418,6 +1475,39 @@ mod tests {
         let consumed = submit_or_receipt(&db, &allowed, &op, None, true, now()).unwrap();
         assert_eq!(consumed["state"], "consumed");
         assert!(consumed.get("image_base64").is_none());
+
+        let blocked_op = uuid::Uuid::new_v4().to_string();
+        submit_or_receipt(
+            &db,
+            &allowed,
+            &blocked_op,
+            Some(&Target::AppWindow),
+            false,
+            now(),
+        )
+        .unwrap();
+        let blocked_lease = owner_request(&db, "window-shell", true).unwrap()["request"].clone();
+        owner_finish(
+            &db,
+            "window-shell",
+            true,
+            &allowed.connection_id,
+            allowed.revision,
+            OwnerFinish {
+                operation_id: blocked_op.clone(),
+                lease: blocked_lease["lease"].as_str().unwrap().to_owned(),
+                view_generation: None,
+                outcome: "blocked".into(),
+                diagnostic_reason: Some(SnapshotDiagnosticReason::RendererAttestationRejected),
+            },
+        )
+        .unwrap();
+        let blocked = submit_or_receipt(&db, &allowed, &blocked_op, None, true, now()).unwrap();
+        assert_eq!(blocked["state"], "blocked");
+        assert_eq!(
+            blocked["diagnostic_reason"],
+            "renderer_attestation_rejected"
+        );
 
         let combined = make_active_grant(&db, true, true, 'e');
         let second = uuid::Uuid::new_v4().to_string();

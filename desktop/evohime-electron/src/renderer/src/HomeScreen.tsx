@@ -101,7 +101,7 @@ export function HomeScreen({
       )}
       <div className="home__cards">
         {!personalChat && recent.length > 0 ? (
-          <section className="home__section" aria-label={t('Недавние чаты')}>
+          <section className="home__section home__section--recents" aria-label={t('Недавние чаты')}>
             <h3>{t('Продолжить')}</h3>
             <ul className="home__chats">
               {recent.map((chat) => (

@@ -34,9 +34,11 @@ export type WindowSnapshotRegion = {
   readonly rect: null
 }
 
+export type SnapshotDiagnosticReason = 'window_precondition_rejected' | 'renderer_attestation_rejected'
+  | 'presentation_changed' | 'capture_failed' | 'image_too_large'
 type Failure = 'blocked' | 'stale' | 'image_too_large' | 'capture_failed'
 export type AppearanceSnapshotResult =
-  | { readonly state: Failure }
+  | { readonly state: Failure; readonly diagnosticReason?: SnapshotDiagnosticReason }
   | { readonly state: 'captured'; readonly mimeType: 'image/png'; readonly width: number; readonly height: number; readonly bytes: Buffer }
 
 type Input = {
@@ -188,19 +190,23 @@ function validPng(bytes: Buffer, maxBytes: number, maxWidth: number, maxHeight: 
  * redaction shield is active. Never captures the OS desktop or other apps.
  */
 export async function captureWindowSnapshot(input: WindowInput): Promise<AppearanceSnapshotResult> {
-  if (!windowReady(input)) return { state: 'blocked' }
+  if (!windowReady(input)) return { state: 'blocked', diagnosticReason: 'window_precondition_rejected' }
   try {
     const size = windowSize(input)
     const before = await input.attest()
-    if (!before || !windowReady(input) || !validWindowRegion(before) || windowSize(input) !== size) return { state: 'blocked' }
+    if (!before) return { state: 'blocked', diagnosticReason: 'renderer_attestation_rejected' }
+    if (!windowReady(input)) return { state: 'blocked', diagnosticReason: 'window_precondition_rejected' }
+    if (!validWindowRegion(before) || windowSize(input) !== size) return { state: 'blocked', diagnosticReason: 'presentation_changed' }
     const image = await input.window.webContents.capturePage()
     const after = await input.attest()
-    if (!after || !windowReady(input) || !validWindowRegion(after) || !matchesWindow(before, after) || windowSize(input) !== size) return { state: 'stale' }
+    if (!after) return { state: 'stale', diagnosticReason: 'renderer_attestation_rejected' }
+    if (!windowReady(input)) return { state: 'stale', diagnosticReason: 'window_precondition_rejected' }
+    if (!validWindowRegion(after) || !matchesWindow(before, after) || windowSize(input) !== size) return { state: 'stale', diagnosticReason: 'presentation_changed' }
     if (image.isEmpty()) return { state: 'capture_failed' }
     const original = image.getSize()
     if (!Number.isSafeInteger(original.width) || !Number.isSafeInteger(original.height)
       || original.width <= 0 || original.height <= 0
-      || original.width > 8192 || original.height > 8192 || original.width * original.height > 16_777_216) return { state: 'capture_failed' }
+      || original.width > 8192 || original.height > 8192 || original.width * original.height > 16_777_216) return { state: 'capture_failed', diagnosticReason: 'capture_failed' }
     let encoded: { width: number; height: number; bytes: Buffer } | null = null
     let sawTooLarge = false
     for (const [targetWidth, targetHeight] of WINDOW_SCALE_TARGETS) {
@@ -221,20 +227,23 @@ export async function captureWindowSnapshot(input: WindowInput): Promise<Appeara
       }
       if (check === 'invalid') {
         bytes.fill(0)
-        return { state: 'capture_failed' }
+        return { state: 'capture_failed', diagnosticReason: 'capture_failed' }
       }
       encoded = { width: check.width, height: check.height, bytes }
       break
     }
-    if (!encoded) return { state: sawTooLarge ? 'image_too_large' : 'capture_failed' }
+    if (!encoded) return sawTooLarge
+      ? { state: 'image_too_large', diagnosticReason: 'image_too_large' }
+      : { state: 'capture_failed', diagnosticReason: 'capture_failed' }
     // Verify grant, window state, and active secret shield before releasing bytes.
     const final = await input.attest()
     if (!final || !windowReady(input) || !validWindowRegion(final) || !matchesWindow(before, final) || windowSize(input) !== size) {
       encoded.bytes.fill(0)
-      return { state: 'stale' }
+      return { state: 'stale', diagnosticReason: !final ? 'renderer_attestation_rejected'
+        : !windowReady(input) ? 'window_precondition_rejected' : 'presentation_changed' }
     }
     return { state: 'captured', mimeType: 'image/png', width: encoded.width, height: encoded.height, bytes: encoded.bytes }
   } catch {
-    return { state: 'capture_failed' }
+    return { state: 'capture_failed', diagnosticReason: 'capture_failed' }
   }
 }

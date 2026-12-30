@@ -260,7 +260,7 @@ describe('local assistant owner consent',()=>{
   it('requires explicit full-Hive opt-in and fingerprint; reviews proposals against their exact registered project',()=>{
     const {rerender}=render(surface([],false,true,'connected',false))
     const allProjects=[...projects,{project_id:'project-b',label:'Project B'}]
-    rerender(surface([response({grants:[grant],projects:allProjects})],false,true,'connected',false))
+    rerender(surface([response({grants:[{...grant,allow_global_autonomy:false}],projects:allProjects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
     const full=within(modal).getByRole('radio',{name:'Полный доступ'}) as HTMLInputElement
     expect(full.checked).toBe(false)
@@ -269,6 +269,8 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(full)
     expect(within(modal).queryByRole('combobox')).toBeNull()
     expect(within(modal).getByText(/пауза и возобновление без повторного согласия/i)).toBeTruthy()
+    const autonomy=within(modal).getByRole('checkbox',{name:/Разрешить этому подключению включать/})
+    fireEvent.click(autonomy)
     expect(within(modal).getByText(/Управление интерфейсом:.*не делает скриншоты/)).toBeTruthy()
     const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
     expect(allow.disabled).toBe(true)
@@ -276,9 +278,9 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(allow)
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.approve',connectionId,expectedVersion:1,
-      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true})
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_global_autonomy:true,allow_ordinary_tasks:true})
     }))
-    const active={...grant,state:'active',version:2,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true}
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_global_autonomy:true,allow_ordinary_tasks:true}
     rerender(surface([response(active)],false,true,'connected',false))
     expect(operations().at(-1)).toBe('local_bridge.owner_proposals')
     const proposal={connection_id:connectionId,grant_version:2,proposal_id:proposalId,project_id:'project-b',state:'pending',goal:'Проверить другой проект',created_at_ms:1000,updated_at_ms:1001}

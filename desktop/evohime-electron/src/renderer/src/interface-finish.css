@@ -347,9 +347,9 @@
 :root { --chat-column-max: clamp(40rem, 72vw, 70rem); }
 
 /* New chat: the welcome area takes only the space remaining above the
-   composer and suggestions. Its container height, not the desktop/window
-   height, determines how many optional recent chats are shown. Existing
-   chats retain their own history scroll surface. */
+   composer and suggestions. Use its own flex item as the size container.
+   The parent empty-chat container includes the composer and cannot tell
+   us how many recent rows fit. Existing chats keep native history scroll. */
 .chat--empty {
   container: empty-chat / size;
   justify-content: flex-start;
@@ -358,6 +358,7 @@
   padding-bottom: 8px;
 }
 .chat--empty .chat__scroll {
+  container: welcome-space / size;
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
@@ -388,23 +389,40 @@
   flex: 0 0 auto;
 }
 
-/* At 1282×1032 the central chat cell is already shorter than the window.
-   Keep the same typography and controls; save height on optional art and
-   recent rows, all of which remain accessible from the original chat rail. */
-@container empty-chat (max-height: 900px) {
-  .chat--empty .home .home__logo { width: 144px; }
-  .chat--empty .home__cards .home__section { margin-top: 12px; }
+/* Adapt optional welcome content to the actual area above the composer.
+   The row cap never changes the loaded list or the project sidebar. Art
+   scales with the available height; readable text and buttons do not. */
+.chat--empty .home .home__logo.lotus-stage { width: clamp(56px, 28cqh, 235px); }
+.chat--empty .home__cards .home__section--recents { margin-top: 12px; padding: 12px 16px; }
+@container welcome-space (max-height: 570px) {
+  .chat--empty .home__chats > li:nth-child(n + 5) { display: none; }
+}
+@container welcome-space (max-height: 480px) {
   .chat--empty .home__chats > li:nth-child(n + 4) { display: none; }
+}
+@container welcome-space (max-height: 390px) {
+  .chat--empty .home__chats > li:nth-child(n + 3) { display: none; }
+  .chat--empty .home__cards .home__section--recents { margin-top: 8px; padding: 10px 12px; }
+}
+@container welcome-space (max-height: 310px) {
+  .chat--empty .home__chats > li:nth-child(n + 2) { display: none; }
+}
+@container welcome-space (max-height: 260px) {
+  .chat--empty .home__section--recents { display: none; }
+}
+/* Approval is actionable, unlike a duplicate recent list. Preserve it when
+   the available space is too short to show both comfortably. */
+@container welcome-space (max-height: 640px) {
+  .chat--empty .home:has(.home-attention) .home__section--recents { display: none; }
+}
+/* The composer itself is still sized from the complete empty chat. */
+@container empty-chat (max-height: 900px) {
   .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 100px; }
 }
 @container empty-chat (max-height: 680px) {
-  .chat--empty .home .home__logo { width: 112px; }
-  .chat--empty .home__chats > li:nth-child(n + 3) { display: none; }
   .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 72px; }
 }
 @container empty-chat (max-height: 520px) {
-  .chat--empty .home .home__logo { width: 88px; }
-  .chat--empty .home__chats > li:nth-child(n + 2) { display: none; }
   .chat--empty > .home__section--suggestions { display: none; }
   .chat--empty .composer__eva-stage > .eva-companion--prominent { width: 52px; }
 }
@@ -413,10 +431,12 @@
 }
 /* In a truly short window (or a narrow window with wrapped controls) the
    composer itself can exceed the remaining height. Restore the outer scroll
-   as a last resort rather than clipping the editor or its controls. */
+   as a last resort and release size containment so intrinsic content flows. */
 @media (max-height: 480px), (max-width: 700px) and (max-height: 600px) {
   .chat--empty { overflow-y: auto; }
-  .chat--empty .chat__scroll { flex: 0 0 auto; overflow: visible; }
+  .chat--empty .chat__scroll { container: none; flex: 0 0 auto; overflow: visible; }
+  .chat--empty .home .home__logo.lotus-stage { width: 88px; }
+  .chat--empty .home__chats > li:nth-child(n + 2) { display: none; }
 }
 .chat--empty .home__section--suggestions {
   width: 100%;

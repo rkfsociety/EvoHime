@@ -6,6 +6,7 @@ import {
   captureAppearanceSnapshot,
   captureWindowSnapshot,
   type AppearanceSnapshotRegion,
+  type SnapshotDiagnosticReason,
   type WindowSnapshotRegion
 } from './appearance-snapshot'
 import type { CorePipeClient } from './ipc/pipe-client'
@@ -226,8 +227,10 @@ export class LocalAssistantUiSnapshot {
       || expiry > lease.lease_expires_at_ms || expiry > now + (lease.region === 'app_window' ? MAX_AUTHORIZED_MS : 5000)) return null
     return { ...lease, lease_expires_at_ms: expiry }
   }
-  private async finish(lease: Lease, outcome: 'blocked' | 'stale', epoch: number): Promise<void> {
-    if (this.fresh(lease, epoch)) await this.send('local_bridge.owner_snapshot_finish', lease, { outcome }, epoch)
+  private async finish(lease: Lease, outcome: 'blocked' | 'stale', epoch: number,
+    diagnosticReason?: SnapshotDiagnosticReason): Promise<void> {
+    if (this.fresh(lease, epoch)) await this.send('local_bridge.owner_snapshot_finish', lease,
+      { outcome, ...(diagnosticReason ? { diagnostic_reason: diagnosticReason } : {}) }, epoch)
   }
 
   /** Only the exact native main-frame sender can answer a pending attestation. */
@@ -299,7 +302,10 @@ export class LocalAssistantUiSnapshot {
 
   private async handle(lease: Lease, epoch: number): Promise<void> {
     const target = this.resolveTarget(lease)
-    if (!target || !this.exact(lease, target, epoch)) { await this.finish(lease, 'blocked', epoch); return }
+    if (!target || !this.exact(lease, target, epoch)) {
+      await this.finish(lease, 'blocked', epoch, lease.region === 'app_window' ? 'window_precondition_rejected' : undefined)
+      return
+    }
     // Redemption happens before any capture. No bytes are sent if the subsequent
     // real renderer attestation is missing, redacted-shield fails, or changes.
     const authorized = await this.authorize(lease, epoch)
@@ -324,7 +330,7 @@ export class LocalAssistantUiSnapshot {
           }
         })
       if (result.state !== 'captured') {
-        await this.finish(lease, result.state === 'stale' ? 'stale' : 'blocked', epoch)
+        await this.finish(lease, result.state === 'stale' ? 'stale' : 'blocked', epoch, result.diagnosticReason)
         return
       }
       bytes = result.bytes

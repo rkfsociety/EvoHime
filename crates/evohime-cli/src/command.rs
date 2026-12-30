@@ -110,6 +110,17 @@ pub enum Command {
         /// Either pause or resume.
         action: String,
     },
+    /// Reads or changes global Hive autonomy using a separately granted scope.
+    BridgeHiveAutonomy {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Stable operation UUID. Reuse only with identical action and revision.
+        operation_id: String,
+        /// One of status, run, drain, or stop.
+        action: String,
+        /// Exact Hive settings revision; zero is a read-current sentinel for status only.
+        expected_settings_revision: u64,
+    },
     /// Queue a read-only ordinary task request; only the owner Shell can admit it.
     BridgeTaskSubmit {
         /// Exact owner-approved connection identifier.
@@ -252,6 +263,7 @@ impl Command {
                 | Self::BridgeProposalStatus { .. }
                 | Self::BridgeCancelProposal { .. }
                 | Self::BridgeHiveLifecycle { .. }
+                | Self::BridgeHiveAutonomy { .. }
                 | Self::BridgeTaskSubmit { .. }
                 | Self::BridgeTaskSubmitSelected { .. }
                 | Self::BridgeTaskStatus { .. }
