@@ -819,8 +819,8 @@ fn reject_root_before_effect(
     if changed != 1 {
         return Err("owner_lease_stale");
     }
-    let receipt = load(&transaction, &input.connection_id, &input.operation_id)?
-        .ok_or("storage_failed")?;
+    let receipt =
+        load(&transaction, &input.connection_id, &input.operation_id)?.ok_or("storage_failed")?;
     let result = projection(&receipt);
     transaction.commit().map_err(|_| "storage_failed")?;
     Ok(result)
