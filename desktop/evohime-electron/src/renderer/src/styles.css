@@ -12705,6 +12705,32 @@ body {
    to the workspace rather than the individual card width. */
 .main__scroll:has(.hive-stage--dashboard) { container-name: hive-dashboard; }
 
+/* Only genuinely wide workspace content can share a single toolbar row.
+   Keep the same two intrinsic status tracks; controls can wrap independently
+   rather than forcing status text into a scrolling or clipped line. */
+@container hive-dashboard (min-width: 1260px) {
+  .hive-toolbar {
+    flex-wrap: nowrap;
+    padding: 5px 10px;
+    margin-bottom: 4px;
+  }
+  .hive-toolbar__project { flex: 0 1 200px; }
+  .hive-toolbar__status {
+    flex: 1 1 0;
+    order: 0;
+    min-width: 0;
+    overflow: visible;
+  }
+  .hive-toolbar .hive-console__controls {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: min(600px, 46%);
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+  .hive-map-heading { padding: 4px 10px; }
+}
+
 @container hive-dashboard (max-width: 1160px) {
   .hive-chat-icon-btn {
     width: 32px;

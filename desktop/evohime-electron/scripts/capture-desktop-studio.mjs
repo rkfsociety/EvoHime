@@ -88,6 +88,7 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
     const buttons = Array.from(list.querySelectorAll('.hive-agent-button'))
     const toolbar = element.querySelector('.hive-toolbar')
     const toolbarStatus = element.querySelector('.hive-toolbar__status')
+    const toolbarControls = toolbar.querySelector('.hive-console__controls')
     const footer = element.querySelector('.hive-city-scene__footer')
     const mapStatus = element.querySelector('.hive-city-scene__status-badges')
     const withinAndSeparate = (parent, children) => {
@@ -110,6 +111,10 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
       documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
       stageWidth: element.clientWidth, stageScrollWidth: element.scrollWidth,
       toolbarWidth: toolbar.clientWidth, toolbarScrollWidth: toolbar.scrollWidth,
+      toolbarHeight: toolbar.getBoundingClientRect().height,
+      toolbarCompactRow: getComputedStyle(toolbar).flexWrap === 'nowrap' &&
+        getComputedStyle(toolbarStatus).order === '0',
+      toolbarControlsWidth: toolbarControls.clientWidth, toolbarControlsScrollWidth: toolbarControls.scrollWidth,
       toolbarTextWidth: toolbarStatus.clientWidth, toolbarTextScrollWidth: toolbarStatus.scrollWidth,
       toolbarTextHeight: toolbarStatus.getBoundingClientRect().height,
       statusNoOverlap: withinAndSeparate(toolbarStatus, toolbarStatus.children),
@@ -132,6 +137,8 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
       (width > 760 ? layout.work.x <= layout.canvas.x : layout.work.y <= layout.canvas.y) ||
       layout.documentWidth > width + 1 || layout.stageScrollWidth > layout.stageWidth + 1 ||
       layout.toolbarScrollWidth > layout.toolbarWidth + 1 || layout.toolbarTextScrollWidth > layout.toolbarTextWidth + 1 ||
+      layout.toolbarControlsScrollWidth > layout.toolbarControlsWidth + 1 ||
+      (layout.stageWidth >= 1260 && !layout.toolbarCompactRow) ||
       layout.footerScrollWidth > layout.footerWidth + 1 || layout.mapStatusScrollWidth > layout.mapStatusWidth + 1 ||
       !layout.statusNoOverlap || !layout.footerNoOverlap || !layout.toolbarNoOverlap ||
       layout.projectWidth > 200 + 1 ||
@@ -759,6 +766,7 @@ try {
   await verifyHiveOverviewLayout(page, 1440, 900)
   await captureHive(page, 'hive-16-agents-1280x1032', 1280, 1032)
   await verifyHiveOverviewLayout(page, 1280, 1032)
+  await verifyStableHiveLayout(page, 1280, 1032)
   await verifyStableHiveLayout(page, 1920, 1032, true)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.waitForTimeout(180)
