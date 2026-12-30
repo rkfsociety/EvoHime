@@ -762,10 +762,8 @@ pub(super) async fn owner_request(
     let request = load(db.connection(), &connection, &operation)?.ok_or("storage_failed")?;
     let error = if !same_grant(db.connection(), &request, current) || !same_project(&db, &request) {
         Some("project_or_grant_changed")
-    } else if let Err(error) = selected_gateway_status(bridge, &request) {
-        Some(error)
     } else {
-        None
+        selected_gateway_status(bridge, &request).err()
     };
     if let Some(error) = error {
         db.connection()

@@ -557,7 +557,7 @@ describe('local assistant owner consent',()=>{
     expect(within(modal).queryByRole('combobox')).toBeNull()
     expect(within(modal).getByText(/Доступно:/)).toBeTruthy()
     expect(within(modal).getByText(/Недоступно:/)).toBeTruthy()
-    expect(within(modal).getByText(/удалённая установка и перезапуск Евы/)).toBeTruthy()
+    expect(within(modal).getByText(/удалённая установка и перезапуск\./)).toBeTruthy()
     const detail=within(modal).getByText('Все разрешения и ограничения').closest('details') as HTMLDetailsElement
     expect(detail.open).toBe(false)
     fireEvent.click(within(modal).getByText('Все разрешения и ограничения'))
@@ -602,7 +602,7 @@ describe('local assistant owner consent',()=>{
     expect(within(modal).getByText('Снимки оформления показывают только карточки тем.')).toBeTruthy()
     expect(within(modal).getByText(/Архивируются и восстанавливаются только новые завершённые тестовые API-чаты/)).toBeTruthy()
     expect(within(modal).getByText(/Удаление скрывает из списка только явно выбранный завершённый тестовый API-чат/)).toBeTruthy()
-    expect(within(modal).getByText(/технические журналы сохраняются. Обычные чаты не разрешены/)).toBeTruthy()
+    expect(within(modal).getByText(/технические журналы сохраняются; обычные чаты не включены\./)).toBeTruthy()
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
     const verified=within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement
     const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
