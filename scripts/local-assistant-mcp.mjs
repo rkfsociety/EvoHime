@@ -431,6 +431,21 @@ function ordinaryInventoryProjection(result) {
     projected.ordinary_task_settings={...ordinaryFixedSettings}
     projected.ordinary_task_scope_allowed=result.ordinary_task_scope_allowed
   }
+  if(Object.hasOwn(result,'ordinary_route_catalog')) {
+    const catalog=result.ordinary_route_catalog
+    if(projected.ordinary_task_scope_allowed!==true||!objectValue(catalog)||catalog.scope!=='configured_followup_compatible_default_only'||
+      catalog.selection_available!==false||catalog.truncated!==false||!Array.isArray(catalog.routes)||
+      !(catalog.state==='unavailable'&&catalog.routes.length===0||catalog.state==='configured'&&catalog.routes.length===1))throw new Error('local_bridge_invalid_response')
+    const routes=catalog.routes.map(row=>{
+      if(!objectValue(row)||![row.route_id,row.revision].every(id=>typeof id==='string'&&id.length===36&&proposalIdPattern.test(id))||
+        row.route_id===row.revision||row.provider!=='openai_compatible'||row.profile_id!=='rout'||row.model!=='qwen/qwen4-35b'||
+        row.availability!=='configured'||row.reasoning_effort_configurable!==false)throw new Error('local_bridge_invalid_response')
+      return {route_id:row.route_id,revision:row.revision,provider:'openai_compatible',profile_id:'rout',
+        model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false}
+    })
+    projected.ordinary_route_catalog={scope:'configured_followup_compatible_default_only',selection_available:false,
+      state:catalog.state,truncated:false,routes}
+  }
   for(const scope of ['chat_management_scope_allowed','chat_deletion_scope_allowed','ordinary_followup_scope_allowed','ordinary_followup_status_scope_allowed']) {
     if(Object.hasOwn(result,scope)&&typeof result[scope]!=='boolean')throw new Error('local_bridge_invalid_response')
     projected[scope]=result[scope]===true

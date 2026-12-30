@@ -51,12 +51,17 @@ export interface PulseCamera {
   readonly zoom: number
 }
 
+export interface PulseCameraInsets {
+  readonly x: number
+  readonly y: number
+}
+
 /** Fits every city and its visible nodes into the current canvas viewport. */
 export function fitPulseLayoutCamera(
   layout: PulseLayout,
   viewportWidth: number,
   viewportHeight: number,
-  padding = 64,
+  padding: number | PulseCameraInsets = 64,
   center?: { readonly x: number; readonly y: number; readonly minimumRadius: number },
   viewportLabels = false,
   stableOrbit = false
@@ -75,10 +80,23 @@ export function fitPulseLayoutCamera(
 
   for (const city of [layout.primary, ...layout.secondary]) {
     includeCircle(city.centerX, city.centerY, city.queenRadius + 18)
-    for (const agent of city.agents) includeCircle(agent.x, agent.y, viewportLabels ? 32 : 72)
+    for (const agent of city.agents) {
+      const extent = viewportLabels ? 46 : 72
+      if (stableOrbit && city.cityBlocks && city.orbitStretch) {
+        const { x: sx, y: sy } = city.orbitStretch
+        const radial = Math.hypot((agent.x - city.centerX) / sx, (agent.y - city.centerY) / sy)
+        minX = Math.min(minX, city.centerX - radial * sx - extent)
+        maxX = Math.max(maxX, city.centerX + radial * sx + extent)
+        minY = Math.min(minY, city.centerY - radial * sy - extent)
+        maxY = Math.max(maxY, city.centerY + radial * sy + extent)
+      } else includeCircle(agent.x, agent.y, extent)
+    }
+    const safePlanetLimit = viewportLabels ? (stableOrbit ? pulseCityFitRadiusUpperBound(city) : pulseCitySafePlanetRadius(city)) : 0
     for (const cluster of city.clusters) {
       // Overview labels are placed in screen space; reserve the actual platform and its shallow bevel.
-      const extent = viewportLabels ? cluster.radius * 1.03 + 6 : cluster.radius + 42
+      // Include module/file satellites, the fixed planet name, and any active
+      // planet halo in the actual fit envelope.
+      const extent = viewportLabels ? pulseClusterFitExtent(cluster, safePlanetLimit) : cluster.radius + 42
       if (stableOrbit && city.cityBlocks && city.orbitStretch) {
         // Reserve the entire ellipse, not just the current angular position.
         const { x: sx, y: sy } = city.orbitStretch
@@ -92,22 +110,24 @@ export function fitPulseLayoutCamera(
   }
 
   const x = center?.x ?? (minX + maxX) / 2
-  const y = center?.y ?? ((minY + maxY) / 2 + (viewportLabels ? 14 : 0))
+  const y = center?.y ?? ((minY + maxY) / 2 + (viewportLabels && !stableOrbit ? 14 : 0))
   const boundsWidth = Math.max(1, 2 * Math.max(x - minX, maxX - x, center?.minimumRadius ?? 0))
   const boundsHeight = Math.max(1, 2 * Math.max(y - minY, maxY - y, center?.minimumRadius ?? 0))
   const width = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 800
   const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 600
-  const availableWidth = Math.max(1, width - padding * 2)
-  const availableHeight = Math.max(1, height - padding * 2)
+  const paddingX = typeof padding === 'number' ? padding : padding.x
+  const paddingY = typeof padding === 'number' ? padding : padding.y
+  const availableWidth = Math.max(1, width - paddingX * 2)
+  const availableHeight = Math.max(1, height - paddingY * 2)
   const zoom = Math.max(
-    MIN_CAMERA_ZOOM,
+    stableOrbit ? Number.MIN_VALUE : MIN_CAMERA_ZOOM,
     Math.min(MAX_CAMERA_ZOOM, availableWidth / boundsWidth, availableHeight / boundsHeight)
   )
 
   return {
     x,
     y,
-    zoom: stableOrbit ? Math.max(MIN_CAMERA_ZOOM, Math.floor(zoom * 100) / 100) : Number(zoom.toFixed(2))
+    zoom: stableOrbit ? zoom : Number(zoom.toFixed(2))
   }
 }
 
@@ -115,6 +135,14 @@ export function fitPulseLayoutCamera(
 export function overviewScenePadding(width: number, height: number): number {
   const edge = Math.min(width, height)
   return Number.isFinite(edge) && edge > 0 ? Math.max(10, Math.min(20, Math.round(edge * .028))) : 18
+}
+
+/** Reserve the same visible edge ratio on both axes, including wide canvases. */
+export function overviewSceneInsets(width: number, height: number): PulseCameraInsets {
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    return { x: 18, y: 18 }
+  }
+  return { x: Math.round(width * .11), y: Math.round(height * .11) }
 }
 
 /** Keeps real curved routes inside an automatic viewport without moving its center. */
@@ -128,7 +156,7 @@ export function limitPulseCameraToPaths(
     halfWidth = Math.max(halfWidth, Math.abs(point.x - camera.x))
     halfHeight = Math.max(halfHeight, Math.abs(point.y - camera.y))
   }
-  return Math.max(MIN_CAMERA_ZOOM, Math.min(camera.zoom,
+  return Math.max(Math.min(MIN_CAMERA_ZOOM, camera.zoom), Math.min(camera.zoom,
     Math.max(1, viewportWidth / 2 - padding) / Math.max(1, halfWidth),
     Math.max(1, viewportHeight / 2 - padding) / Math.max(1, halfHeight)))
 }
@@ -454,6 +482,33 @@ export function addActiveAgentHints(
   const cities = [...world.cities]
   cities[cityIndex] = { ...city, sectors: [...sectors, ...addedSectors] }
   return { world: { ...world, cities }, liveIds: liveIdsByNode }
+}
+
+/** Presentation only: a dashboard with an explicit live roster must not retain
+ * old busy nodes or outbound journeys. Current authoritative returns still finish. */
+export function currentDashboardActivity(
+  world: HoneycombWorldState,
+  liveIds: ReadonlyMap<string, string>,
+  hints: readonly HiveCityAgentHint[] | undefined
+): HoneycombWorldState {
+  if (!world.paused && hints === undefined) return world
+  const working = new Set((hints ?? []).filter(hint => normalizeHintText(hint.currentAction) !== 'completed').map(hint => hint.id))
+  const returns = new Set(activeHoneycombDispatches(world, []).map(dispatch =>
+    JSON.stringify([dispatch.cityId, dispatch.agentId, dispatch.role, dispatch.id])))
+  const visible = new Set<string>()
+  const cities = world.cities.map(city => ({ ...city,
+    queenWorking: !world.paused && city.queenWorking,
+    sectors: city.sectors.map(sector => ({ ...sector, agents: sector.agents.map(agent => {
+      const returning = returns.has(JSON.stringify([city.id, agent.id, agent.role, agent.activeTripId]))
+      const busy = !world.paused && agent.busy && (returning || working.has(liveIds.get(agent.id) ?? agent.id))
+      if (busy) visible.add(JSON.stringify([city.id, agent.id, agent.role, agent.activeTripId]))
+      return busy ? agent : { ...agent, busy: false, activeTripId: null }
+    }) }))
+  }))
+  const projected = { ...world, cities, queenWorking: !world.paused && world.queenWorking,
+    activeDispatches: world.activeDispatches.filter(dispatch =>
+      visible.has(JSON.stringify([dispatch.cityId, dispatch.agentId, dispatch.role, dispatch.id]))) }
+  return { ...projected, activeDispatches: activeHoneycombDispatches(projected, (hints ?? []).filter(hint => working.has(hint.id))) }
 }
 
 function mapUnavailableText(reason: CityIslandUnavailableReason | null | undefined): string {
@@ -1114,7 +1169,7 @@ function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): n
  * поэтому абсолютно НЕ зависит от фазы вращения (планеты не меняют размер туда-сюда)
  * и гарантирует зазор между соседями и звездой в любой точке эллипса.
  */
-function computeCitySafePlanetRadius(
+export function pulseCitySafePlanetRadius(
   city: {
     readonly centerX: number
     readonly centerY: number
@@ -1170,6 +1225,44 @@ function sectorPlanetDrawRadius(
   const quantized = Math.ceil(neededWorld / 8) * 8
   const limit = Number.isFinite(maxSafeRadius) ? Math.max(22, Math.min(260, Math.floor(maxSafeRadius / 4) * 4)) : 260
   return Math.max(Math.min(base, limit), Math.min(limit, quantized))
+}
+
+/** Different rings rotate at different speeds, so pair spacing at a single
+ * phase is not an upper bound. The minimum normalized sun distance is phase
+ * invariant and bounds the renderer's safe radius for the whole revolution. */
+function pulseCityFitRadiusUpperBound(city: PulseCityLayout): number {
+  const sx = city.orbitStretch?.x ?? 1
+  const sy = city.orbitStretch?.y ?? 1
+  const minSun = Math.min(...city.clusters.map(cluster =>
+    Math.hypot((cluster.x - city.centerX) / sx, (cluster.y - city.centerY) / sy) * Math.min(sx, sy)))
+  return Math.max(22, minSun * .42)
+}
+
+/** Conservative world-space bounds for a planet, its label, and visible moons. */
+export function pulseClusterFitExtent(
+  cluster: Parameters<typeof cosmicPlanetRadius>[0],
+  maxSafeRadius: number
+): number {
+  const labelWidthUpperBound = Array.from(sectorLabelText(cluster.label)).length * 12
+  const neededScreenPx = Math.max(30, labelWidthUpperBound / 2 + PLANET_LABEL_PADDING_PX)
+  const neededWorld = Math.ceil(neededScreenPx / (0.96 * PLANET_REFERENCE_ZOOM) / 8) * 8
+  const limit = Number.isFinite(maxSafeRadius)
+    ? Math.max(22, Math.min(260, Math.floor(maxSafeRadius / 4) * 4)) : 260
+  const platformRadius = Math.max(
+    Math.min(cosmicPlanetRadius(cluster), limit),
+    Math.min(limit, neededWorld)
+  )
+  const outerPlanet = platformRadius * 1.52 // Reserve the largest possible current-access halo without camera jumps.
+  // Use the painter's real orbital offsets and its outward displacement when
+  // the planet grows. Include the moon body and its active-file beacon.
+  const radii = cluster.modules.map((_, index) => {
+    const offset = clusterModuleOffset({ ...cluster, modulePattern: 'orbital' }, index)
+    return Math.hypot(offset.x, offset.y)
+  })
+  const closest = radii.length ? Math.min(...radii) : 0
+  const push = closest > 0 ? Math.max(0, platformRadius * 1.04 + 18 - closest) : 0
+  const outerMoon = radii.length ? Math.max(...radii) + Math.max(push + 24, 28) : 0
+  return Math.max(cluster.radius + 24, outerPlanet + 4, outerMoon)
 }
 
 /** Все надписи проходят единый collision admission в экранном пространстве. */
@@ -1244,7 +1337,7 @@ function drawOrbitLabels(
         isSelected ? 7 : 6, agentColor(agent.role), agent.busy,
         selected?.kind === 'agent' && selected.id !== agent.id ? .36 : 1)
     }
-    const safePlanetLimit = computeCitySafePlanetRadius(city)
+  const safePlanetLimit = pulseCitySafePlanetRadius(city)
     for (const cluster of city.clusters) {
       const pose = poses.get(cluster.id)
       if (!pose) continue
@@ -1262,8 +1355,8 @@ function drawOrbitLabels(
       // На рабочем и увеличенном масштабе показываем полное имя фиксированным 12px.
       // При экстремальном отдалении, когда сфера ограничена зазором между орбитами,
       // аккуратно скрываем переполняющий текст, чтобы не наползать на соседние планеты.
-      if (innerDiameter < 24 && !isSelected && !isHovered) continue
-      const displayText = rawWidth <= innerDiameter || isSelected || isHovered
+      if (innerDiameter < 24) continue
+      const displayText = rawWidth <= innerDiameter
         ? sectorDisplay
         : compactOrbitLabel(sectorDisplay, Math.max(12, innerDiameter), (v) => measurePlanetLabelWidth(ctx, v))
       if (!displayText) continue
@@ -1391,9 +1484,9 @@ export function createPulseFrameScheduler(
   }
 }
 
-/** Reduced motion still advances real, visible journeys and their arrival receipts. */
+/** Cosmic motion is independent of task state; reduced motion still advances real journeys. */
 export function pulseNeedsContinuousFrames(paused: boolean, reduced: boolean, journeyCount: number): boolean {
-  return !paused && (!reduced || journeyCount > 0)
+  return !reduced || (!paused && journeyCount > 0)
 }
 
 /** Project-local presentation identity, never an identity for agents or files.
@@ -1453,8 +1546,9 @@ export function HivePulseScene({
         next = { ...next, cities }
       }
     }
-    return addActiveAgentHints(next, activeAgents)
-  }, [worldProp, projectMap, projectName, activeAgents])
+    const projected = addActiveAgentHints(next, activeAgents)
+    return activeAgentsOnly ? { ...projected, world: currentDashboardActivity(projected.world, projected.liveIds, activeAgents) } : projected
+  }, [worldProp, projectMap, projectName, activeAgents, activeAgentsOnly])
 
   const sceneIdentity = pulseSceneProjectIdentity(world, projectMap, projectName, projectPath)
   const canRetainEnvelope = hasAvailableWorld && (worldProp !== undefined ||
@@ -1552,7 +1646,7 @@ export function HivePulseScene({
   selectedRef.current = selected
 
   const clampZoom = useCallback((value: number): number => {
-    return Math.max(MIN_CAMERA_ZOOM, Math.min(MAX_CAMERA_ZOOM, value))
+    return Math.max(Math.min(MIN_CAMERA_ZOOM, cameraRef.current.zoom), Math.min(MAX_CAMERA_ZOOM, value))
   }, [])
 
   const fitCamera = useCallback((force: boolean): void => {
@@ -1569,7 +1663,7 @@ export function HivePulseScene({
     const current = overview ? layoutRef.current :
       rendered?.primary.city.id === worldRef.current.primaryCityId &&
       rendered.primary.city.modules === layoutRef.current.primary.city.modules ? rendered : layoutRef.current
-    const next = fitPulseLayoutCamera(current, width, height, overview ? overviewScenePadding(width, height) : 64, undefined, overview, overview)
+    const next = fitPulseLayoutCamera(current, width, height, overview ? overviewSceneInsets(width, height) : 64, undefined, overview, overview)
     if (!force && fitted.current && overview && next.zoom >= cameraRef.current.zoom &&
         document.documentElement.dataset['reduceMotion'] !== 'true') {
       cameraTarget.current = next
@@ -1734,6 +1828,7 @@ export function HivePulseScene({
     let previousOutcomes: HiveCitySceneProps['outcomes']
     let previousCity = ''
     let time = 0
+    let orbitTime = 0
     const renderFrame = (now: number): boolean => {
       const measure = studioProfile?.active() === true
       const frameStart = measure ? performance.now() : 0
@@ -1746,8 +1841,11 @@ export function HivePulseScene({
       const paused = currentWorld.paused
       const reduceMotion = document.documentElement.dataset['reduceMotion'] === 'true'
       const animateActivity = !paused && !reduceMotion
-      const settleImmediately = paused || reduceMotion
-      if (!paused) time += dtSec * 1000
+      const settleImmediately = reduceMotion
+      time += dtSec * 1000
+      // Celestial motion has its own clock. Task pauses and provider limits do
+      // not freeze the map; reduced motion freezes this clock at its current phase.
+      orbitTime = advanceCosmicTime(orbitTime, dtSec, !reduceMotion)
       const visual = visualRef.current
       const focus = selectedRef.current?.kind === 'agent' ? selectedRef.current.id : null
       const alphaFor = (id: string): number => focus && id !== focus ? 0.22 : 1
@@ -1772,8 +1870,8 @@ export function HivePulseScene({
       }
       // The whole stable constellation follows a slow orbit around the sun.
       // Moon motion is independent of task events; reduced motion freezes both.
-      const orbitPhase = reduceMotion ? 0 : (time / 60000) * Math.PI * 2
-      const agentPhase = reduceMotion ? 0 : (time / 48000) * Math.PI * 2
+      const orbitPhase = (orbitTime / 60000) * Math.PI * 2
+      const agentPhase = (orbitTime / 48000) * Math.PI * 2
       const turnCity = (city: PulseCityLayout): PulseCityLayout =>
         rotatePulseAgents(rotateCosmicSectors(city, orbitPhase), agentPhase)
       const currentLayout = { ...baseLayout, primary: turnCity(baseLayout.primary), secondary: baseLayout.secondary.map(turnCity) }
@@ -1850,7 +1948,7 @@ export function HivePulseScene({
         }),
         clusters: cityLayout.clusters.map((cluster) => {
           const pose = poses.get(cluster.id)
-          const moonPhase = reduceMotion ? 0 : time / 5600
+          const moonPhase = orbitTime / 5600
           return { ...cluster, x: pose?.x ?? cluster.x, y: pose?.y ?? cluster.y,
             modulePattern: 'orbital' as const, moduleRotation: cluster.moduleRotation + moonPhase }
         })
@@ -1866,7 +1964,7 @@ export function HivePulseScene({
       const allEffectiveCities = [effectivePrimary, ...effectiveSecondary]
       const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
       const byAgent = new Map<string, readonly { x: number; y: number }[]>()
-      for (const cityLayout of allEffectiveCities) {
+      for (const cityLayout of currentWorld.activeDispatches.length === 0 || paused ? [] : allEffectiveCities) {
         const bundle = buildCosmicFlightRoutes(currentWorld, cityLayout, previousFlightRoutes)
         for (const [id, path] of bundle.byDispatch) byDispatch.set(id, path)
         for (const [id, path] of bundle.byAgent) byAgent.set(id, path)
@@ -1891,7 +1989,12 @@ export function HivePulseScene({
           }
         }
       )
-      if (!animateActivity) waves.clear()
+      if (!animateActivity || (overview && currentWorld.activeDispatches.length === 0)) waves.clear()
+      if (paused || (overview && currentWorld.activeDispatches.length === 0)) {
+        heat.clear()
+        shipVisuals.clear()
+        travellingAgentsRef.current.clear()
+      }
       for (const id of arrivals) {
         const item = visual.dispatches.get(id)
         const dock = shipVisuals.get(id)?.pose
@@ -1907,7 +2010,8 @@ export function HivePulseScene({
           heat.set(moduleId, { at: time, color: pulseColor(visual.dispatches.get(id), '#ac9bff') })
         }
       }
-      for (const [id, touch] of heat) if (!heatOpacity(time - touch.at)) heat.delete(id)
+      const activeModules = overview ? new Set(visual.targets.values()) : null
+      for (const [id, touch] of heat) if ((activeModules && !activeModules.has(id)) || !heatOpacity(time - touch.at)) heat.delete(id)
       if (reduceMotion && journeyState.journeys.size === 0) heat.clear()
       const journeyEnd = measure ? performance.now() : 0
 
@@ -1959,7 +2063,7 @@ export function HivePulseScene({
       ctx.clearRect(0, 0, width, height)
       // Screen-space decoration only: the camera/world transform, hit tests,
       // orbital geometry, labels and real dispatch timing below are untouched.
-      ambientTime = advanceCosmicTime(ambientTime, dtSec, animateActivity)
+      ambientTime = advanceCosmicTime(ambientTime, dtSec, !reduceMotion)
       if (animateActivity) {
         const camera = cameraRef.current
         const ease = 1 - Math.exp(-dtSec * 2)
@@ -2117,7 +2221,7 @@ export function HivePulseScene({
         const paths = [...activeRoutes.byDispatch.values(), ...Array.from(journeyState.journeys.values(), (j) => j.path)]
         const safeZoom = limitPulseCameraToPaths(cam, width, height, paths, overviewScenePadding(width, height))
         if (safeZoom < cam.zoom - .002) {
-          cam.zoom = Math.max(MIN_CAMERA_ZOOM, Math.floor(safeZoom * 1000) / 1000)
+          cam.zoom = Math.min(cam.zoom, safeZoom)
           if (cameraTarget.current && cameraTarget.current.zoom > cam.zoom) {
             cameraTarget.current = { ...cameraTarget.current, zoom: cam.zoom }
           }
@@ -2330,7 +2434,7 @@ export function HivePulseScene({
       const quietGuides: (readonly { x: number; y: number }[])[] = []
       // No by-agent fallback: parallel requests can target different modules.
       for (const { dispatch, path } of pendingFileGuides(
-        currentWorld.activeDispatches, activeRoutes, journeyState.journeys, journeyState.completed
+        paused ? [] : currentWorld.activeDispatches, activeRoutes, journeyState.journeys, journeyState.completed
       )) {
         const agent = allCities.find(city => city.city.id === dispatch.cityId)?.agents.find(a => a.id === dispatch.agentId)
         if (!agent) continue
@@ -2501,7 +2605,7 @@ export function HivePulseScene({
             }
           }
           ctx.save(); ctx.translate(agent.x, agent.y)
-          ctx.rotate((reduceMotion ? 0 : time / 11000) + agent.angle)
+          ctx.rotate(orbitTime / 11000 + agent.angle)
           if (station) ctx.drawImage(station, -24, -24, 48, 48)
           else paintAgentStation(ctx, roleColor, agent.role)
           ctx.restore()
@@ -2704,7 +2808,7 @@ export function HivePulseScene({
             if (planetSprite) {
               const extent = platformRadius * 1.12
               // Вращается только поверхность, освещение по-прежнему смотрит на Еву.
-              const spin = reduceMotion ? 0 : (time / (3700 + hue * 12)) % (Math.PI * 2)
+              const spin = (orbitTime / (3700 + hue * 12)) % (Math.PI * 2)
               for (const [index, layer] of layers.entries()) {
                 ctx.save()
                 if (layer === 'surface') ctx.rotate(spin)
@@ -3311,37 +3415,37 @@ export function HivePulseScene({
       {mapAvailability !== 'available' || projectMap?.status === 'partial' || projectMap?.status === 'stale' || (world.paused && hasAvailableWorld) || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading" tabIndex={0} title={translate('Сканирование карты проекта…')}>
               {translate('Сканирование карты проекта…')}
             </span>
           ) : null}
           {mapAvailability === 'unavailable' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable" tabIndex={0} title={translate(mapUnavailableText(mapUnavailableReason))}>
               {translate(mapUnavailableText(mapUnavailableReason))}
             </span>
           ) : null}
           {mapAvailability === 'available' && (projectMap?.status === 'partial' || projectMap?.status === 'stale') ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-partial">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-partial" tabIndex={0} title={translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}>
               {translate(projectMap.status === 'stale' ? 'Показана последняя доступная карта; данные могли измениться' : 'Сканирование неполное; счётчики могут быть неполными')}
             </span>
           ) : null}
           {mapAvailability === 'project-not-found' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing" tabIndex={0} title={translate('Карта выбранного проекта не найдена')}>
               {translate('Карта выбранного проекта не найдена')}
             </span>
           ) : null}
           {hasAvailableWorld && world.paused ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--paused" data-testid="hive-pulse-paused">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--paused" data-testid="hive-pulse-paused" tabIndex={0} title={translate('Пульсы остановлены')}>
               {translate('Пульсы остановлены')}
             </span>
           ) : null}
           {!overview && visibleActiveAgentCount > 0 ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--active" data-testid="hive-active-work-status">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--active" data-testid="hive-active-work-status" tabIndex={0} title={translate('Агенты выполняют задачи')}>
               {translate('Агенты выполняют задачи')} · {visibleActiveAgentCount}
             </span>
           ) : null}
           {normalizedStatus === 'waiting_for_limits' ? (
-            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--observation" data-testid="hive-observation-waiting-status">
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--observation" data-testid="hive-observation-waiting-status" tabIndex={0} title={translate('Фоновое наблюдение ждёт лимита')}>
               {translate('Фоновое наблюдение ждёт лимита')}
             </span>
           ) : null}

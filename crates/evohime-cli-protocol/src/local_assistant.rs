@@ -1049,6 +1049,53 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
             .as_bool()
             .ok_or(invalid)?);
     }
+    if let Some(catalog) = value.get("ordinary_route_catalog") {
+        if result["ordinary_task_scope_allowed"] != true {
+            return Err(invalid.into());
+        }
+        let routes = catalog["routes"].as_array().ok_or(invalid)?;
+        let state = catalog["state"].as_str().ok_or(invalid)?;
+        if catalog["scope"] != "configured_followup_compatible_default_only"
+            || catalog["selection_available"] != false
+            || catalog["truncated"] != false
+            || !matches!(
+                (state, routes.len()),
+                ("unavailable", 0) | ("configured", 1)
+            )
+        {
+            return Err(invalid.into());
+        }
+        let mut safe_routes = Vec::new();
+        if let Some(route) = routes.first() {
+            let route_id = route["route_id"]
+                .as_str()
+                .filter(|id| valid_uuid(id))
+                .ok_or(invalid)?;
+            let revision = route["revision"]
+                .as_str()
+                .filter(|id| valid_uuid(id) && *id != route_id)
+                .ok_or(invalid)?;
+            if route["provider"] != "openai_compatible"
+                || route["profile_id"] != "rout"
+                || route["model"] != "qwen/qwen4-35b"
+                || route["availability"] != "configured"
+                || route["reasoning_effort_configurable"] != false
+            {
+                return Err(invalid.into());
+            }
+            safe_routes.push(json!({
+                "route_id": route_id, "revision": revision,
+                "provider": "openai_compatible", "profile_id": "rout",
+                "model": "qwen/qwen4-35b", "availability": "configured",
+                "reasoning_effort_configurable": false
+            }));
+        }
+        result["ordinary_route_catalog"] = json!({
+            "scope": "configured_followup_compatible_default_only",
+            "selection_available": false,
+            "state": state, "truncated": false, "routes": safe_routes
+        });
+    }
     for scope in [
         "chat_management_scope_allowed",
         "chat_deletion_scope_allowed",
@@ -2428,6 +2475,44 @@ mod projection_tests {
             .is_none());
         inventory["projects"] = json!([row.clone(), row]);
         assert!(safe_ordinary_inventory(&inventory).is_err());
+    }
+
+    #[test]
+    fn route_observation_is_scoped_and_never_promoted_to_selection() {
+        let mut inventory = json!({
+            "schema_version":1,"projects":[],"truncated":false,
+            "ordinary_task_settings":{
+                "permission_mode":"read_only","isolation_mode":"shared_workspace",
+                "provider_selection":"core_default","model_selection":"core_default",
+                "reasoning_selection":"core_default"
+            },
+            "ordinary_task_scope_allowed":true,
+            "ordinary_route_catalog":{
+                "scope":"configured_followup_compatible_default_only",
+                "selection_available":false,"state":"configured","truncated":false,
+                "routes":[{
+                    "route_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "revision":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "provider":"openai_compatible","profile_id":"rout",
+                    "model":"qwen/qwen4-35b","availability":"configured",
+                    "reasoning_effort_configurable":false,"credential":"private fixture"
+                }]
+            }
+        });
+        let safe = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(safe["ordinary_route_catalog"]["selection_available"], false);
+        assert!(!safe.to_string().contains("private fixture"));
+        inventory["ordinary_task_scope_allowed"] = json!(false);
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["ordinary_task_scope_allowed"] = json!(true);
+        inventory["ordinary_route_catalog"]["selection_available"] = json!(true);
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["ordinary_route_catalog"]["selection_available"] = json!(false);
+        inventory["ordinary_route_catalog"]["routes"][0]["model"] = json!("secret-token");
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["ordinary_route_catalog"]["state"] = json!("unavailable");
+        inventory["ordinary_route_catalog"]["routes"] = json!([]);
+        assert!(safe_ordinary_inventory(&inventory).is_ok());
     }
 
     #[test]

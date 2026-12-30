@@ -5188,6 +5188,7 @@ export function HiveDashboard({
               <select
                 id="hive-world-project-select"
                 aria-label={translate('Выбор проекта Улья')}
+                title={selectedHiveProject?.name ?? translate('Проект не выбран')}
                 value={selectedHiveProject?.projectId ?? ''}
                 onChange={(event) => {
                   setSelectedHiveProjectId(event.target.value)

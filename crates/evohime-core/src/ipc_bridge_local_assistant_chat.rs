@@ -14,6 +14,90 @@ use serde_json::{json, Value};
 
 const MAX_PROJECTS: usize = 64;
 
+// This is an observation of the exact configured default compatible with the
+// existing signed-followup pin, not a catalog of all models or a seed-task
+// admission capability. Keep opaque generation identifiers independent of
+// the configured name, credential, account and endpoint.
+struct RouteObservation<T> {
+    gateway: std::sync::Weak<T>,
+    identity: String,
+    handle: uuid::Uuid,
+    revision: uuid::Uuid,
+}
+
+fn observed_generation<T>(
+    slot: &mut Option<RouteObservation<T>>,
+    gateway: &std::sync::Arc<T>,
+    identity: &str,
+) -> (String, String) {
+    if let Some(entry) = slot.as_ref().filter(|entry| {
+        entry.identity == identity
+            && entry
+                .gateway
+                .upgrade()
+                .is_some_and(|previous| std::sync::Arc::ptr_eq(&previous, gateway))
+    }) {
+        return (entry.handle.to_string(), entry.revision.to_string());
+    }
+    let handle = uuid::Uuid::new_v4();
+    let revision = uuid::Uuid::new_v4();
+    *slot = Some(RouteObservation {
+        gateway: std::sync::Arc::downgrade(gateway),
+        identity: identity.to_owned(),
+        handle,
+        revision,
+    });
+    (handle.to_string(), revision.to_string())
+}
+
+fn unavailable_route_catalog() -> Value {
+    json!({
+        "scope": "configured_followup_compatible_default_only",
+        "selection_available": false,
+        "state": "unavailable",
+        "truncated": false,
+        "routes": []
+    })
+}
+
+/// The caller must first verify the signed active ordinary-task grant. This
+/// only reports the exact default already recognized by the existing guarded
+/// followup route contract; no probe, model call, or arbitrary route scan.
+pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge) -> Value {
+    use evohime_model_gateway::ModelGateway;
+    use std::sync::{Mutex, OnceLock};
+    static GENERATION: OnceLock<Mutex<Option<RouteObservation<ModelGateway>>>> = OnceLock::new();
+    let Ok(mut slot) = GENERATION.get_or_init(|| Mutex::new(None)).lock() else {
+        return unavailable_route_catalog();
+    };
+    let Ok((gateway, _, model, identity)) = bridge.configured_signed_followup_gateway() else {
+        *slot = None;
+        return unavailable_route_catalog();
+    };
+    // Until a trusted generic model catalog is wired to admission, never copy
+    // arbitrary configuration text into this external diagnostic.
+    if model != "qwen/qwen4-35b" {
+        *slot = None;
+        return unavailable_route_catalog();
+    }
+    let (route_id, revision) = observed_generation(&mut slot, &gateway, &identity);
+    json!({
+        "scope": "configured_followup_compatible_default_only",
+        "selection_available": false,
+        "state": "configured",
+        "truncated": false,
+        "routes": [{
+            "route_id": route_id,
+            "revision": revision,
+            "provider": "openai_compatible",
+            "profile_id": "rout",
+            "model": "qwen/qwen4-35b",
+            "availability": "configured",
+            "reasoning_effort_configurable": false
+        }]
+    })
+}
+
 // The only public ordinary-task contract today. This is a fixed ceiling, not
 // a user-selectable global preference. Future variable settings must be
 // included in the signed intent, persisted and rechecked at dispatch.
@@ -576,6 +660,29 @@ pub(super) async fn owner_ack(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_generation_is_opaque_and_rotates_on_gateway_or_identity_change() {
+        let first = std::sync::Arc::new(());
+        let next = std::sync::Arc::new(());
+        let mut slot = None;
+        let old = observed_generation(&mut slot, &first, "private-config-name");
+        assert_eq!(
+            old,
+            observed_generation(&mut slot, &first, "private-config-name")
+        );
+        let changed = observed_generation(&mut slot, &first, "changed-private-config");
+        assert_ne!(old, changed);
+        let replaced = observed_generation(&mut slot, &next, "changed-private-config");
+        assert_ne!(changed, replaced);
+        assert!(super::valid_proposal_id(&replaced.0));
+        assert!(super::valid_proposal_id(&replaced.1));
+        assert_ne!(replaced.0, replaced.1);
+        assert!(!format!("{replaced:?}").contains("private"));
+        let unavailable = unavailable_route_catalog();
+        assert_eq!(unavailable["selection_available"], false);
+        assert_eq!(unavailable["routes"], json!([]));
+    }
 
     #[test]
     fn only_native_shell_registration_ids_are_eligible() {

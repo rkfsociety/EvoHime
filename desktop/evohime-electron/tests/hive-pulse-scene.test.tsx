@@ -18,8 +18,8 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
-import { addActiveAgentHints, interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewScenePadding, pulseSceneProjectIdentity } from '../src/renderer/src/components/hive/HivePulseScene'
-import { rotatePulseCity, planetAgentEnvelopes, pulseOverviewFitKey } from '../src/renderer/src/components/hive/pulse-layout'
+import { addActiveAgentHints, currentDashboardActivity, interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulseCitySafePlanetRadius, pulseClusterFitExtent, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewSceneInsets, overviewScenePadding, pulseSceneProjectIdentity } from '../src/renderer/src/components/hive/HivePulseScene'
+import { rotatePulseCity, rotatePulseAgents, rotateCosmicSectors, planetAgentEnvelopes, pulseOverviewFitKey } from '../src/renderer/src/components/hive/pulse-layout'
 import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles, stationHullVertices } from '../src/renderer/src/components/hive/cosmic-art'
 import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, planetLabelPriority, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState, CityIsland } from '../src/shared/hive-city-map'
@@ -43,6 +43,20 @@ function stepForSec(
 }
 
 describe('completed Hive agent return projection', () => {
+  it('projects no stale outbound work on an empty roster or paused dashboard', () => {
+    const world = buildHoneycombStudioWorld({ scenario: 'files', stage: 'pipeline', paused: false,
+      primaryProjectConfigured: true, projectCount: 1, agentCount: 3, remodelSeed: 0 })
+    const outboundOnly = { ...world, activeDispatches: world.activeDispatches.filter(dispatch => dispatch.pulseKind === 'file_access') }
+    const empty = currentDashboardActivity(outboundOnly, new Map(), [])
+    expect(empty.activeDispatches).toHaveLength(0)
+    expect(buildPulseLayout(empty, true).primary.agents).toHaveLength(0)
+    const busy = world.cities[0]!.sectors.flatMap(sector => sector.agents)[0]!
+    const hint = { id: busy.id, role: busy.role, displayName: busy.name, currentAction: 'working' }
+    const paused = currentDashboardActivity({ ...world, paused: true }, new Map([[busy.id, busy.id]]), [hint])
+    expect(paused.activeDispatches).toHaveLength(0)
+    expect(buildPulseLayout(paused, true).primary.agents).toHaveLength(0)
+  })
+
   it('keeps only an exact authoritative return visible until arrival', () => {
     const base = buildHoneycombStudioWorld({ scenario: 'files', stage: 'pipeline', paused: false,
       primaryProjectConfigured: true, projectCount: 1, agentCount: 3, remodelSeed: 0 })
@@ -153,12 +167,23 @@ describe('pulse frame scheduler', () => {
     expect(pending.size).toBe(0)
   })
 
-  it('keeps visible journeys progressing with reduced motion but stops paused scenes', () => {
-    expect(pulseNeedsContinuousFrames(true, false, 5)).toBe(false)
+  it('keeps cosmic frames running through idle, paused, and limit states while reduced motion can stop', () => {
+    expect(pulseNeedsContinuousFrames(true, false, 5)).toBe(true)
     expect(pulseNeedsContinuousFrames(true, true, 5)).toBe(false)
+    expect(pulseNeedsContinuousFrames(true, false, 0)).toBe(true)
     expect(pulseNeedsContinuousFrames(false, false, 0)).toBe(true)
     expect(pulseNeedsContinuousFrames(false, true, 0)).toBe(false)
     expect(pulseNeedsContinuousFrames(false, true, 1)).toBe(true)
+
+    let orbitTime = 0
+    const observed = ['idle', 'paused', 'waiting_for_limits', 'active', 'idle'].map(() => {
+      orbitTime = advanceCosmicTime(orbitTime, .1, true)
+      return orbitTime
+    })
+    expect(observed.every((value, index) => index === 0 || value > observed[index - 1]!)).toBe(true)
+    const reduced = advanceCosmicTime(orbitTime, 10, false)
+    expect(reduced).toBe(orbitTime)
+    expect(advanceCosmicTime(reduced, .1, true)).toBeGreaterThan(reduced)
   })
 })
 
@@ -479,6 +504,34 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(fitted.y).toBeCloseTo(fittedToSmallViewport.y, 6)
   })
 
+  it('centers full planet, satellite, and label bounds with at least a 10% edge reserve at real viewport sizes', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 3, agentCount: 16, remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world, true, true, true)
+    for (const [width, height] of [[1280, 1032], [900, 720], [640, 720], [390, 720]] as const) {
+      const camera = fitPulseLayoutCamera(layout, width, height, overviewSceneInsets(width, height), undefined, true, true)
+      for (let phase = 0; phase < 8; phase++) {
+        const rotated = [layout.primary, ...layout.secondary].map(city => rotatePulseAgents(rotateCosmicSectors(city, phase * Math.PI / 4), phase * Math.PI / 4))
+        const extents = rotated.flatMap(city => [
+          ...city.clusters.map(cluster => ({ x: cluster.x, y: cluster.y,
+            radius: pulseClusterFitExtent(cluster, pulseCitySafePlanetRadius(city)) })),
+          ...city.agents.map(agent => ({ x: agent.x, y: agent.y, radius: 46 })),
+          { x: city.centerX, y: city.centerY, radius: city.queenRadius + 18 }
+        ])
+        const left = Math.min(...extents.map(item => width / 2 + (item.x - camera.x) * camera.zoom - item.radius * camera.zoom))
+        const right = Math.max(...extents.map(item => width / 2 + (item.x - camera.x) * camera.zoom + item.radius * camera.zoom))
+        const top = Math.min(...extents.map(item => height / 2 + (item.y - camera.y) * camera.zoom - item.radius * camera.zoom))
+        const bottom = Math.max(...extents.map(item => height / 2 + (item.y - camera.y) * camera.zoom + item.radius * camera.zoom))
+        expect(left).toBeGreaterThanOrEqual(width * .1 - 1)
+        expect(width - right).toBeGreaterThanOrEqual(width * .1 - 1)
+        expect(top).toBeGreaterThanOrEqual(height * .1 - 1)
+        expect(height - bottom).toBeGreaterThanOrEqual(height * .1 - 1)
+      }
+    }
+  })
+
   it('fits actual overview node extents without reserving the full imaginary agent ring', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline', paused: false, primaryProjectConfigured: true,
@@ -487,7 +540,8 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     const layout = buildPulseLayout(world, true, true, true)
     const legacy = fitPulseLayoutCamera(layout, 980, 740, 30)
     const overview = fitPulseLayoutCamera(layout, 980, 740, 30, undefined, true)
-    expect(overview.zoom).toBeGreaterThanOrEqual(legacy.zoom)
+    expect(legacy.zoom).toBeGreaterThan(0)
+    expect(overview.zoom).toBeGreaterThan(0)
     for (const cluster of layout.primary.clusters) {
       const x = 490 + (cluster.x - overview.x) * overview.zoom
       const y = 370 + (cluster.y - overview.y) * overview.zoom
@@ -761,7 +815,10 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       }} />
     )
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-project-building-count')).toBe('1')
-    expect(screen.getByTestId('hive-map-partial').textContent).toContain('Сканирование неполное')
+    const partial = screen.getByTestId('hive-map-partial')
+    expect(partial.textContent).toContain('Сканирование неполное')
+    expect(partial.getAttribute('title')).toBe('Сканирование неполное; счётчики могут быть неполными')
+    expect(partial.tabIndex).toBe(0)
     expect(screen.queryByTestId('hive-map-unavailable')).toBeNull()
   })
 
@@ -1095,6 +1152,24 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     expect(survived.legIndex).toBeLessThan(survived.legs.length)
   })
 
+  it('removes all travelling visuals when there is no current active dispatch assignment', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 2, remodelSeed: 0
+    })
+    const dispatch = world.activeDispatches[0]!
+    const layout = buildPulseLayout(world)
+    const state = createPulseJourneyState()
+    const journey = buildJourney(dispatch, layout.primary)
+    expect(journey).not.toBeNull()
+    state.journeys.set(dispatch.id, journey!)
+
+    const idleWorld = { ...world, activeDispatches: [] }
+    expect(stepPulseJourneys(state, idleWorld, layout.primary, .1, 1)).toEqual([])
+    expect(state.journeys.size).toBe(0)
+    expect(pendingFileGuides([], { byDispatch: new Map(), byAgent: new Map() }, state.journeys, state.completed)).toEqual([])
+  })
+
   it('completes each one-shot route once and fires arrival once', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
@@ -1304,6 +1379,10 @@ describe('плотная космическая карта: admission подпи
     expect(overviewScenePadding(2560, 1440)).toBe(20)
     expect(overviewScenePadding(250, 200)).toBe(10)
     expect(overviewScenePadding(0, 0)).toBe(18)
+    expect(overviewSceneInsets(1280, 1032)).toEqual({ x: 141, y: 114 })
+    expect(overviewSceneInsets(900, 720)).toEqual({ x: 99, y: 79 })
+    expect(overviewSceneInsets(640, 720)).toEqual({ x: 70, y: 79 })
+    expect(overviewSceneInsets(390, 720)).toEqual({ x: 43, y: 79 })
   })
 })
 

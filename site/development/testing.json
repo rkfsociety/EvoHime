@@ -2,6 +2,60 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "signed-local-assistant-1389-inventory-2026-12-30",
+      "date": "2026-12-30",
+      "platform": "Windows",
+      "version": "0.0.001025",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
+      "note": {
+        "ru": "Подписанные чтения проектов и состояния успешны. Явный provider/model отклонён до допуска; удаление чатов не проверено.",
+        "en": "Signed project inventories and status succeeded. Explicit provider/model rejected before admission; chat deletion not tested."
+      }
+    },
+    {
+      "id": "signed-local-assistant-1389-updater-2026-12-30",
+      "date": "2026-12-30",
+      "platform": "Windows",
+      "version": "0.0.000266",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
+      "note": {
+        "ru": "Квитанция статуса завершена: актуальные установленные версии, без доступных обновлений и перезапуска. Удалённая установка не выполнялась.",
+        "en": "Status receipt completed: current installed versions, no available updates or restart required. Remote installation was not performed."
+      }
+    },
+    {
+      "id": "signed-local-assistant-1389-hive-navigation-2026-12-30",
+      "date": "2026-12-30",
+      "platform": "Windows",
+      "version": "0.0.0589",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
+      "note": {
+        "ru": "Навигация в Улей заблокирована; точная причина в квитанции отсутствует. Снимок API не проверялся.",
+        "en": "Hive navigation blocked; receipt did not identify the precise reason. API screenshot was not tested."
+      }
+    },
+    {
       "id": "api-readonly-route-and-context-core1012-2026-12-29",
       "date": "2026-12-29",
       "platform": "Windows",
@@ -4775,13 +4829,17 @@
         "en": "Leaving settings and API screenshot unconfirmed"
       },
       "note": {
-        "ru": "UI 576: открытие настроек подтверждено, штатный выход заблокирован, снимок недоступен; нельзя ослаблять защиту несохранённых данных.",
-        "en": "UI 576: settings opening confirmed, normal exit blocked, snapshot unavailable; unsaved-data protection must remain intact."
+        "ru": "UI 576: открытие настроек подтверждено, штатный выход заблокирован, снимок недоступен; нельзя ослаблять защиту несохранённых данных. Комплект 1389: навигация в Улей заблокирована; причина не раскрыта.",
+        "en": "UI 576: settings opening confirmed, normal exit blocked, snapshot unavailable; unsaved-data protection must remain intact. Release 1389: Hive navigation blocked; exact reason not disclosed."
       },
-      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
       "history": [
         {
           "date": "2026-12-29",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-30",
           "status": "open"
         }
       ]
@@ -4815,13 +4873,17 @@
         "en": "API chat lacks explicit bound route"
       },
       "note": {
-        "ru": "Core 1012: literouter подтверждён при ожидаемом RouteMi/Qwen; нужен контракт выбора и проверка фактической модели.",
-        "en": "Core 1012: LiteRouter confirmed while RouteMi/Qwen expected; explicit binding and actual model verification required."
+        "ru": "Core 1012: literouter подтверждён при ожидаемом RouteMi/Qwen; нужен контракт выбора и проверка фактической модели. Комплект 1389: явный выбор отклонён до допуска задачи.",
+        "en": "Core 1012: LiteRouter confirmed while RouteMi/Qwen expected; explicit binding and actual model verification required. Release 1389: explicit choice rejected before admission."
       },
-      "source": "docs/audit-local-assistant-live-1375-2026-12-29.md",
+      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
       "history": [
         {
           "date": "2026-12-29",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-30",
           "status": "open"
         }
       ]

@@ -1379,20 +1379,24 @@ impl IpcBridge {
             .read()
             .map_err(|_| "verified_free_route_unavailable")?;
         let config = config.as_ref().ok_or("verified_free_route_unavailable")?;
+        if config.default_route.is_empty() || config.default_route.len() > 128 {
+            return Err("verified_free_route_unavailable");
+        }
         let route = config.default_route.clone();
         let candidate = config
             .routes
             .get(&route)
             .ok_or("verified_free_route_unavailable")?;
-        if candidate.provider != ProviderKind::OpenAICompatible
+        if !candidate.configured()
+            || candidate.provider != ProviderKind::OpenAICompatible
             || candidate.provider_profile_id.map(|p| p.as_str()) != Some("rout")
         {
             return Err("verified_free_route_unavailable");
         }
-        let model = candidate.literouter.model.clone();
-        if model != "qwen/qwen4-35b" {
+        if candidate.literouter.model != "qwen/qwen4-35b" {
             return Err("verified_free_route_unavailable");
         }
+        let model = candidate.literouter.model.clone();
         if self
             .selected_model
             .get()
@@ -2087,6 +2091,14 @@ impl IpcBridge {
                 // task scope, not shell membership or an admission promise.
                 result["ordinary_task_settings"] = chat_control::effective_task_settings();
                 result["ordinary_task_scope_allowed"] = json!(scope.allow_ordinary_tasks);
+                if scope.allow_ordinary_tasks {
+                    // Recheck the exact grant after the inventory await, and
+                    // before exposing even this narrow diagnostic.
+                    let db = self.journal.database().lock().await;
+                    authorize_ordinary_task_grant(db.connection(), &record)?;
+                    result["ordinary_route_catalog"] =
+                        chat_control::ordinary_route_catalog_snapshot(self);
+                }
                 project_signed_followup_scope(
                     &mut result,
                     scope.allow_ordinary_tasks,

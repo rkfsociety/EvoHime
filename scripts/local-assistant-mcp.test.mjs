@@ -151,7 +151,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE'}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:false,state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
 }else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='schedule-inventory'&&argv[2]==='${id}'&&argv[3]==='--project'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag)||argv[4]!=='other-project')process.exit(7)
   const schedule={schedule_id:'schedule-1',definition_id:'definition-1',definition_revision:1,expected_revision:'${revision}',enabled:true,kind:'daily',hour:12,minute:30,timezone_minutes:120,last_slot_present:false,path:'PRIVATE_PATH_FIXTURE'}
@@ -340,6 +340,9 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.deepEqual(ordinary.projects,[{project_id:ordinaryId,label:'Ordinary project',identity_digest:revision}])
     assert.deepEqual(ordinary.ordinary_task_settings,ordinarySettings)
     assert.equal(ordinary.ordinary_task_scope_allowed,true)
+    assert.equal(ordinary.ordinary_route_catalog.selection_available,false)
+    assert.equal(ordinary.ordinary_route_catalog.routes[0].model,'qwen/qwen4-35b')
+    assert(!JSON.stringify(ordinary.ordinary_route_catalog).includes('PRIVATE_SECRET_FIXTURE'))
     const beforeTaskCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).length
     assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',mode:'write'})).rpcError,-32602)
     assert.equal((await tool('control_task_submit',{project_id:ordinaryId,operation_id:proposal,goal:'read only',

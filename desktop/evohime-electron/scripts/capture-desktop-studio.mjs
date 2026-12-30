@@ -86,6 +86,18 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
     }
     const list = element.querySelector('.hive-agent-list')
     const buttons = Array.from(list.querySelectorAll('.hive-agent-button'))
+    const toolbar = element.querySelector('.hive-toolbar')
+    const toolbarStatus = element.querySelector('.hive-toolbar__status')
+    const footer = element.querySelector('.hive-city-scene__footer')
+    const mapStatus = element.querySelector('.hive-city-scene__status-badges')
+    const withinAndSeparate = (parent, children) => {
+      const outer = parent.getBoundingClientRect()
+      const items = Array.from(children).map(child => child.getBoundingClientRect())
+      return items.every((rect, index) => rect.left >= outer.left - 1 && rect.right <= outer.right + 1 &&
+        rect.top >= outer.top - 1 && rect.bottom <= outer.bottom + 1 && items.slice(index + 1).every(other =>
+          rect.right <= other.left + 1 || other.right <= rect.left + 1 || rect.bottom <= other.top + 1 || other.bottom <= rect.top + 1))
+    }
+    const cameraControls = element.querySelector('.hive-city-scene__camera-hud')
     const labelFits = buttons.every(button => {
       const card = button.getBoundingClientRect()
       const label = button.querySelector('.hive-agent-button__label').getBoundingClientRect()
@@ -94,13 +106,38 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
     return {
       strip: bounds('.hive-hud-agents'), canvas: bounds('[data-testid="hive-city-canvas"]'),
       tabs: bounds('.hive-work-panel__tabs'), work: bounds('.hive-work-panel'),
-      buttonCount: buttons.length, labelFits, listWidth: list.clientWidth, listScrollWidth: list.scrollWidth
+      buttonCount: buttons.length, labelFits, listWidth: list.clientWidth, listScrollWidth: list.scrollWidth,
+      documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
+      stageWidth: element.clientWidth, stageScrollWidth: element.scrollWidth,
+      toolbarWidth: toolbar.clientWidth, toolbarScrollWidth: toolbar.scrollWidth,
+      toolbarTextWidth: toolbarStatus.clientWidth, toolbarTextScrollWidth: toolbarStatus.scrollWidth,
+      toolbarTextHeight: toolbarStatus.getBoundingClientRect().height,
+      statusNoOverlap: withinAndSeparate(toolbarStatus, toolbarStatus.children),
+      footerNoOverlap: withinAndSeparate(footer, footer.children) && (!mapStatus || withinAndSeparate(mapStatus, mapStatus.children)),
+      toolbarNoOverlap: withinAndSeparate(toolbar, toolbar.children),
+      footerWidth: footer.clientWidth, footerScrollWidth: footer.scrollWidth,
+      footerHeight: footer.getBoundingClientRect().height,
+      projectWidth: element.querySelector('.hive-toolbar__project')?.getBoundingClientRect().width ?? 0,
+      mapStatusWidth: mapStatus?.clientWidth ?? 0, mapStatusScrollWidth: mapStatus?.scrollWidth ?? 0,
+      cameraControlsVisible: !!cameraControls && cameraControls.getBoundingClientRect().width > 0 &&
+        Array.from(cameraControls.querySelectorAll('button, [data-testid="hive-camera-zoom"]')).every(item => {
+          const r = item.getBoundingClientRect()
+          return r.width > 0 && r.left >= 0 && r.right <= document.documentElement.clientWidth + 1
+        }),
+      fitLabel: cameraControls?.querySelector('.hive-city-scene__fit-btn')?.textContent?.trim()
     }
   })
   if (layout.buttonCount !== expectedAgents || !layout.labelFits || layout.listScrollWidth <= layout.listWidth ||
-      layout.strip.height > 108 || layout.tabs.bottom > height + 1 || layout.work.x <= layout.canvas.x ||
+      layout.strip.height > 108 || (width > 760 && layout.tabs.bottom > height + 1) ||
+      (width > 760 ? layout.work.x <= layout.canvas.x : layout.work.y <= layout.canvas.y) ||
+      layout.documentWidth > width + 1 || layout.stageScrollWidth > layout.stageWidth + 1 ||
+      layout.toolbarScrollWidth > layout.toolbarWidth + 1 || layout.toolbarTextScrollWidth > layout.toolbarTextWidth + 1 ||
+      layout.footerScrollWidth > layout.footerWidth + 1 || layout.mapStatusScrollWidth > layout.mapStatusWidth + 1 ||
+      !layout.statusNoOverlap || !layout.footerNoOverlap || !layout.toolbarNoOverlap ||
+      layout.projectWidth > 200 + 1 ||
+      !layout.cameraControlsVisible || !layout.fitLabel ||
       layout.canvas.height < (width >= 1200 ? 410 : 220)) {
-    throw new Error('Hive overview should keep a compact scrollable agent strip, map and visible work tabs: ' + JSON.stringify(layout))
+    throw new Error('Hive overview should avoid horizontal text overflow and keep map controls visible: ' + JSON.stringify(layout))
   }
   console.info('Hive overview layout: ' + JSON.stringify(layout))
 }
@@ -720,6 +757,8 @@ try {
   await changeScenario(page, 'files', 16)
   await captureHive(page, 'hive-16-agents-wide', 1440, 900)
   await verifyHiveOverviewLayout(page, 1440, 900)
+  await captureHive(page, 'hive-16-agents-1280x1032', 1280, 1032)
+  await verifyHiveOverviewLayout(page, 1280, 1032)
   await verifyStableHiveLayout(page, 1920, 1032, true)
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.waitForTimeout(180)
@@ -730,6 +769,10 @@ try {
   await captureHive(page, 'hive-16-agents-compact', 900, 720)
   await verifyHiveOverviewLayout(page, 900, 720)
   await verifyStableHiveLayout(page, 900, 720)
+  await captureHive(page, 'hive-16-agents-narrow', 640, 720)
+  await verifyHiveOverviewLayout(page, 640, 720)
+  await captureHive(page, 'hive-16-agents-phone', 390, 720)
+  await verifyHiveOverviewLayout(page, 390, 720)
   await verifyNarrowHiveTaskAccess(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await changeScenario(page, 'large', 5)
