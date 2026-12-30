@@ -554,6 +554,23 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(new Set(phaseTurn.clusters.map((cluster, index) =>
       Math.round((cluster.angle - phaseStart[index]!) * 1e6) / 1e6)).size).toBeGreaterThan(1)
     const safeLimits = new Map(cities.map(city => [city.city.id, pulseCitySafePlanetRadius(city)]))
+    // Sampling one revolution is not enough for rings with independent periods:
+    // directly verify their phase-independent lower bound.
+    for (const city of cities) {
+      const sx = city.orbitStretch?.x ?? 1, sy = city.orbitStretch?.y ?? 1
+      const points = city.clusters.map(cluster => ({
+        x: (cluster.x - city.centerX) / sx, y: (cluster.y - city.centerY) / sy,
+        extent: pulseClusterFitExtent(cluster, safeLimits.get(city.city.id)!)
+      }))
+      for (let i = 0; i < points.length; i++) {
+        const a = points[i]!
+        for (const b of points.slice(i + 1)) {
+          const radialGap = Math.abs(Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y))
+          const minimum = radialGap < 1e-5 ? Math.hypot(a.x - b.x, a.y - b.y) : radialGap
+          expect(minimum * Math.min(sx, sy)).toBeGreaterThan(a.extent + b.extent)
+        }
+      }
+    }
 
     for (let phaseIndex = 0; phaseIndex < 64; phaseIndex += 1) {
       const phase = phaseIndex * Math.PI / 32

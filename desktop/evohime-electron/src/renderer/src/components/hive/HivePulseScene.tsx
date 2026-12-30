@@ -17,6 +17,8 @@ import {
   easeCosmicAgentPosition,
   clusterModuleOffset,
   cosmicPlanetRadius,
+  cosmicClusterClearanceExtent,
+  pulseCitySafePlanetRadius,
   fileSatelliteOffset,
   resolveDispatchCluster,
   dispatchTargetModule,
@@ -1176,56 +1178,7 @@ function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): n
   return width
 }
 
-/** Максимальный безопасный мировой радиус планеты для данного города.
- * Считается в нерастянутых круговых координатах орбиты и масштабируется на min(sx, sy),
- * поэтому абсолютно НЕ зависит от фазы вращения (планеты не меняют размер туда-сюда)
- * и гарантирует зазор между соседями и звездой в любой точке эллипса.
- * Планеты на одной полосе сохраняют общий угловой ход; разные полосы могут
- * встретиться по фазе, поэтому для них учитывается именно разница радиусов.
- */
-export function pulseCitySafePlanetRadius(
-  city: {
-    readonly centerX: number
-    readonly centerY: number
-    readonly orbitStretch?: { readonly x: number; readonly y: number } | undefined
-    readonly clusters: readonly { readonly id: string; readonly x: number; readonly y: number }[]
-  }
-): number {
-  const pts = city.clusters
-  if (pts.length === 0) return Number.POSITIVE_INFINITY
-  const sx = city.orbitStretch?.x ?? 1
-  const sy = city.orbitStretch?.y ?? 1
-  const minScale = Math.min(sx, sy)
-  const unstretched = pts.map(p => ({
-    x: (p.x - city.centerX) / sx,
-    y: (p.y - city.centerY) / sy
-  }))
-  const radii = unstretched.map(point => Math.hypot(point.x, point.y))
-  let minPair = Number.POSITIVE_INFINITY
-  for (let i = 0; i < unstretched.length; i += 1) {
-    for (let j = i + 1; j < unstretched.length; j += 1) {
-      const radialGap = Math.abs(radii[i]! - radii[j]!)
-      // Same-radius planets keep their initial angular separation because
-      // their orbital rates match. Different lanes can align, so their
-      // guaranteed minimum is the radial gap, regardless of current phase.
-      const normalizedGap = radialGap < 1e-5
-        ? Math.hypot(unstretched[i]!.x - unstretched[j]!.x, unstretched[i]!.y - unstretched[j]!.y)
-        : radialGap
-      const d = normalizedGap * minScale
-      if (d < minPair) minPair = d
-    }
-  }
-  let minSun = Number.POSITIVE_INFINITY
-  for (const p of unstretched) {
-    const d = Math.hypot(p.x, p.y) * minScale
-    if (d < minSun) minSun = d
-  }
-  // Leave room for the planet's outer bevel/halo and its fixed sector label.
-  // Their conservative bound is 1.52 platform radii plus a small edge.
-  const byPair = Number.isFinite(minPair) ? minPair * 0.30 : Number.POSITIVE_INFINITY
-  const bySun = Number.isFinite(minSun) ? minSun * 0.42 : Number.POSITIVE_INFINITY
-  return Math.max(22, Math.min(byPair, bySun))
-}
+export { pulseCitySafePlanetRadius } from './pulse-layout'
 
 /** Мировой радиус планеты: постоянный физический размер в системе,
  * подобранный под фиксированное имя внутри сферы (при опорном обзоре 0.46)
@@ -1259,7 +1212,7 @@ function pulseCityFitRadiusUpperBound(city: PulseCityLayout): number {
   const sy = city.orbitStretch?.y ?? 1
   const minSun = Math.min(...city.clusters.map(cluster =>
     Math.hypot((cluster.x - city.centerX) / sx, (cluster.y - city.centerY) / sy) * Math.min(sx, sy)))
-  return Math.max(22, minSun * .42)
+  return Math.max(22, Math.min(minSun * .42, city.planetSafeRadius ?? Number.POSITIVE_INFINITY))
 }
 
 /** Conservative world-space bounds for a planet, its label, and visible moons. */
@@ -1276,17 +1229,7 @@ export function pulseClusterFitExtent(
     Math.min(cosmicPlanetRadius(cluster), limit),
     Math.min(limit, neededWorld)
   )
-  const outerPlanet = platformRadius * 1.52 // Reserve the largest possible current-access halo without camera jumps.
-  // Use the painter's real orbital offsets and its outward displacement when
-  // the planet grows. Include the moon body and its active-file beacon.
-  const radii = cluster.modules.map((_, index) => {
-    const offset = clusterModuleOffset({ ...cluster, modulePattern: 'orbital' }, index)
-    return Math.hypot(offset.x, offset.y)
-  })
-  const closest = radii.length ? Math.min(...radii) : 0
-  const push = closest > 0 ? Math.max(0, platformRadius * 1.04 + 18 - closest) : 0
-  const outerMoon = radii.length ? Math.max(...radii) + Math.max(push + 24, 28) : 0
-  return Math.max(cluster.radius + 24, outerPlanet + 4, outerMoon)
+  return cosmicClusterClearanceExtent(cluster, platformRadius)
 }
 
 /** Все надписи проходят единый collision admission в экранном пространстве. */

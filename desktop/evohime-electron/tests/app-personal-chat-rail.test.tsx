@@ -22,7 +22,16 @@ vi.mock('../src/renderer/src/ui-view-navigation', () => ({
   useUiViewNavigation: () => ({ request: null, getSettingsPresentation: () => null, presented: () => undefined })
 }))
 vi.mock('../src/renderer/src/ui-snapshot-attestation', () => ({ useUiSnapshotAttestation: () => undefined }))
-vi.mock('../src/renderer/src/context-telemetry', () => ({ useContextTelemetry: () => null }))
+vi.mock('../src/renderer/src/context-telemetry', async () => {
+  const { buildContextAnalytics } = await import('../src/renderer/src/context-analytics')
+  return {
+    useContextTelemetry: () => ({
+      scopedChat: null,
+      conversationEvents: [],
+      analytics: buildContextAnalytics({ events: [], conversationEvents: [], taskIds: [], chatId: null })
+    })
+  }
+})
 vi.mock('../src/renderer/src/TaskTimeline', () => ({
   TaskTimeline: ({ chatId }: { chatId: string | null }) => <div data-testid="selected-chat">{chatId ?? 'home'}</div>
 }))

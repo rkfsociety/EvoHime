@@ -114,6 +114,8 @@ export interface PulseCityLayout {
   readonly agentOrbits?: readonly PulseAgentOrbit[]
   /** Minimum normalized planet clearance retained for the current project view. */
   readonly planetAgentEnvelope?: number
+  /** Phase-independent planet radius cap from the initial packing, before extending orbit clearance. */
+  readonly planetSafeRadius?: number
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
 }
@@ -193,6 +195,73 @@ export function cosmicPlanetRadius(cluster: PulseClusterNode): number {
   const moon = clusterModuleOffset(cluster, 0)
   const firstOrbit = cluster.modules.length ? Math.hypot(moon.x, moon.y) : cluster.radius
   return Math.max(12, Math.min(cluster.radius * .60, firstOrbit - PULSE_MODULE_RADIUS - 5))
+}
+
+/** Максимальный безопасный мировой радиус планеты для данного города.
+ * Считается в нерастянутых круговых координатах орбиты и масштабируется на min(sx, sy),
+ * поэтому абсолютно НЕ зависит от фазы вращения (планеты не меняют размер туда-сюда)
+ * и гарантирует зазор между соседями и звездой в любой точке эллипса.
+ * Планеты на одной полосе сохраняют общий угловой ход; разные полосы могут
+ * встретиться по фазе, поэтому для них учитывается именно разница радиусов.
+ */
+export function pulseCitySafePlanetRadius(
+  city: {
+    readonly planetSafeRadius?: number
+    readonly centerX: number
+    readonly centerY: number
+    readonly orbitStretch?: { readonly x: number; readonly y: number } | undefined
+    readonly clusters: readonly { readonly id: string; readonly x: number; readonly y: number }[]
+  }
+): number {
+  const pts = city.clusters
+  if (pts.length === 0) return Number.POSITIVE_INFINITY
+  const sx = city.orbitStretch?.x ?? 1
+  const sy = city.orbitStretch?.y ?? 1
+  const minScale = Math.min(sx, sy)
+  const unstretched = pts.map(p => ({
+    x: (p.x - city.centerX) / sx,
+    y: (p.y - city.centerY) / sy
+  }))
+  const radii = unstretched.map(point => Math.hypot(point.x, point.y))
+  let minPair = Number.POSITIVE_INFINITY
+  for (let i = 0; i < unstretched.length; i += 1) {
+    for (let j = i + 1; j < unstretched.length; j += 1) {
+      const radialGap = Math.abs(radii[i]! - radii[j]!)
+      // Same-radius planets keep their initial angular separation because
+      // their orbital rates match. Different lanes can align, so their
+      // guaranteed minimum is the radial gap, regardless of current phase.
+      const normalizedGap = radialGap < 1e-5
+        ? Math.hypot(unstretched[i]!.x - unstretched[j]!.x, unstretched[i]!.y - unstretched[j]!.y)
+        : radialGap
+      const d = normalizedGap * minScale
+      if (d < minPair) minPair = d
+    }
+  }
+  let minSun = Number.POSITIVE_INFINITY
+  for (const p of unstretched) {
+    const d = Math.hypot(p.x, p.y) * minScale
+    if (d < minSun) minSun = d
+  }
+  // Leave room for the planet's outer bevel/halo and its fixed sector label.
+  // Their conservative bound is 1.52 platform radii plus a small edge.
+  const byPair = Number.isFinite(minPair) ? minPair * 0.30 : Number.POSITIVE_INFINITY
+  const bySun = Number.isFinite(minSun) ? minSun * 0.42 : Number.POSITIVE_INFINITY
+  return Math.max(22, Math.min(byPair, bySun, city.planetSafeRadius ?? Number.POSITIVE_INFINITY))
+}
+
+/** Shared conservative painter extent for the platform halo and displaced moons. */
+export function cosmicClusterClearanceExtent(cluster: PulseClusterNode, platformRadius: number): number {
+  const outerPlanet = platformRadius * 1.52 // Reserve the largest possible current-access halo without camera jumps.
+  // Use the painter's real orbital offsets and its outward displacement when
+  // the planet grows. Include the moon body and its active-file beacon.
+  const radii = cluster.modules.map((_, index) => {
+    const offset = clusterModuleOffset({ ...cluster, modulePattern: 'orbital' }, index)
+    return Math.hypot(offset.x, offset.y)
+  })
+  const closest = radii.length ? Math.min(...radii) : 0
+  const push = closest > 0 ? Math.max(0, platformRadius * 1.04 + 18 - closest) : 0
+  const outerMoon = radii.length ? Math.max(...radii) + Math.max(push + 24, 28) : 0
+  return Math.max(cluster.radius + 24, outerPlanet + 4, outerMoon)
 }
 
 /** Real files use fixed local positions near their owning module moon. */
@@ -617,7 +686,32 @@ export function buildPrimaryPulseLayout(
       offset += chunk.length
       layer += 1
     }
-    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), planetAgentEnvelope, agents: homes, clusters: cityClusters }
+    // Keep the original label/planet size cap; increasing distances alone would
+    // also increase the permitted planet size and could move the collision out
+    // of reach. Reserve the actual painted extent at the frozen cap.
+    const planetSafeRadius = cosmicOrbits
+      ? pulseCitySafePlanetRadius({ centerX: 0, centerY: 0, orbitStretch: { x: stretchX, y: stretchY }, clusters: cityClusters })
+      : undefined
+    if (planetSafeRadius !== undefined && Number.isFinite(planetSafeRadius)) {
+      const extents = cityClusters.map(cluster => cosmicClusterClearanceExtent(cluster, Math.min(260, planetSafeRadius)))
+      const centers = cityClusters.map(cluster => ({ x: cluster.x / stretchX, y: cluster.y / stretchY }))
+      let scale = 1
+      for (let a = 0; a < centers.length; a += 1) {
+        for (let b = a + 1; b < centers.length; b += 1) {
+          const left = centers[a]!, right = centers[b]!
+          const radialGap = Math.abs(Math.hypot(left.x, left.y) - Math.hypot(right.x, right.y))
+          // Same-ring chord stays fixed; independent rings can align at any phase.
+          const minimum = (radialGap < 1e-5 ? Math.hypot(left.x - right.x, left.y - right.y) : radialGap) * Math.min(stretchX, stretchY)
+          if (minimum > 0) scale = Math.max(scale, (extents[a]! + extents[b]! + 12) / minimum)
+        }
+      }
+      for (const cluster of cityClusters) {
+        cluster.x *= scale
+        cluster.y *= scale
+        cluster.orbitRadius *= scale
+      }
+    }
+    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), planetAgentEnvelope, ...(planetSafeRadius !== undefined ? { planetSafeRadius } : {}), agents: homes, clusters: cityClusters }
   }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
@@ -761,10 +855,13 @@ function cityOuterRadius(layout: PulseCityLayout): number {
     maxR = Math.max(maxR, Math.hypot(agent.x - layout.centerX, agent.y - layout.centerY) + 40)
   }
   for (const cluster of layout.clusters) {
-    maxR = Math.max(
-      maxR,
-      Math.hypot(cluster.x - layout.centerX, cluster.y - layout.centerY) + cluster.radius
-    )
+    const sx = layout.orbitStretch?.x ?? 1
+    const sy = layout.orbitStretch?.y ?? 1
+    const x = cluster.x - layout.centerX, y = cluster.y - layout.centerY
+    const orbitBound = layout.planetSafeRadius !== undefined
+      ? Math.hypot(x / sx, y / sy) * Math.max(sx, sy) + cosmicClusterClearanceExtent(cluster, Math.min(260, layout.planetSafeRadius))
+      : Math.hypot(x, y) + cluster.radius
+    maxR = Math.max(maxR, orbitBound)
   }
   return maxR
 }
@@ -904,7 +1001,7 @@ export function planetAgentEnvelopes(layout: PulseLayout): ReadonlyMap<string, n
  * participate in fit whenever their outer ring changes. */
 export function pulseOverviewFitKey(layout: PulseLayout): string {
   return JSON.stringify([layout.primary, ...layout.secondary].map(city => [
-    city.city.id, city.centerX, city.centerY, city.queenRadius, city.planetAgentEnvelope,
+    city.city.id, city.centerX, city.centerY, city.queenRadius, city.planetAgentEnvelope, city.planetSafeRadius,
     city.orbitStretch?.x, city.orbitStretch?.y,
     city.clusters.map(cluster => [cluster.id, cluster.x, cluster.y, cluster.radius]),
     city.clusters.length === 0 ? city.agents.map(agent => [agent.id, agent.x, agent.y]) : []
