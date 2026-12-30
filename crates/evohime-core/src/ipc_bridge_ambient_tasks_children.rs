@@ -1445,11 +1445,13 @@ mod start_task_route_tests {
             };
             assert!(super::native_antigravity_requested(&hint));
         }
-        assert!(!super::native_antigravity_requested(&generated::StartTask {
-            provider: "openai_compatible".into(),
-            preferred_route_hint: "cloud".into(),
-            ..Default::default()
-        }));
+        assert!(!super::native_antigravity_requested(
+            &generated::StartTask {
+                provider: "openai_compatible".into(),
+                preferred_route_hint: "cloud".into(),
+                ..Default::default()
+            }
+        ));
     }
 
     #[test]
