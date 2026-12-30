@@ -2660,9 +2660,12 @@ impl IpcBridge {
                     return Err("invalid_request");
                 }
                 let digest = input.settings.signed_intent_digest(&input.goal)?;
-                if input.settings.permission_mode != selected::PermissionSelection::ReadOnly
+                if input.settings.permission_mode
+                    != crate::local_assistant_selected_seed::PermissionSelection::ReadOnly
                     && (!selected_permission_modes_negotiated(client)
-                        || !selected::owner_mode_ready(&self.core_instance_id))
+                        || !crate::local_assistant_selected_seed::owner_mode_ready(
+                            &self.core_instance_id,
+                        ))
                 {
                     return Err("permission_denied");
                 }

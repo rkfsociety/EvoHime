@@ -311,7 +311,7 @@ fn load(db: &Connection, effect_id: &str) -> Result<Option<StoredEffect>, &'stat
             grant_revision,
             expires_at_ms,
         )| {
-            let intent = serde_json::from_str(&raw).map_err(|_| "storage_failed")?;
+            let intent: EffectIntent = serde_json::from_str(&raw).map_err(|_| "storage_failed")?;
             if intent.effect_id != effect_id
                 || intent.task_id != task_id
                 || intent.tool_call_id != tool_call_id
