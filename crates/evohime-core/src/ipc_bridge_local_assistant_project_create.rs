@@ -759,6 +759,73 @@ pub(super) async fn owner_poll(
     Ok(json!({"schema_version":1,"request":request}))
 }
 
+#[derive(Clone, Copy)]
+enum RootRefusal {
+    PathUnavailable,
+    ProjectConflict,
+    GrantNotActive,
+}
+
+impl RootRefusal {
+    fn code(self) -> &'static str {
+        match self {
+            Self::PathUnavailable => "owner_path_unavailable",
+            Self::ProjectConflict => "project_conflict",
+            Self::GrantNotActive => "grant_not_active",
+        }
+    }
+}
+
+// Only known pre-effect refusals may become terminal rejections. Never use this
+// after attempting project registration; ambiguous effects remain recoverable or unknown.
+fn reject_root_before_effect(
+    transaction: rusqlite::Transaction<'_>,
+    input: &OwnerCommit,
+    generation: &str,
+    root_aware: bool,
+    owner_live: bool,
+    current: i64,
+    refusal: RootRefusal,
+) -> Result<Value, &'static str> {
+    if !root_aware
+        || !owner_live
+        || input.generation != generation
+        || input.canonical_path.is_some()
+        || input.directory_identity.is_some()
+    {
+        return Err("owner_lease_stale");
+    }
+    let root_id = input
+        .root_authorization_id
+        .as_deref()
+        .ok_or("owner_lease_stale")?;
+    let root_revision = input.root_revision.ok_or("owner_lease_stale")?;
+    let changed = transaction.execute(
+        "UPDATE local_assistant_project_create_operations
+         SET state='rejected',error_code=?3,updated_at_ms=?4,owner_generation=NULL,lease=NULL,lease_expires_at_ms=NULL
+         WHERE connection_id=?1 AND operation_id=?2 AND state='leased' AND request_digest=?5
+           AND grant_revision=?6 AND owner_generation=?7 AND lease=?8 AND project_path_intent=?9
+           AND lease_expires_at_ms>?4 AND grant_expires_at_ms>?4 AND expires_at_ms>?4
+           AND project_id IS NULL AND project_version IS NULL AND identity_digest IS NULL
+           AND owner_workspace_path IS NULL AND canonical_workspace_path IS NULL AND directory_identity IS NULL
+           AND EXISTS (SELECT 1 FROM local_assistant_project_create_root_pins p
+             WHERE p.connection_id=?1 AND p.operation_id=?2 AND p.root_id=?10 AND p.root_revision=?11
+               AND p.grant_revision=local_assistant_project_create_operations.grant_revision
+               AND p.grant_expires_at_ms=local_assistant_project_create_operations.grant_expires_at_ms
+               AND p.fingerprint=local_assistant_project_create_operations.fingerprint)",
+        params![input.connection_id,input.operation_id,refusal.code(),current,input.request_digest,
+            input.grant_revision,generation,input.lease,input.workspace_path,root_id,root_revision],
+    ).map_err(|_| "storage_failed")?;
+    if changed != 1 {
+        return Err("owner_lease_stale");
+    }
+    let receipt = load(&transaction, &input.connection_id, &input.operation_id)?
+        .ok_or("storage_failed")?;
+    let result = projection(&receipt);
+    transaction.commit().map_err(|_| "storage_failed")?;
+    Ok(result)
+}
+
 /// Performs the Core project mutation under the exact live signed grant and
 /// owner lease. The project row and `core_registered` receipt commit together.
 pub(super) async fn owner_commit(
@@ -806,8 +873,43 @@ pub(super) async fn owner_commit(
     {
         return Err("owner_lease_stale");
     }
-    let grant = load_active_connection(&transaction, &input.connection_id, before)?;
+    let root_pin = approved_root::pin(&transaction, &input.connection_id, &input.operation_id)?;
+    if let Some(pin) = root_pin.as_ref() {
+        if !root_aware
+            || !bridge.journal.owner_shell_is_live(generation)
+            || input.root_authorization_id.as_deref() != Some(pin.root_id.as_str())
+            || input.root_revision != u64::try_from(pin.root_revision).ok()
+            || input.workspace_path != row.project_path_intent
+            || input.canonical_path.is_some()
+            || input.directory_identity.is_some()
+        {
+            return Err("owner_lease_stale");
+        }
+    }
+    macro_rules! reject_root {
+        ($reason:expr) => {
+            return reject_root_before_effect(
+                transaction,
+                &input,
+                generation,
+                root_aware,
+                bridge.journal.owner_shell_is_live(generation),
+                now(),
+                $reason,
+            )
+        };
+    }
+    let grant = match load_active_connection(&transaction, &input.connection_id, before) {
+        Ok(grant) => grant,
+        Err("grant_not_active" | "connection_not_available") if root_pin.is_some() => {
+            reject_root!(RootRefusal::GrantNotActive)
+        }
+        Err(error) => return Err(error),
+    };
     if !same_grant(&row, &grant, before) {
+        if root_pin.is_some() {
+            reject_root!(RootRefusal::GrantNotActive);
+        }
         let changed = transaction.execute(
             "UPDATE local_assistant_project_create_operations SET state='unknown',error_code='grant_changed_before_commit',
              updated_at_ms=?3,owner_generation=NULL,lease=NULL,lease_expires_at_ms=NULL
@@ -821,20 +923,15 @@ pub(super) async fn owner_commit(
         return Err("grant_not_active");
     }
 
-    let root_pin = approved_root::pin(&transaction, &input.connection_id, &input.operation_id)?;
     let root_guard = if let Some(pin) = root_pin.as_ref() {
-        if !root_aware
-            || !bridge.journal.owner_shell_is_live(generation)
-            || input.root_authorization_id.as_deref() != Some(pin.root_id.as_str())
-            || input.root_revision != u64::try_from(pin.root_revision).ok()
-            || input.workspace_path != row.project_path_intent
-            || input.canonical_path.is_some()
-            || input.directory_identity.is_some()
-            || !approved_root::live_pin(&transaction, pin, &row, &grant, before)?
-        {
-            return Err("owner_path_unavailable");
+        if !approved_root::live_pin(&transaction, pin, &row, &grant, before)? {
+            reject_root!(RootRefusal::PathUnavailable);
         }
-        Some(approved_root::guard_child(pin, &row.project_path_intent)?)
+        match approved_root::guard_child(pin, &row.project_path_intent) {
+            Ok(guards) => Some(guards),
+            Err("owner_path_unavailable") => reject_root!(RootRefusal::PathUnavailable),
+            Err(error) => return Err(error),
+        }
     } else {
         if input.root_authorization_id.is_some()
             || input.root_revision.is_some()
@@ -850,7 +947,9 @@ pub(super) async fn owner_commit(
     let (canonical_path, canonical_fs, native_identity) = if let Some(guards) = root_guard.as_ref()
     {
         let path = guards.1.canonical_path().to_owned();
-        let fs = std::fs::canonicalize(&path).map_err(|_| "owner_path_unavailable")?;
+        let Ok(fs) = std::fs::canonicalize(&path) else {
+            reject_root!(RootRefusal::PathUnavailable);
+        };
         (path, fs, guards.1.directory_identity().to_owned())
     } else {
         let canonical_path = canonical_owner_path(&input.workspace_path)?;
@@ -866,13 +965,22 @@ pub(super) async fn owner_commit(
         (canonical_path, canonical_fs, native_identity)
     };
     let after_probe = now();
-    let latest = load_active_connection(&transaction, &input.connection_id, after_probe)?;
+    let latest = match load_active_connection(&transaction, &input.connection_id, after_probe) {
+        Ok(grant) => grant,
+        Err("grant_not_active" | "connection_not_available") if root_pin.is_some() => {
+            reject_root!(RootRefusal::GrantNotActive)
+        }
+        Err(error) => return Err(error),
+    };
     if latest != grant
         || !same_grant(&row, &latest, after_probe)
         || row
             .lease_expires_at_ms
             .is_none_or(|expires| expires <= after_probe)
     {
+        if root_pin.is_some() {
+            reject_root!(RootRefusal::GrantNotActive);
+        }
         let changed = transaction.execute(
             "UPDATE local_assistant_project_create_operations SET state='unknown',error_code='grant_or_lease_expired_before_commit',
              updated_at_ms=?3,owner_generation=NULL,lease=NULL,lease_expires_at_ms=NULL
@@ -886,9 +994,11 @@ pub(super) async fn owner_commit(
         return Err("owner_lease_stale");
     }
     if let Some(guards) = root_guard.as_ref() {
-        guards.0.verify_immediate_child(&guards.1)?;
+        if guards.0.verify_immediate_child(&guards.1).is_err() {
+            reject_root!(RootRefusal::PathUnavailable);
+        }
         if !bridge.journal.owner_shell_is_live(generation) {
-            return Err("owner_path_unavailable");
+            return Err("owner_lease_stale");
         }
     } else if std::fs::canonicalize(&input.workspace_path).ok().as_ref() != Some(&canonical_fs)
         || crate::hive_project_specialists::native_directory_identity(&canonical_fs)?
@@ -906,6 +1016,9 @@ pub(super) async fn owner_commit(
         .map_err(|_| "storage_failed")?
         .is_some()
     {
+        if root_pin.is_some() {
+            reject_root!(RootRefusal::ProjectConflict);
+        }
         let changed = transaction.execute(
             "UPDATE local_assistant_project_create_operations SET state='rejected',error_code='project_conflict',updated_at_ms=?3,
              owner_generation=NULL,lease=NULL,lease_expires_at_ms=NULL
@@ -920,7 +1033,11 @@ pub(super) async fn owner_commit(
             json!({"schema_version":1,"state":"rejected","operation_id":input.operation_id,"error_code":"project_conflict"}),
         );
     }
-    let canonical_storage_path = canonical_fs.to_str().ok_or("owner_path_unavailable")?;
+    let canonical_storage_path = match canonical_fs.to_str() {
+        Some(path) => path,
+        None if root_pin.is_some() => reject_root!(RootRefusal::PathUnavailable),
+        None => return Err("owner_path_unavailable"),
+    };
     let fingerprint = format!(
         "shell-native-directory:v1:{}",
         crate::sha256_hex(canonical_storage_path.as_bytes())
@@ -949,7 +1066,7 @@ pub(super) async fn owner_commit(
         false
     };
     if native_conflict {
-        return Err("project_conflict");
+        reject_root!(RootRefusal::ProjectConflict);
     }
     for (existing_id, existing_path, existing_source) in existing_paths {
         let conflict = if root_guard.is_some() {
@@ -972,6 +1089,9 @@ pub(super) async fn owner_commit(
                 && path_has_native_identity(&existing_path, &native_identity)
         };
         if conflict {
+            if root_pin.is_some() {
+                reject_root!(RootRefusal::ProjectConflict);
+            }
             let changed = transaction.execute(
                 "UPDATE local_assistant_project_create_operations SET state='rejected',error_code='project_conflict',updated_at_ms=?3,
                  owner_generation=NULL,lease=NULL,lease_expires_at_ms=NULL
@@ -1484,6 +1604,99 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.state, "completed");
+    }
+
+    #[test]
+    fn known_root_refusal_is_exact_terminal_and_cannot_reject_stale_or_committed_lease() {
+        for (reason, code) in [
+            (RootRefusal::PathUnavailable, "owner_path_unavailable"),
+            (RootRefusal::ProjectConflict, "project_conflict"),
+            (RootRefusal::GrantNotActive, "grant_not_active"),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            schema(&db).unwrap();
+            let mut input = OwnerCommit {
+                connection_id: "connection".into(),
+                grant_revision: 3,
+                operation_id: request().operation_id,
+                request_digest: "a".repeat(64),
+                generation: "generation".into(),
+                lease: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+                workspace_path: fixture_path(),
+                canonical_path: None,
+                directory_identity: None,
+                root_authorization_id: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                root_revision: Some(2),
+            };
+            db.execute(
+                "INSERT INTO local_assistant_project_create_operations
+                 (connection_id,operation_id,grant_revision,grant_expires_at_ms,fingerprint,request_digest,
+                  project_path_intent,project_name,state,created_at_ms,updated_at_ms,expires_at_ms,
+                  owner_generation,lease,lease_expires_at_ms)
+                 VALUES (?1,?2,3,5000,'fp',?3,?4,'Evo','leased',1000,1000,3000,?5,?6,2000)",
+                params![input.connection_id,input.operation_id,input.request_digest,input.workspace_path,input.generation,input.lease],
+            ).unwrap();
+            db.execute(
+                "INSERT INTO local_assistant_project_create_root_pins VALUES (?1,?2,?3,2,3,5000,'fp','root-path','native')",
+                params![input.connection_id,input.operation_id,input.root_authorization_id],
+            ).unwrap();
+            let attempt = |input: &OwnerCommit, aware: bool, live: bool, current: i64| {
+                reject_root_before_effect(
+                    db.unchecked_transaction().unwrap(),
+                    input,
+                    "generation",
+                    aware,
+                    live,
+                    current,
+                    reason,
+                )
+            };
+            assert_eq!(attempt(&input, false, true, 1500), Err("owner_lease_stale"));
+            assert_eq!(attempt(&input, true, false, 1500), Err("owner_lease_stale"));
+            assert_eq!(attempt(&input, true, true, 2000), Err("owner_lease_stale"));
+            input.root_revision = Some(1);
+            assert_eq!(attempt(&input, true, true, 1500), Err("owner_lease_stale"));
+            input.root_revision = Some(2);
+            let lease = input.lease.clone();
+            input.lease = "wrong".into();
+            assert_eq!(attempt(&input, true, true, 1500), Err("owner_lease_stale"));
+            input.lease = lease;
+            let digest = input.request_digest.clone();
+            input.request_digest = "b".repeat(64);
+            assert_eq!(attempt(&input, true, true, 1500), Err("owner_lease_stale"));
+            input.request_digest = digest;
+            let path = input.workspace_path.clone();
+            input.workspace_path = "other-path".into();
+            assert_eq!(attempt(&input, true, true, 1500), Err("owner_lease_stale"));
+            input.workspace_path = path;
+            input.directory_identity = Some("untrusted".into());
+            assert_eq!(attempt(&input, true, true, 1500), Err("owner_lease_stale"));
+            input.directory_identity = None;
+            let row = load(&db, &input.connection_id, &input.operation_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, "leased");
+            let receipt = attempt(&input, true, true, 1500).unwrap();
+            assert_eq!(receipt["state"], "rejected");
+            assert_eq!(receipt["error_code"], code);
+            assert!(receipt.get("project_id").is_none());
+            assert_eq!(attempt(&input, true, true, 1501), Err("owner_lease_stale"));
+            let row = load(&db, &input.connection_id, &input.operation_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(projection(&row), receipt);
+            db.execute(
+                "UPDATE local_assistant_project_create_operations SET state='core_registered',project_id='native-project',
+                 owner_generation=?3,lease=?4,lease_expires_at_ms=2000 WHERE connection_id=?1 AND operation_id=?2",
+                params![input.connection_id,input.operation_id,input.generation,input.lease],
+            ).unwrap();
+            assert_eq!(attempt(&input, true, true, 1501), Err("owner_lease_stale"));
+            let row = load(&db, &input.connection_id, &input.operation_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, "core_registered");
+            assert_eq!(row.project_id.as_deref(), Some("native-project"));
+        }
     }
 
     #[test]
