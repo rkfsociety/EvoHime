@@ -1268,7 +1268,7 @@ export function pulseClusterFitExtent(
 /** Все надписи проходят единый collision admission в экранном пространстве. */
 function drawOrbitLabels(
   ctx: CanvasRenderingContext2D, cities: readonly PulseCityLayout[], poses: ReadonlyMap<string, AnimatedPose>,
-  camera: PulseCamera, canvas: { readonly width: number; readonly height: number },
+  staticCityById: ReadonlyMap<string, PulseCityLayout>, camera: PulseCamera, canvas: { readonly width: number; readonly height: number },
   selected: SelectedTarget | null, hovered: SelectedTarget | null, palette: PulsePalette,
   previous: ReadonlyMap<string, OrbitLabelSlot>, variantCache: Map<string, SceneLabelVariant | null>
 ): Map<string, OrbitLabelSlot> {
@@ -1337,7 +1337,7 @@ function drawOrbitLabels(
         isSelected ? 7 : 6, agentColor(agent.role), agent.busy,
         selected?.kind === 'agent' && selected.id !== agent.id ? .36 : 1)
     }
-  const safePlanetLimit = pulseCitySafePlanetRadius(city)
+    const safePlanetLimit = pulseCitySafePlanetRadius(staticCityById.get(city.city.id) ?? city)
     for (const cluster of city.clusters) {
       const pose = poses.get(cluster.id)
       if (!pose) continue
@@ -2248,7 +2248,7 @@ export function HivePulseScene({
       const staticCityById = new Map([baseLayout.primary, ...baseLayout.secondary].map(c => [c.city.id, c] as const))
       for (const cityLayout of allCities) {
         const staticCity = staticCityById.get(cityLayout.city.id) ?? cityLayout
-        const safePlanetLimit = computeCitySafePlanetRadius(staticCity)
+        const safePlanetLimit = pulseCitySafePlanetRadius(staticCity)
         for (const cluster of cityLayout.clusters) {
           const pose = poses.get(cluster.id)
           if (!pose) continue
@@ -2652,7 +2652,7 @@ export function HivePulseScene({
         // Королева (Солнце) в центре своей песочницы — крупнее самой большой планеты,
         // но всегда оставляет зазор до ближайшей планеты. Считается от неподвижного baseLayout.
         const staticCityForSizes = staticCityById.get(cityLayout.city.id) ?? cityLayout
-        const citySafePlanetLimit = computeCitySafePlanetRadius(staticCityForSizes)
+        const citySafePlanetLimit = pulseCitySafePlanetRadius(staticCityForSizes)
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
           const starSec = ambientTime / 1000
@@ -3135,7 +3135,7 @@ export function HivePulseScene({
 
       ctx.save()
       ctx.scale(dpr, dpr)
-      previousLabelSlots = drawOrbitLabels(ctx, allCities, poses, cam, { width, height },
+      previousLabelSlots = drawOrbitLabels(ctx, allCities, poses, staticCityById, cam, { width, height },
         selectedRef.current, hoveredRef.current, palette, previousLabelSlots, labelVariantCache)
       ctx.restore()
 

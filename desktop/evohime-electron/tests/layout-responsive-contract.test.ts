@@ -242,9 +242,18 @@ describe('responsive shell layout contract', () => {
     expect(midWidth).not.toContain('grid-template-areas: "toolbar" "alerts"')
     expect(midWidth).toContain('@container hive-dashboard (min-width: 761px) and (max-width: 980px)')
     const compactHeader = midWidth.slice(midWidth.indexOf('@container hive-dashboard (min-width: 761px) and (max-width: 980px)'))
-    expect(compactHeader).toMatch(/\.hive-toolbar__status \{[^}]*flex: 1 1 0;[^}]*order: 0;[^}]*overflow-x: auto;/)
+    const status = overview.match(/\.hive-toolbar__status \{([^}]*)\}/)?.[1]
+    expect(status).toContain('grid-template-columns: repeat(2, minmax(0, 1fr));')
+    expect(status).toContain('grid-template-rows: repeat(2, minmax(24px, auto));')
+    expect(status).toContain('min-block-size: 50px;')
+    expect(status).toContain('white-space: normal;')
+    expect(status).not.toMatch(/(?:^|;\s*)block-size:|overflow-[xy]:\s*(?:auto|scroll|hidden)/)
+    expect(compactHeader).toMatch(/\.hive-toolbar__status \{[^}]*flex: 1 1 100%;[^}]*order: 3;[^}]*min-width: 0;[^}]*overflow: visible;/)
     expect(compactHeader).toMatch(/\.hive-map-heading \{[^}]*flex-wrap: nowrap;/)
-    expect(compactHeader).toMatch(/\.hive-map-legend \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
+    expect(compactHeader).toMatch(/\.hive-map-legend \{[^}]*min-width: 0;[^}]*flex-wrap: wrap;[^}]*overflow: visible;/)
+    for (const rule of compactHeader.matchAll(/\.(?:hive-toolbar__status|hive-map-legend) \{([^}]*)\}/g)) {
+      expect(rule[1]).not.toMatch(/overflow-[xy]:\s*(?:auto|scroll|hidden)/)
+    }
     expect(overview).toContain('"toolbar" "alerts" "notices" "agents" "map" "work" "provider"')
     expect(overview).toContain('grid-template-rows: auto auto minmax(0, 1fr);')
     const mapTheme = workspaceTheme.match(/\.hive-stage--dashboard \.hive-stage__departments \{([^}]*)\}/)?.[1]
@@ -262,7 +271,22 @@ describe('responsive shell layout contract', () => {
     expect(overview).toMatch(/\.hive-work-panel \{[^}]*contain: size layout paint;/)
     expect(overview).toMatch(/\.hive-work-panel__tabs button \{[^}]*block-size: 32px;[^}]*white-space: nowrap;/)
     expect(overview).toMatch(/\.hive-work-notices \{[^}]*block-size: 24px;/)
-    expect(overview).toMatch(/\.hive-city-scene__footer \{[^}]*block-size: 36px;/)
+    const footer = overview.match(/\.hive-stage--dashboard \.hive-city-scene__footer \{([^}]*)\}/)?.[1]
+    expect(footer).toContain('grid-template-columns: max-content minmax(0, 1fr);')
+    expect(footer).toContain('min-block-size: 60px;')
+    expect(footer).not.toMatch(/(?:^|;\s*)block-size:|overflow-[xy]:\s*(?:auto|scroll|hidden)/)
+    const badges = overview.match(/\.hive-stage--dashboard \.hive-city-scene__status-badges \{([^}]*)\}/)?.[1]
+    expect(badges).toContain('grid-template-rows: repeat(2, minmax(24px, auto));')
+    expect(badges).toContain('overflow: visible;')
+    expect(badges).not.toMatch(/(?:^|;\s*)block-size:|overflow-[xy]:\s*(?:auto|scroll|hidden)/)
+    expect(overview).toMatch(/\.hive-stage--dashboard \.hive-city-scene__status-badge \{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/)
+    expect(overview).toMatch(/\.hive-stage--dashboard \.hive-city-scene__footer \{[^}]*min-block-size: 84px;[^}]*grid-template-rows: 28px minmax\(48px, auto\);/)
+    // Real geometry is covered by the browser capture, not CSS string checks alone.
+    const capture = readFileSync(resolve(testDirectory, '../scripts/capture-desktop-studio.mjs'), 'utf8')
+    expect(capture).toContain('!layout.statusNoOverlap || !layout.footerNoOverlap || !layout.toolbarNoOverlap')
+    expect(capture).toContain('layout.toolbarTextScrollWidth > layout.toolbarTextWidth + 1')
+    expect(capture).toContain('layout.footerScrollWidth > layout.footerWidth + 1')
+    expect(capture).toContain('verifyHiveOverviewLayout(page, 1280, 1032)')
     expect(stylesheet).toMatch(/\.hive-work-panel__body--settings \{[^}]*justify-content: flex-start;/)
     expect(goalStyle).toMatch(/\.hive-current-goal \{[^}]*block-size: 66px;[^}]*overflow-y: auto;/)
     expect(goalStyle).toContain('.hive-current-goal { block-size: 82px; }')
