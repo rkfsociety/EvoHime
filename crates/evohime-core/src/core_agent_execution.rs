@@ -4153,10 +4153,15 @@ impl ToolAgent {
         cancellation: CancellationToken,
         mut execution_context: ConversationExecutionContext,
     ) -> Result<String, AgentRunError> {
-        let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
+        let local_assistant_task = crate::local_assistant_read_only::is_task(&task_id);
+        let local_assistant_read_only = crate::local_assistant_read_only::is_read_only_task(
+            &task_id,
+            execution_context.session_binding.as_ref(),
+        );
+        let local_assistant_scoped_write = local_assistant_task && !local_assistant_read_only;
         let workspace_root: std::path::PathBuf = workspace_root.into();
         let prompt = prompt.into();
-        if local_assistant_read_only {
+        if local_assistant_task {
             // The namespace is a restriction, not a credential. Do not recover
             // an API task as an ordinary writable/remote/child executor.
             if execution_context.agent_depth != 0
@@ -4231,7 +4236,7 @@ impl ToolAgent {
                     ));
                 }
             }
-            execution_context.read_only_subagent = true;
+            execution_context.read_only_subagent = local_assistant_read_only;
         }
         let metrics_started = Instant::now();
         let mut task_metrics = crate::portable_agent::EfficiencyMetrics::default();
@@ -4528,13 +4533,53 @@ impl ToolAgent {
         // A separate registry ceiling applies before all tool preflights and
         // dispatch, even if a persisted path grant says Allow. RAII releases
         // only this unique permission session when the attempt exits.
-        let _local_assistant_ceiling = if local_assistant_read_only {
+        let _local_assistant_read_only_ceiling = if local_assistant_read_only {
             let session_id = run_permission_session_id.ok_or_else(|| {
                 AgentRunError::Internal("local_assistant_permission_session_missing".into())
             })?;
             Some(
                 self.tools
                     .install_local_assistant_read_only_ceiling(session_id, &workspace_root)
+                    .map_err(|error| AgentRunError::Internal(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let _local_assistant_scoped_write_policy = if local_assistant_scoped_write {
+            let session_id = run_permission_session_id.ok_or_else(|| {
+                AgentRunError::Internal("local_assistant_permission_session_missing".into())
+            })?;
+            let binding = execution_context
+                .session_binding
+                .clone()
+                .ok_or_else(|| AgentRunError::Internal("local_assistant_mode_missing".into()))?;
+            let mode = binding
+                .permission_mode
+                .ok_or_else(|| AgentRunError::Internal("local_assistant_mode_missing".into()))?;
+            let journal = self.journal.clone().ok_or_else(|| {
+                AgentRunError::Internal("local_assistant_admission_missing".into())
+            })?;
+            let chat = execution_context.conversation_id.clone().ok_or_else(|| {
+                AgentRunError::Internal("local_assistant_admission_missing".into())
+            })?;
+            let policy_task = task_id.clone();
+            let policy_workspace = workspace_root.clone();
+            Some(
+                self.tools
+                    .install_local_assistant_scoped_write_policy(
+                        session_id,
+                        &workspace_root,
+                        mode,
+                        move || {
+                            crate::local_assistant_read_only::admitted_for_binding_now(
+                                &journal,
+                                &policy_task,
+                                &chat,
+                                &policy_workspace,
+                                Some(&binding),
+                            )
+                        },
+                    )
                     .map_err(|error| AgentRunError::Internal(error.to_string()))?,
             )
         } else {
@@ -4700,7 +4745,10 @@ impl ToolAgent {
         let is_scoped_implementer =
             child_scope.is_some() && child_role.as_deref() == Some("implementer");
         let task_id = task_id.into();
-        let local_assistant_read_only = crate::local_assistant_read_only::is_task(&task_id);
+        let local_assistant_read_only =
+            crate::local_assistant_read_only::is_read_only_task(&task_id, session_binding.as_ref());
+        let local_assistant_scoped_write =
+            crate::local_assistant_read_only::is_task(&task_id) && !local_assistant_read_only;
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let pulse_task = hive_world
             && task_id.starts_with(evohime_hive_contract::pulse_boundary::EVA_PULSE_TASK_PREFIX);
@@ -5016,6 +5064,11 @@ impl ToolAgent {
         for tool in self.tools.list() {
             if local_assistant_read_only
                 && !evohime_tool_runtime::local_assistant_read_only_tool_allowed(tool.name)
+            {
+                continue;
+            }
+            if local_assistant_scoped_write
+                && !evohime_tool_runtime::local_assistant_scoped_write_tool_allowed(tool.name)
             {
                 continue;
             }
@@ -10056,6 +10109,14 @@ impl ToolAgent {
                             evohime_permissions::Permission::ShellExecute,
                         ),
                     )
+                } else if local_assistant_scoped_write
+                    && !evohime_tool_runtime::local_assistant_scoped_write_tool_allowed(&call.name)
+                {
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(
+                            evohime_permissions::Permission::ShellExecute,
+                        ),
+                    )
                 } else if ci_focus && !focus_exact_read {
                     // This is a local refusal, not a failed remote CI observation.
                     // Give exact arguments instead of asking the model to guess.
@@ -10415,6 +10476,14 @@ impl ToolAgent {
                 {
                     // A specialist is a single admitted child, not authority to
                     // spawn another unpinned model execution.
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(
+                            evohime_permissions::Permission::ShellExecute,
+                        ),
+                    )
+                } else if local_assistant_scoped_write
+                    && !evohime_tool_runtime::local_assistant_scoped_write_tool_allowed(&call.name)
+                {
                     recovery::ToolOutcome::from_error(
                         evohime_tool_runtime::ToolError::PermissionDenied(
                             evohime_permissions::Permission::ShellExecute,
@@ -11308,9 +11377,30 @@ impl ToolAgent {
                                     .notify_file_access(&file_path, &access_kind);
                             }
                         }
+                        if crate::local_assistant_read_only::is_task(&task_id) {
+                            let journal = self.journal.as_ref().ok_or_else(|| {
+                                AgentRunError::Internal("local_assistant_admission_missing".into())
+                            })?;
+                            let chat = conversation_id.as_deref().ok_or_else(|| {
+                                AgentRunError::Internal("local_assistant_admission_missing".into())
+                            })?;
+                            if !crate::local_assistant_read_only::admitted_for_binding(
+                                journal,
+                                &task_id,
+                                chat,
+                                &context.workspace_root,
+                                session_binding.as_ref(),
+                            )
+                            .await
+                            {
+                                return Err(AgentRunError::Internal(
+                                    "local_assistant_admission_revoked".into(),
+                                ));
+                            }
+                        }
                         tokio::select! {
-                            _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
-                            result = self.execute_tool_with_receipt(&context, (&call.id, receipt_intents.get(call_idx)), &call.name, input, cancellation.clone(), &mut pending_window_image) => result,
+                            _ = cancellation.cancelled(), if !(crate::local_assistant_read_only::is_task(&task_id) && matches!(call.name.as_str(), "write" | "edit")) => return Err(AgentRunError::Cancelled),
+                            result = self.execute_tool_with_receipt(&context, Some(&task_id), (&call.id, receipt_intents.get(call_idx)), &call.name, input, cancellation.clone(), &mut pending_window_image) => result,
                         }
                     } {
                         Ok(result) => {
@@ -11448,22 +11538,50 @@ impl ToolAgent {
                                                     AgentRunError::Internal(error.to_string())
                                                 })?;
                                             }
-                                            let outcome = match self
-                                                .execute_tool_after_approval(
-                                                    &context,
-                                                    &tool,
-                                                    action_id,
-                                                    &mut pending_window_image,
-                                                    input,
-                                                    cancellation.clone(),
-                                                )
-                                                .await
-                                            {
-                                                Ok(result) => {
-                                                    recovery::ToolOutcome::success(result)
+                                            let admission_still_current =
+                                                if crate::local_assistant_read_only::is_task(
+                                                    &task_id,
+                                                ) {
+                                                    match (self.journal.as_ref(), conversation_id.as_deref()) {
+                                                    (Some(journal), Some(chat)) => crate::local_assistant_read_only::admitted_for_binding(
+                                                        journal,
+                                                        &task_id,
+                                                        chat,
+                                                        &context.workspace_root,
+                                                        session_binding.as_ref(),
+                                                    ).await,
+                                                    _ => false,
                                                 }
-                                                Err(error) => {
-                                                    recovery::ToolOutcome::from_error(error)
+                                                } else {
+                                                    true
+                                                };
+                                            let outcome = if !admission_still_current {
+                                                recovery::ToolOutcome::from_error(
+                                                    evohime_tool_runtime::ToolError::PermissionDenied(
+                                                        evohime_permissions::Permission::FilesystemWrite,
+                                                    ),
+                                                )
+                                            } else {
+                                                match self
+                                                    .execute_tool_after_approval(
+                                                        &context,
+                                                        Some(&task_id),
+                                                        &scope,
+                                                        &tool,
+                                                        action_id,
+                                                        &call.id,
+                                                        &mut pending_window_image,
+                                                        input,
+                                                        cancellation.clone(),
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(result) => {
+                                                        recovery::ToolOutcome::success(result)
+                                                    }
+                                                    Err(error) => {
+                                                        recovery::ToolOutcome::from_error(error)
+                                                    }
                                                 }
                                             };
                                             if action_id != Uuid::nil() {
@@ -11494,6 +11612,14 @@ impl ToolAgent {
                         Err(error) => recovery::ToolOutcome::from_error(error),
                     }
                 };
+                if outcome
+                    .structured
+                    .get("task_must_stop")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    return Err(AgentRunError::Internal("owner_effect_pending_recovery; reconcile the exact action and effect before any retry".into()));
+                }
                 if call.name == "local_observation"
                     && outcome.ok
                     && outcome.structured["windows"].is_array()
@@ -15236,6 +15362,7 @@ mod tests {
         let (one, two) = tokio::join!(
             agent_one.execute_tool_with_receipt(
                 &context_one,
+                None,
                 ("read-one", None),
                 "read",
                 serde_json::json!({"path":"one.txt"}),
@@ -15244,6 +15371,7 @@ mod tests {
             ),
             agent_two.execute_tool_with_receipt(
                 &context_two,
+                None,
                 ("read-two", None),
                 "read",
                 serde_json::json!({"path":"two.txt"}),

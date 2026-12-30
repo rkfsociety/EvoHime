@@ -422,6 +422,19 @@ fn safe_followup_receipt(
 
 // Field order is part of the signed canonical JSON contract. Do not sign a
 // serde_json::Value (map ordering can differ from this typed serialization).
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SelectedPermissionMode {
+    #[default]
+    ReadOnly,
+    Ask,
+    Full,
+}
+
+fn is_read_only_mode(value: &SelectedPermissionMode) -> bool {
+    *value == SelectedPermissionMode::ReadOnly
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectedTaskSettings {
@@ -431,6 +444,8 @@ struct SelectedTaskSettings {
     profile_id: String,
     model: String,
     reasoning_selection: String,
+    #[serde(default, skip_serializing_if = "is_read_only_mode")]
+    permission_mode: SelectedPermissionMode,
 }
 
 impl SelectedTaskSettings {
@@ -472,7 +487,12 @@ impl SelectedTaskSettings {
 
     fn effective(&self) -> Value {
         json!({
-            "permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "permission_mode": match self.permission_mode {
+                SelectedPermissionMode::ReadOnly => "read_only",
+                SelectedPermissionMode::Ask => "ask",
+                SelectedPermissionMode::Full => "full",
+            },
+            "isolation_mode":"shared_workspace",
             "provider":self.provider,"profile_id":self.profile_id,"model":self.model,
             "reasoning_selection":self.reasoning_selection,"route_policy":"verified_free_only",
             "route_id":self.route_id,"revision":self.revision
@@ -490,7 +510,8 @@ fn selected_receipt_settings(value: &Value) -> Result<(Value, String), String> {
     let selection = SelectedTaskSettings::parse(&json!({
         "route_id":effective["route_id"],"revision":effective["revision"],
         "provider":effective["provider"],"profile_id":effective["profile_id"],
-        "model":effective["model"],"reasoning_selection":effective["reasoning_selection"]
+        "model":effective["model"],"reasoning_selection":effective["reasoning_selection"],
+        "permission_mode":effective["permission_mode"]
     }))
     .map_err(|_| invalid.to_owned())?;
     let digest = selection.digest().map_err(|_| invalid.to_owned())?;
@@ -1731,11 +1752,29 @@ where
         mark_ordinary_project_create_rejection: bool,
     ) -> Result<Value, String> {
         let request_id = envelope.request_id.clone();
+        let reply_event_type = match envelope.command.as_ref() {
+            Some(generated::command_envelope::Command::RemoteConversationChannels(command))
+                if matches!(
+                    command.operation.as_str(),
+                    "local_bridge.owner_write_prepare"
+                        | "local_bridge.owner_write_commit"
+                        | "local_bridge.owner_write_inspect"
+                        | "local_bridge.owner_write_revoke"
+                        | "local_bridge.owner_write_invalidate"
+                        | "local_bridge.owner_effect_poll"
+                        | "local_bridge.owner_effect_ack"
+                        | "local_bridge.owner_effect_inspect"
+                ) =>
+            {
+                "local_assistant_owner_effect.result"
+            }
+            _ => "local_assistant_bridge.result",
+        };
         let reply = async {
             self.write(envelope).await?;
             for _ in 0..512 {
                 let event = self.read_event().await?;
-                if event.event_type != "local_assistant_bridge.result" || event.sequence_id != 0 {
+                if event.event_type != reply_event_type || event.sequence_id != 0 {
                     continue;
                 }
                 if event.payload.len() > MAX_BRIDGE_RESPONSE_BYTES {
@@ -2239,6 +2278,11 @@ where
             return Err("invalid_local_bridge_task".into());
         }
         let selected = SelectedTaskSettings::parse(settings)?;
+        if !is_read_only_mode(&selected.permission_mode)
+            && !self.selected_permission_modes_supported
+        {
+            return Err("local_bridge_permission_mode_unavailable".into());
+        }
         self.local_bridge_control_task(
             id,
             key,
@@ -3253,6 +3297,10 @@ mod projection_tests {
         assert!(SelectedTaskSettings::parse(&settings).is_err());
         settings["model"] = json!("qwen/qwen4-35b");
         settings["permission_mode"] = json!("full");
+        let full = SelectedTaskSettings::parse(&settings).unwrap();
+        assert_eq!(full.effective()["permission_mode"], "full");
+        assert_ne!(full.digest().unwrap(), chosen.digest().unwrap());
+        settings["permission_mode"] = json!("other");
         assert!(SelectedTaskSettings::parse(&settings).is_err());
     }
 

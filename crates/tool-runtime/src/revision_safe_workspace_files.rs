@@ -198,6 +198,91 @@ pub fn resolve_logical(
     resolve(ctx, logical, write)
 }
 
+/// Validates an owner-attested primary-root write/edit target without creating
+/// directories or following symbolic links. Owner source-write policy never
+/// covers upload/output/scratch namespaces, metadata roots, or the workspace
+/// root itself.
+pub fn validate_owner_source_write_target(
+    ctx: &ToolContext,
+    logical: &str,
+) -> Result<(Namespace, String, PathBuf), RevisionError> {
+    let (namespace, relative) = parse_logical_path(logical)?;
+    if namespace != Namespace::Workspace {
+        return Err(RevisionError::Escape);
+    }
+    let relative_path = Path::new(&relative);
+    let components = relative_path.components().collect::<Vec<_>>();
+    if components.is_empty()
+        || components.iter().any(|component| match component {
+            std::path::Component::Normal(part) => {
+                let name = part.to_string_lossy();
+                let normalized = name.trim_end_matches([' ', '.']);
+                name.contains(':')
+                    || normalized.is_empty()
+                    || normalized.eq_ignore_ascii_case(".git")
+                    || normalized.eq_ignore_ascii_case(".evohime")
+            }
+            _ => true,
+        })
+    {
+        return Err(RevisionError::Escape);
+    }
+    let root = ctx
+        .workspace_root
+        .canonicalize()
+        .map_err(RevisionError::Io)?;
+    let mut checked = root.clone();
+    let mut missing = false;
+    for (index, component) in components.iter().enumerate() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(RevisionError::Escape);
+        };
+        checked.push(part);
+        if missing {
+            continue;
+        }
+        match std::fs::symlink_metadata(&checked) {
+            Ok(metadata) => {
+                if is_symlink_or_reparse_point(&metadata) {
+                    return Err(RevisionError::Escape);
+                }
+                let canonical = checked.canonicalize()?;
+                if !canonical.starts_with(&root)
+                    || canonical.components().any(is_protected_component)
+                {
+                    return Err(RevisionError::Escape);
+                }
+                if index + 1 == components.len() && metadata.is_dir() {
+                    return Err(RevisionError::Escape);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(error) => return Err(RevisionError::Io(error)),
+        }
+    }
+    Ok((namespace, relative, checked))
+}
+
+fn is_protected_component(component: std::path::Component<'_>) -> bool {
+    let std::path::Component::Normal(name) = component else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    let normalized = name.trim_end_matches([' ', '.']);
+    normalized.eq_ignore_ascii_case(".git") || normalized.eq_ignore_ascii_case(".evohime")
+}
+
+#[cfg(windows)]
+fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
 pub(crate) fn reject_symlink(path: &Path) -> Result<(), RevisionError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(RevisionError::Escape),
@@ -424,6 +509,56 @@ mod tests {
                 crate::tools::self_development::TestGate::default(),
             )),
         }
+    }
+
+    #[test]
+    fn owner_write_target_is_primary_root_only_and_has_no_validation_side_effects() {
+        let root = tempdir().expect("workspace root");
+        let context = context(root.path());
+        let (namespace, relative, target) =
+            validate_owner_source_write_target(&context, "src/new.rs").expect("safe target");
+        assert_eq!(namespace, Namespace::Workspace);
+        assert_eq!(relative, "src/new.rs");
+        assert_eq!(
+            target,
+            root.path().canonicalize().unwrap().join("src/new.rs")
+        );
+        assert!(!root.path().join("src").exists());
+        for path in [
+            ".",
+            ".git/config",
+            ".GIT/config",
+            ".git./config",
+            ".evohime. /settings.json",
+            ".evohime/settings.json",
+            "notes.txt:stream",
+            "outputs/generated.rs",
+            "scratch/temp.rs",
+            "uploads/input.txt",
+            "../outside.rs",
+            "src/../.git/config",
+        ] {
+            assert!(
+                validate_owner_source_write_target(&context, path).is_err(),
+                "{path}"
+            );
+        }
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        std::fs::write(root.path().join(".git/config"), "protected").unwrap();
+        let link = root.path().join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path().join(".git"), &link).expect("link created");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(root.path().join(".git"), &link).expect("link created");
+        assert!(validate_owner_source_write_target(&context, "linked/outside.rs").is_err());
+        let outside_link = root.path().join("outside-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(std::env::temp_dir(), &outside_link)
+            .expect("outside link created");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(std::env::temp_dir(), &outside_link)
+            .expect("outside link created");
+        assert!(validate_owner_source_write_target(&context, "outside-link/outside.rs").is_err());
     }
 
     #[tokio::test]

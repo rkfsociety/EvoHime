@@ -46,6 +46,16 @@ describe('navigation boundary', () => {
     expect(app).not.toContain('local_assistant.chat_admitted')
   })
 
+  it('locks the composer access picker to the actual admitted chat mode',()=>{
+    const timeline=readFileSync(resolve(__dirname,'../src/renderer/src/TaskTimeline.tsx'),'utf8')
+    const owner=readFileSync(resolve(__dirname,'../src/main/local-assistant-ordinary-tasks.ts'),'utf8')
+    expect(timeline).toContain("chat?.id === chatId && chat.session?.permissionMode === 'read_only'")
+    expect(timeline).toContain("lockedMode: 'read_only' as const")
+    expect(owner).toContain("this.client.state.capabilities.includes('ordinary_chat_permission_modes_v1')")
+    expect(owner).toContain("owner_write_policy:ownerWritePolicy")
+    expect(owner).toContain("this.client.ownerSessionGeneration !== generation")
+  })
+
   it('scopes context and ordinary activity to the chat surface and opens Hive through its own drawer', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
     expect(app).toContain("const traceOpen = view === 'chat' && chatId !== null && dockPanel === 'context'")

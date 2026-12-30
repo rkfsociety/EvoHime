@@ -388,6 +388,15 @@ beforeEach(() => {
 })
 
 describe('renderer command surface', () => {
+  it('rejects renderer session writes to owner ordinary chats before calling ChatStore', () => {
+    const saveSessionSettings = vi.fn(async () => null)
+    registerShellBridge(shellBridgeOptions({ chats: { saveSessionSettings } }) as unknown as ShellBridgeOptions)
+    const chatId = 'local-assistant-chat-12345678-1234-4234-8234-123456789abc'
+    expect(invoke('chat.saveSessionSettings', { chatId, session: { permissionMode: 'full' } }))
+      .toMatchObject({ ok: false, code: 'invalid-payload' })
+    expect(saveSessionSettings).not.toHaveBeenCalled()
+  })
+
   it('keeps UI-view owner transport private and accepts only a correlated local renderer acknowledgment', () => {
     const operationId = '12345678-1234-4234-8234-123456789abc'
     const viewGeneration = '12345678-1234-4234-8234-123456789abd'

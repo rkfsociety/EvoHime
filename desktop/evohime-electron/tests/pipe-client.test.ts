@@ -35,6 +35,29 @@ describe('initial Core connection retry', () => {
   })
 })
 
+describe('private owner effect replies', () => {
+  it('delivers only connected session replies to isolated main listeners', async () => {
+    const pipeName = uniquePipeName()
+    const payload = JSON.stringify({ request_id: 'owner-request', accepted: true, result: { state: 'owner_attested', path: 'src/note.txt' } })
+    server = await startStubCore(pipeName, {
+      onCommand: (command) => command.handshake
+        ? [readyFrame(0, CORE_INSTANCE, SESSION_EPOCH, false, ['ordinary_chat_selected_seed']), eventFrame(0, 'local_assistant_owner_effect.result', payload)]
+        : []
+    })
+
+    const target = createClient(pipeName)
+    let reachedGeneralEventStream = false
+    target.on('core-event', (event) => {
+      if (event.eventType === 'local_assistant_owner_effect.result') reachedGeneralEventStream = true
+    })
+    const privateReply = new Promise<string>((resolve) => target.once('owner-effect-result', resolve))
+    target.start()
+
+    expect(await privateReply).toBe(payload)
+    expect(reachedGeneralEventStream).toBe(false)
+  })
+})
+
 const CORE_INSTANCE = 'core-instance-1'
 const SESSION_EPOCH = 7
 

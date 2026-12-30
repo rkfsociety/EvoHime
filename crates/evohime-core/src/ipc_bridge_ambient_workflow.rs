@@ -123,6 +123,10 @@ mod tasks_children;
 mod workspace_contracts;
 
 pub(crate) use workspace_contracts::local_assistant_project_admitted;
+pub(crate) use workspace_contracts::local_assistant_selected_write_policy_receipt_matches;
+pub(crate) use workspace_contracts::{
+    local_assistant_effect_active_connection, local_assistant_effect_require_full_mode,
+};
 #[path = "ipc_bridge_ambient_workspace_memory.rs"]
 mod workspace_memory;
 

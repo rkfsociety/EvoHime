@@ -415,8 +415,12 @@ fn file_edit_tool(name: &str) -> bool {
 }
 
 fn forbids_file_edits(root: &Path) -> bool {
-    let Ok(instructions) = std::fs::read_to_string(root.join("AGENTS.md")) else {
-        return false;
+    let instructions = match std::fs::read_to_string(root.join("AGENTS.md")) {
+        Ok(instructions) => instructions,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        // Invalid UTF-8, access errors, and transient filesystem failures cannot
+        // be interpreted as permission to mutate an owner-authorized project.
+        Err(_) => return true,
     };
     instructions.lines().any(|line| {
         let line = line
@@ -1029,6 +1033,35 @@ mod tests {
         assert!(!forbids_file_edits(root.path()));
         assert!(file_edit_tool("edit"));
         assert!(!file_edit_tool("read"));
+        let context = crate::ToolContext {
+            workspace_root: root.path().to_path_buf(),
+            task_id: uuid::Uuid::nil(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 0,
+            self_development_test_gate: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::tools::self_development::TestGate::default(),
+            )),
+        };
+        assert!(!crate::local_assistant_scoped_write_project_policy_allows(
+            &context,
+            "edit",
+            &serde_json::json!({"path":"nested/note.txt"})
+        ));
+        assert!(crate::local_assistant_scoped_write_project_policy_allows(
+            &context,
+            "edit",
+            &serde_json::json!({"path":"sibling.txt"})
+        ));
+    }
+
+    #[test]
+    fn invalid_utf8_agents_file_fails_closed_for_owner_file_effects() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("AGENTS.md"), [0xff, 0xfe]).unwrap();
+        assert!(forbids_file_edits(root.path()));
     }
 
     #[test]

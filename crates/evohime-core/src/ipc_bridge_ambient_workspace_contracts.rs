@@ -1,9 +1,80 @@
 use super::*;
 
+fn local_assistant_bridge_response_event(operation: &str) -> &'static str {
+    match operation {
+        "local_bridge.owner_write_prepare"
+        | "local_bridge.owner_write_commit"
+        | "local_bridge.owner_write_inspect"
+        | "local_bridge.owner_write_revoke"
+        | "local_bridge.owner_write_invalidate"
+        | "local_bridge.owner_effect_poll"
+        | "local_bridge.owner_effect_ack"
+        | "local_bridge.owner_effect_inspect" => "local_assistant_owner_effect.result",
+        "local_bridge.owner_task_requests"
+        | "local_bridge.owner_task_ack"
+        | "local_bridge.owner_queue_poll"
+        | "local_bridge.owner_queue_ack"
+        | "local_bridge.owner_queue_resume" => "local_assistant_owner_task.result",
+        "local_bridge.owner_project_create_poll"
+        | "local_bridge.owner_project_create_commit"
+        | "local_bridge.owner_project_create_ack" => "local_assistant_owner_project_create.result",
+        "local_bridge.owner_antigravity_probe" => "antigravity.metadata.result",
+        "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
+            "local_assistant_owner_update.result"
+        }
+        "local_bridge.owner_ui_view_poll"
+        | "local_bridge.owner_ui_view_authorize"
+        | "local_bridge.owner_ui_view_ack" => "local_assistant_owner_ui_view.result",
+        "local_bridge.owner_snapshot_poll"
+        | "local_bridge.owner_snapshot_authorize"
+        | "local_bridge.owner_snapshot_begin"
+        | "local_bridge.owner_snapshot_chunk"
+        | "local_bridge.owner_snapshot_finish" => "local_assistant_owner_snapshot.result",
+        "local_bridge.owner_chat_lifecycle_poll"
+        | "local_bridge.owner_chat_lifecycle_authorize"
+        | "local_bridge.owner_chat_lifecycle_ack"
+        | "local_bridge.owner_chat_lifecycle_reconcile" => {
+            "local_assistant_owner_chat_lifecycle.result"
+        }
+        _ => "local_assistant_bridge.result",
+    }
+}
+
 #[path = "ipc_bridge_local_assistant.rs"]
 mod local_assistant;
 
 pub(crate) use local_assistant::project_create_control::project_admitted as local_assistant_project_admitted;
+pub(crate) fn local_assistant_selected_write_policy_receipt_matches(
+    db: &LocalDatabase,
+    connection: &str,
+    parent_revision: u64,
+    receipt: &crate::local_assistant_selected_seed::OwnerWritePolicyReceipt,
+    now: i64,
+) -> bool {
+    local_assistant::selected_write_policy_receipt_matches(
+        db,
+        connection,
+        parent_revision,
+        receipt,
+        now,
+    )
+}
+
+pub(crate) fn local_assistant_effect_active_connection(
+    db: &rusqlite::Connection,
+    connection: &str,
+    now: i64,
+) -> Result<evohime_service_contract::remote_conversation_channels::ChannelConnection, &'static str>
+{
+    local_assistant::local_assistant_effect_active_connection(db, connection, now)
+}
+
+pub(crate) fn local_assistant_effect_require_full_mode(
+    db: &rusqlite::Connection,
+    record: &evohime_service_contract::remote_conversation_channels::ChannelConnection,
+) -> Result<(), &'static str> {
+    local_assistant::local_assistant_effect_require_full_mode(db, record)
+}
 
 /// A declared packet actor or envelope client ID is not a principal. Only
 /// the authenticated local Shell connection controls handoff metadata.
@@ -616,21 +687,41 @@ impl IpcBridge {
                         >(&request.payload)
                         .ok();
                         if let Some(decoded) = decoded {
-                            let database = self.journal.database().lock().await;
-                            crate::typed_agent_handoff_contract::register_shell_project(
-                                &database,
-                                &request.set_id,
-                                request.expected_version,
-                                decoded,
+                            match tokio::time::timeout(
+                                std::time::Duration::from_millis(2_000),
+                                self.journal.owner_effect_gate().lock_owned(),
                             )
-                            .ok()
-                            .map(|identity| {
-                                serde_json::json!({
-                                    "project_id": identity.project_id,
-                                    "version": identity.project_version,
-                                    "identity_digest": identity.identity_digest
-                                })
-                            })
+                            .await
+                            {
+                                Ok(_owner_effect_gate) => {
+                                    let database = self.journal.database().lock().await;
+                                    crate::typed_agent_handoff_contract::register_shell_project(
+                                        &database,
+                                        &request.set_id,
+                                        request.expected_version,
+                                        decoded,
+                                    )
+                                    .ok()
+                                    .and_then(|identity| {
+                                        crate::owner_effect_coordinator::invalidate_project(
+                                            database.connection(),
+                                            &identity.project_id,
+                                            "project_registration_changed",
+                                            crate::task_memory::now_millis() as i64,
+                                        )
+                                        .ok()?;
+                                        Some(identity)
+                                    })
+                                    .map(|identity| {
+                                        serde_json::json!({
+                                            "project_id": identity.project_id,
+                                            "version": identity.project_version,
+                                            "identity_digest": identity.identity_digest
+                                        })
+                                    })
+                                }
+                                Err(_) => None,
+                            }
                         } else {
                             None
                         }
@@ -646,12 +737,44 @@ impl IpcBridge {
                     // This operation is sent by Shell's native folder picker,
                     // never by a generic renderer or agent command.
                     let result = if handoff_ipc_principal(authenticated_client).is_some() {
-                        self.dispatch_workspace_sets(operation, request)
-                            .await
-                            .ok()
-                            .and_then(|bytes| {
-                                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
-                            })
+                        match tokio::time::timeout(
+                            std::time::Duration::from_millis(2_000),
+                            self.journal.owner_effect_gate().lock_owned(),
+                        )
+                        .await
+                        {
+                            Ok(_owner_effect_gate) => {
+                                let result = self
+                                    .dispatch_workspace_sets(operation, request)
+                                    .await
+                                    .ok()
+                                    .and_then(|bytes| {
+                                        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+                                    });
+                                if let Some(project_id) = result
+                                    .as_ref()
+                                    .and_then(|value| value.get("project_id"))
+                                    .and_then(serde_json::Value::as_str)
+                                {
+                                    let database = self.journal.database().lock().await;
+                                    if crate::owner_effect_coordinator::invalidate_project(
+                                        database.connection(),
+                                        project_id,
+                                        "project_configuration_changed",
+                                        crate::task_memory::now_millis() as i64,
+                                    )
+                                    .is_err()
+                                    {
+                                        None
+                                    } else {
+                                        result
+                                    }
+                                } else {
+                                    result
+                                }
+                            }
+                            Err(_) => None,
+                        }
                     } else {
                         None
                     };
@@ -835,39 +958,7 @@ impl IpcBridge {
             Some(generated::command_envelope::Command::RemoteConversationChannels(request))
                 if request.operation.starts_with("local_bridge.") =>
             {
-                let event_type = match request.operation.as_str() {
-                    "local_bridge.owner_task_requests"
-                    | "local_bridge.owner_task_ack"
-                    | "local_bridge.owner_queue_poll"
-                    | "local_bridge.owner_queue_ack"
-                    | "local_bridge.owner_queue_resume" => "local_assistant_owner_task.result",
-                    "local_bridge.owner_project_create_poll"
-                    | "local_bridge.owner_project_create_commit"
-                    | "local_bridge.owner_project_create_ack" => {
-                        "local_assistant_owner_project_create.result"
-                    }
-                    "local_bridge.owner_antigravity_probe" => "antigravity.metadata.result",
-                    "local_bridge.owner_update_poll" | "local_bridge.owner_update_ack" => {
-                        "local_assistant_owner_update.result"
-                    }
-                    "local_bridge.owner_ui_view_poll"
-                    | "local_bridge.owner_ui_view_authorize"
-                    | "local_bridge.owner_ui_view_ack" => "local_assistant_owner_ui_view.result",
-                    "local_bridge.owner_snapshot_poll"
-                    | "local_bridge.owner_snapshot_authorize"
-                    | "local_bridge.owner_snapshot_begin"
-                    | "local_bridge.owner_snapshot_chunk"
-                    | "local_bridge.owner_snapshot_finish" => {
-                        "local_assistant_owner_snapshot.result"
-                    }
-                    "local_bridge.owner_chat_lifecycle_poll"
-                    | "local_bridge.owner_chat_lifecycle_authorize"
-                    | "local_bridge.owner_chat_lifecycle_ack"
-                    | "local_bridge.owner_chat_lifecycle_reconcile" => {
-                        "local_assistant_owner_chat_lifecycle.result"
-                    }
-                    _ => "local_assistant_bridge.result",
-                };
+                let event_type = local_assistant_bridge_response_event(&request.operation);
                 let result = self
                     .local_assistant_bridge(&request_id, &request, authenticated_client)
                     .await;
@@ -1230,6 +1321,43 @@ mod handoff_auth_tests {
         assert_eq!(
             handoff_ipc_principal(Some(&client("shell"))),
             Some(("local-shell-controller", "ipc-shell:desktop".to_owned()))
+        );
+    }
+
+    #[test]
+    fn owner_write_and_effect_replies_use_private_result_channel() {
+        for operation in [
+            "local_bridge.owner_write_prepare",
+            "local_bridge.owner_write_commit",
+            "local_bridge.owner_write_inspect",
+            "local_bridge.owner_write_revoke",
+            "local_bridge.owner_write_invalidate",
+            "local_bridge.owner_effect_poll",
+            "local_bridge.owner_effect_ack",
+            "local_bridge.owner_effect_inspect",
+        ] {
+            assert_eq!(
+                local_assistant_bridge_response_event(operation),
+                "local_assistant_owner_effect.result"
+            );
+        }
+        for operation in [
+            "local_bridge.owner_project_create_poll",
+            "local_bridge.owner_project_create_commit",
+            "local_bridge.owner_project_create_ack",
+        ] {
+            assert_eq!(
+                local_assistant_bridge_response_event(operation),
+                "local_assistant_owner_project_create.result"
+            );
+        }
+        assert_eq!(
+            local_assistant_bridge_response_event("local_bridge.owner_queue_poll"),
+            "local_assistant_owner_task.result"
+        );
+        assert_eq!(
+            local_assistant_bridge_response_event("local_bridge.inspect"),
+            "local_assistant_bridge.result"
         );
     }
 }

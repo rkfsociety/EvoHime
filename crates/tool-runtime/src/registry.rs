@@ -1,4 +1,6 @@
-use evohime_permissions::{ApprovalPreview, Permission, PermissionDecision, PermissionEngine};
+use evohime_permissions::{
+    ApprovalPreview, Permission, PermissionDecision, PermissionEngine, PermissionMode,
+};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -894,6 +896,22 @@ pub fn local_assistant_read_only_tool_allowed(name: &str) -> bool {
     LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS.contains(&name)
 }
 
+/// Whether a tool stays within the bounded ordinary project workspace policy.
+pub fn local_assistant_scoped_write_tool_allowed(name: &str) -> bool {
+    local_assistant_read_only_tool_allowed(name)
+        || matches!(name, tools::write::NAME | tools::patch::NAME)
+}
+
+/// Returns whether the exact workspace tool request passes current project rules.
+/// Core uses this at admission and again immediately before owner-authorized I/O.
+pub fn local_assistant_scoped_write_project_policy_allows(
+    context: &ToolContext,
+    name: &str,
+    input: &Value,
+) -> bool {
+    crate::project_validation_policy::denial(context, name, input).is_none()
+}
+
 /// Scope guard that only narrows one fresh Core-owned permission session.
 /// A clone of the registry shares the ceiling; dropping the task releases it.
 pub struct LocalAssistantReadOnlyGuard {
@@ -901,6 +919,27 @@ pub struct LocalAssistantReadOnlyGuard {
     session: Uuid,
 }
 impl Drop for LocalAssistantReadOnlyGuard {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.sessions.write() {
+            sessions.remove(&self.session);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LocalAssistantScopedWriteSession {
+    root: PathBuf,
+    mode: PermissionMode,
+    admission_check: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// RAII registration for a per-run, workspace-bounded ordinary task policy.
+pub struct LocalAssistantScopedWriteGuard {
+    sessions: Arc<RwLock<HashMap<Uuid, LocalAssistantScopedWriteSession>>>,
+    session: Uuid,
+}
+
+impl Drop for LocalAssistantScopedWriteGuard {
     fn drop(&mut self) {
         if let Ok(mut sessions) = self.sessions.write() {
             sessions.remove(&self.session);
@@ -918,6 +957,8 @@ pub struct ToolRegistry {
     registration_count: usize,
     permissions: PermissionEngine,
     local_assistant_read_only_sessions: Arc<RwLock<HashMap<Uuid, PathBuf>>>,
+    local_assistant_scoped_write_sessions:
+        Arc<RwLock<HashMap<Uuid, LocalAssistantScopedWriteSession>>>,
     app_inspector: Option<AppInspector>,
     /// Optional Core-owned kernel host. Absent means the declared kernel tool
     /// fails closed with `analysis_kernel_unavailable`; there is no in-process
@@ -1582,6 +1623,7 @@ impl ToolRegistry {
             registration_count: 0,
             permissions,
             local_assistant_read_only_sessions: Default::default(),
+            local_assistant_scoped_write_sessions: Default::default(),
             app_inspector: None,
             kernel_host: None,
             mcp_servers: crate::mcp_server_registry::McpServerRegistry::default(),
@@ -1735,6 +1777,48 @@ impl ToolRegistry {
         Ok(LocalAssistantReadOnlyGuard { sessions, session })
     }
 
+    /// Installs a workspace-bounded write policy for one admitted ordinary
+    /// chat. Only `write` and `edit` may mutate; ask mode
+    /// always asks even when an older path grant says Allow. Shell, network,
+    /// browser, delegation, and device tools stay outside this policy.
+    pub fn install_local_assistant_scoped_write_policy<F>(
+        &self,
+        session: Uuid,
+        workspace: &std::path::Path,
+        mode: PermissionMode,
+        admission_check: F,
+    ) -> Result<LocalAssistantScopedWriteGuard, ToolError>
+    where
+        F: Fn() -> bool + Send + Sync + 'static,
+    {
+        if !matches!(mode, PermissionMode::Ask | PermissionMode::Allow) {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
+        let root = std::fs::canonicalize(workspace)
+            .map_err(|_| ToolError::PermissionDenied(Permission::FilesystemWrite))?;
+        if !root.is_dir() {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
+        let sessions = Arc::clone(&self.local_assistant_scoped_write_sessions);
+        {
+            let mut active = sessions
+                .write()
+                .map_err(|_| ToolError::PermissionDenied(Permission::ShellExecute))?;
+            if active.contains_key(&session) {
+                return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+            }
+            active.insert(
+                session,
+                LocalAssistantScopedWriteSession {
+                    root,
+                    mode,
+                    admission_check: Arc::new(admission_check),
+                },
+            );
+        }
+        Ok(LocalAssistantScopedWriteGuard { sessions, session })
+    }
+
     fn local_assistant_read_only(&self, ctx: &ToolContext) -> Result<bool, ToolError> {
         let sessions = self
             .local_assistant_read_only_sessions
@@ -1747,6 +1831,74 @@ impl ToolRegistry {
             return Err(ToolError::PermissionDenied(Permission::FilesystemRead));
         }
         Ok(true)
+    }
+
+    fn local_assistant_scoped_write_mode(
+        &self,
+        ctx: &ToolContext,
+        name: &str,
+        input: &Value,
+    ) -> Result<Option<PermissionMode>, ToolError> {
+        let sessions = self
+            .local_assistant_scoped_write_sessions
+            .read()
+            .map_err(|_| ToolError::PermissionDenied(Permission::ShellExecute))?;
+        let Some(policy) = ctx.session_id.and_then(|id| sessions.get(&id)) else {
+            return Ok(None);
+        };
+        if std::fs::canonicalize(&ctx.workspace_root).ok().as_ref() != Some(&policy.root)
+            || !local_assistant_scoped_write_tool_allowed(name)
+            || !(policy.admission_check)()
+        {
+            return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+        }
+        if matches!(name, tools::write::NAME | tools::patch::NAME) {
+            let path = input
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or(ToolError::PermissionDenied(Permission::FilesystemWrite))?;
+            crate::revision_safe_workspace_files::validate_owner_source_write_target(ctx, path)
+                .map_err(|error| {
+                    crate::revision_safe_workspace_files::permission(
+                        error,
+                        name,
+                        Permission::FilesystemWrite,
+                    )
+                })?;
+        }
+        Ok(Some(policy.mode))
+    }
+
+    /// Pins the current hard permission policy for one exact scoped file write.
+    /// The returned guard must be retained until the native effect is terminal.
+    pub async fn pin_local_assistant_hard_policy(
+        &self,
+        ctx: &ToolContext,
+        name: &str,
+        input: &Value,
+    ) -> Result<evohime_permissions::PinnedPermissionPolicy, ToolError> {
+        let name = self.resolve_tool_id(name).unwrap_or(name);
+        if !matches!(name, tools::write::NAME | tools::patch::NAME)
+            || self
+                .local_assistant_scoped_write_mode(ctx, name, input)?
+                .is_none()
+        {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
+        let command = command_from_context(ctx, name, input)?;
+        let subject = canonical_policy_subject(ctx, name, input, command.as_deref())?
+            .ok_or(ToolError::PermissionDenied(Permission::FilesystemWrite))?;
+        if subject.is_empty() || subject.len() > 4096 || subject.chars().any(char::is_control) {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
+        let pin = self
+            .permissions
+            .pin_policy(Permission::FilesystemWrite, subject)
+            .await;
+        if !pin.valid() || pin.hard_denied() {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
+        Ok(pin)
     }
 
     /// Performs the exact policy/scope check without creating an in-memory
@@ -1762,6 +1914,7 @@ impl ToolRegistry {
         if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
             return Ok(ToolPreflightDecision::Denied(Permission::ShellExecute));
         }
+        let scoped_write_mode = self.local_assistant_scoped_write_mode(ctx, name, &input)?;
         if name.starts_with(tools::self_development::TOOL_PREFIX)
             && !tools::self_development::profile_permitted(
                 ctx.self_development_profile.as_deref().unwrap_or_default(),
@@ -1814,9 +1967,19 @@ impl ToolRegistry {
                 path: Some(scope.as_str()),
                 command: command.as_deref(),
             };
-            let decision = self
-                .resolve_permission(name, *permission, &check, subject.as_deref())
-                .await;
+            let decision = if *permission == Permission::FilesystemWrite {
+                if let Some(mode) = scoped_write_mode {
+                    self.permissions
+                        .check_scoped_session_mode(*permission, &check, mode)
+                        .await
+                } else {
+                    self.resolve_permission(name, *permission, &check, subject.as_deref())
+                        .await
+                }
+            } else {
+                self.resolve_permission(name, *permission, &check, subject.as_deref())
+                    .await
+            };
             match decision {
                 PermissionDecision::Allowed => {}
                 PermissionDecision::Denied => {
@@ -1906,6 +2069,10 @@ impl ToolRegistry {
         if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
             return Err(ToolError::PermissionDenied(Permission::ShellExecute));
         }
+        let scoped_write_mode = self.local_assistant_scoped_write_mode(ctx, name, &input)?;
+        if scoped_write_mode.is_some() && matches!(name, tools::write::NAME | tools::patch::NAME) {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
                 rule: denial.rule.into(),
@@ -1953,9 +2120,19 @@ impl ToolRegistry {
                 path: Some(scope.as_str()),
                 command: command.as_deref(),
             };
-            let decision = self
-                .resolve_permission(name, *permission, &check, canonical_subject.as_deref())
-                .await;
+            let decision = if *permission == Permission::FilesystemWrite {
+                if let Some(mode) = scoped_write_mode {
+                    self.permissions
+                        .check_scoped_session_mode(*permission, &check, mode)
+                        .await
+                } else {
+                    self.resolve_permission(name, *permission, &check, canonical_subject.as_deref())
+                        .await
+                }
+            } else {
+                self.resolve_permission(name, *permission, &check, canonical_subject.as_deref())
+                    .await
+            };
             match decision {
                 PermissionDecision::Allowed => {}
                 PermissionDecision::Denied => return Err(ToolError::PermissionDenied(*permission)),
@@ -2012,19 +2189,27 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let input = without_dry_run(&input);
-        if self.local_assistant_read_only(ctx)? {
-            if !local_assistant_read_only_tool_allowed(name) {
-                return Err(ToolError::PermissionDenied(Permission::ShellExecute));
-            }
-            if matches!(
+        let read_only = self.local_assistant_read_only(ctx)?;
+        let scoped_write = self.local_assistant_scoped_write_mode(ctx, name, &input)?;
+        if scoped_write.is_some() && matches!(name, tools::write::NAME | tools::patch::NAME) {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
+        if read_only && !local_assistant_read_only_tool_allowed(name) {
+            return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+        }
+        if scoped_write.is_some() && !local_assistant_scoped_write_tool_allowed(name) {
+            return Err(ToolError::PermissionDenied(Permission::ShellExecute));
+        }
+        if (read_only || scoped_write.is_some())
+            && matches!(
                 name,
                 tools::git::STATUS_NAME
                     | tools::git::DIFF_NAME
                     | tools::git::LOG_NAME
                     | tools::git::CHANGED_FILES_NAME
-            ) {
-                return tools::git::local_assistant_read_only(ctx, name, input).await;
-            }
+            )
+        {
+            return tools::git::local_assistant_read_only(ctx, name, input).await;
         }
         match name {
             name if name.starts_with(tools::self_development::TOOL_PREFIX) => {
@@ -2240,6 +2425,10 @@ impl ToolRegistry {
         if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
             return Err(ToolError::PermissionDenied(Permission::ShellExecute));
         }
+        let scoped_write_mode = self.local_assistant_scoped_write_mode(ctx, name, &input)?;
+        if scoped_write_mode.is_some() && matches!(name, tools::write::NAME | tools::patch::NAME) {
+            return Err(ToolError::PermissionDenied(Permission::FilesystemWrite));
+        }
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
                 rule: denial.rule.into(),
@@ -2303,9 +2492,19 @@ impl ToolRegistry {
                 path: Some(scope.as_str()),
                 command: command.as_deref(),
             };
-            let decision = self
-                .resolve_permission(name, *permission, &check, canonical_subject.as_deref())
-                .await;
+            let decision = if *permission == Permission::FilesystemWrite {
+                if let Some(mode) = scoped_write_mode {
+                    self.permissions
+                        .check_scoped_session_mode(*permission, &check, mode)
+                        .await
+                } else {
+                    self.resolve_permission(name, *permission, &check, canonical_subject.as_deref())
+                        .await
+                }
+            } else {
+                self.resolve_permission(name, *permission, &check, canonical_subject.as_deref())
+                    .await
+            };
             // A durable receipt approval is the authorization for this call: Core
             // claims it before invoking this method. `NeedsApproval` is
             // therefore expected when the approval did not open a session-wide

@@ -44,7 +44,7 @@ fn owner(client: &AuthenticatedIpcClient) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PolicySnapshot {
     pub project_id: String,
@@ -57,7 +57,7 @@ pub(super) struct PolicySnapshot {
 }
 
 impl PolicySnapshot {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         if !native_project_id(&self.project_id)
             || self.project_version <= 0
             || self.project_version as u64 > MAX_SAFE_INTEGER
@@ -642,12 +642,22 @@ pub(super) fn inspect(
     } else {
         false
     };
-    Ok(
-        json!({"schema_version":1,"connection_id":connection,"project_id":project,
+    let mut result = json!({"schema_version":1,"connection_id":connection,"project_id":project,
         "write_revision":write,"policy_revision":policy.as_ref().map_or(0,|p|p.revision),
         "state":if recorded {"recorded"} else if write==0 {"not_granted"} else {"inactive"},
-        "write_execution_available":false}),
-    )
+        "write_execution_available":false});
+    // Only the authenticated owner receives the exact live policy readback.
+    // Inactive/expired policies must not be presented as a writable receipt.
+    if recorded {
+        let snapshot = &policy.as_ref().ok_or("storage_failed")?.snapshot;
+        result["project_version"] = json!(snapshot.project_version);
+        result["identity_digest"] = json!(snapshot.identity_digest);
+        result["owner_policy_epoch"] = json!(snapshot.owner_policy_epoch);
+        result["owner_policy_lineage"] = json!(snapshot.owner_policy_lineage);
+        result["owner_policy_digest"] = json!(snapshot.owner_policy_digest);
+        result["permission_mode"] = json!(snapshot.permission_mode);
+    }
+    Ok(result)
 }
 
 /// Storage fence only. Even a matching receipt must not authorize execution
@@ -849,6 +859,18 @@ mod tests {
         let view = inspect(&db, &client, &connection, &fingerprint, &project, 14).unwrap();
         assert_eq!(view["state"], "recorded");
         assert_eq!(view["write_execution_available"], false);
+        assert_eq!(view["project_version"], p.project_version);
+        assert_eq!(view["identity_digest"], p.identity_digest);
+        assert_eq!(view["owner_policy_epoch"], p.owner_policy_epoch);
+        assert_eq!(view["owner_policy_lineage"], p.owner_policy_lineage);
+        assert_eq!(view["owner_policy_digest"], p.owner_policy_digest);
+        assert_eq!(view["permission_mode"], "full");
+        assert_eq!(view["policy_revision"], 1);
+        assert_eq!(view["write_revision"], 1);
+        assert_eq!(
+            inspect(&db, &cli, &connection, &fingerprint, &project, 14),
+            Err("permission_denied")
+        );
         assert!(!view.to_string().contains(dir.path().to_str().unwrap()));
     }
 

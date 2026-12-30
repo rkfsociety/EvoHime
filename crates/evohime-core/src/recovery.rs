@@ -973,6 +973,18 @@ impl ToolOutcome {
                     .map(|code| serde_json::json!({"error_code":code,"retry_identical":false}))
                     .unwrap_or(Value::Null)
             }
+            ToolError::Execution(message) if message == "effect_reconciliation_required" => {
+                serde_json::json!({"state":"blocked","recovery_code":"unknown","retry_identical":false,"retry_new_call":false,"task_must_stop":true})
+            }
+            ToolError::Execution(message)
+                if message.starts_with("owner_effect_pending_recovery:") =>
+            {
+                let mut parts = message.splitn(3, ':');
+                let _ = parts.next();
+                let action_id = parts.next().unwrap_or_default();
+                let effect_id = parts.next().unwrap_or_default();
+                serde_json::json!({"state":"pending_recovery","recovery_code":"unknown","action_id":action_id,"effect_id":effect_id,"retry_identical":false,"retry_new_call":false,"task_must_stop":true})
+            }
             _ => Value::Null,
         };
         Self {

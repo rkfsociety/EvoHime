@@ -90,6 +90,7 @@ use evohime_model_adapters::legacy_parser::{
     parse_legacy_function_calls, parse_natural_tool_intent, parse_plain_tool_call,
     parse_tagged_tool_call, parse_xml_named_tool_call, strip_legacy_function_blocks,
 };
+pub(crate) use ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_selected_write_policy_receipt_matches;
 pub(crate) use ipc_bridge::ipc_bridge_ambient_workflow::proposals as ipc_bridge_ambient_proposals;
 pub use ipc_bridge::{IpcBridge, IpcBridgeError, ModelConfigSnapshot};
 mod logging;
@@ -344,6 +345,7 @@ pub use core_protocol::*;
 mod core_journal;
 mod core_journal_device_hub;
 mod core_journal_hive_codex;
+pub(crate) mod owner_effect_coordinator;
 pub use core_journal::*;
 /// Ambient persistence port of the durable journal (episodes, utterances,
 /// proposals, retention passes).

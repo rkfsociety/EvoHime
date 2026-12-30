@@ -16,9 +16,40 @@ pub struct EventJournal {
     pub(crate) database_pool: Arc<PreparedDatabasePool>,
     pub(crate) browser_sessions: Arc<Mutex<crate::browser_session_runtime::BrowserSessions>>,
     pub(crate) workspace_index_bootstrap: Arc<tokio::sync::Mutex<()>>,
+    /// Shared serialization point for owner-effect protocol work and Core
+    /// authority mutations. It is not yet held by the write worker itself.
+    pub(crate) owner_effect_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Process-local effect currently holding `owner_effect_gate`; durable
+    /// `in_flight` rows without this marker are quarantined as unknown.
+    pub(crate) owner_effect_active: Arc<std::sync::Mutex<Option<String>>>,
+    /// Live verified Shell socket generations for owner effect poll/ack.
+    pub(crate) owner_shell_generations: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Fresh per-process Core generation; durable reservations from another
+    /// process generation can never be leased or consumed.
+    pub(crate) owner_effect_core_instance_id: String,
     pub(crate) writer: Arc<std::sync::mpsc::SyncSender<JournalWrite>>,
     #[cfg(test)]
     pub(crate) test_fail_after_primary: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl EventJournal {
+    pub(crate) fn owner_shell_connected(&self, generation: &str) {
+        if let Ok(mut live) = self.owner_shell_generations.lock() {
+            live.insert(generation.to_owned());
+        }
+    }
+
+    pub(crate) fn owner_shell_disconnected(&self, generation: &str) {
+        if let Ok(mut live) = self.owner_shell_generations.lock() {
+            live.remove(generation);
+        }
+    }
+
+    pub(crate) fn owner_shell_is_live(&self, generation: &str) -> bool {
+        self.owner_shell_generations
+            .lock()
+            .is_ok_and(|live| live.contains(generation))
+    }
 }
 
 pub(crate) type JournalWriteFn =

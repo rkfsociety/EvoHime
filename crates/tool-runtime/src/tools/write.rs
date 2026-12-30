@@ -7,7 +7,7 @@ use std::time::Duration;
 /// Stable registry identifier for workspace file writes.
 pub const NAME: &str = "write";
 /// User-facing description of the write operation.
-pub const DESCRIPTION: &str = "Write UTF-8 text inside the workspace";
+pub const DESCRIPTION: &str = "Write UTF-8 text inside the workspace; ordinary owner source-write scope permits only bounded primary-root writes and edits, never delete";
 /// Permission required to modify workspace files.
 pub const PERMISSIONS: &[Permission] = &[Permission::FilesystemWrite];
 /// Default maximum runtime for a file write.

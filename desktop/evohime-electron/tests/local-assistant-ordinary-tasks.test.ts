@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { parseOwnerTaskLease } from '../src/main/local-assistant-ordinary-tasks'
-import { parseSelectedOrdinaryReservation, selectedOrdinaryReceiptMatches } from '../src/main/selected-ordinary-seed'
+import { parseSelectedOrdinaryModeV2Reservation, parseSelectedOrdinaryReservation, selectedOrdinaryModeV2ReceiptMatches, selectedOrdinaryReceiptMatches } from '../src/main/selected-ordinary-seed'
 
 describe('private owner ordinary task lease', () => {
   it('accepts only exact bounded identity, goal digest and unexpired canonical lease', () => {
@@ -48,5 +48,30 @@ describe('private owner ordinary task lease', () => {
       {...lease, grant_revision:0}, {...lease, project_id:'ordinary-name'},
       {...lease, connection_id:id}
     ]) expect(parseOwnerTaskLease(invalid,1000)).toBeNull()
+  })
+
+  it('accepts mode-v2 only with exact mode digest and keeps old selected seed read-only',()=>{
+    const id='42345678-1234-4234-8234-123456789abc',goal='Use the admitted route'
+    const base={connection_id:'local-assistant-'+id,operation_id:id,grant_revision:4,
+      project_id:'shell-project-'+'a'.repeat(64),identity_digest:'b'.repeat(64),project_version:2,goal,
+      goal_digest:createHash('sha256').update(goal).digest('hex'),chat_id:'local-assistant-chat-'+id,
+      task_id:'local-assistant-task-selected-'+id,client_message_id:'local-assistant-message-selected-'+id,
+      lease:id,lease_expires_at_ms:11_000}
+    const settings={route_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',permission_mode:'full'}
+    const digest=createHash('sha256').update(JSON.stringify(settings),'utf8').digest('hex')
+    const v2={...base,selected_settings:settings,settings_digest:digest}
+    expect(parseOwnerTaskLease(v2,1000)).toMatchObject({selected_settings:settings,settings_digest:digest})
+    const reservation=parseSelectedOrdinaryModeV2Reservation(settings,digest)!
+    const effective={...settings,isolation_mode:'shared_workspace',route_policy:'verified_free_only'}
+    expect(selectedOrdinaryModeV2ReceiptMatches(effective,digest,reservation)).toBe(true)
+    expect(parseOwnerTaskLease({...v2,selected_settings:{...settings,permission_mode:'unrestricted'}},1000)).toBeNull()
+    expect(parseOwnerTaskLease({...v2,settings_digest:'f'.repeat(64)},1000)).toBeNull()
+    const legacy={...base,task_id:'local-assistant-task-selected-'+id,client_message_id:'local-assistant-message-selected-'+id,
+      selected_settings:{route_id:settings.route_id,revision:settings.revision,provider:settings.provider,profile_id:settings.profile_id,
+        model:settings.model,reasoning_selection:settings.reasoning_selection},settings_digest:''}
+    legacy.settings_digest=createHash('sha256').update(JSON.stringify(legacy.selected_settings),'utf8').digest('hex')
+    expect(parseOwnerTaskLease(legacy,1000)?.selected_settings).not.toHaveProperty('permission_mode')
+    expect(parseSelectedOrdinaryReservation(legacy.selected_settings,legacy.settings_digest)?.settings.model).toBe(settings.model)
   })
 })

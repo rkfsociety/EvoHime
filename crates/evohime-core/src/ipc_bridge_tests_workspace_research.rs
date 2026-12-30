@@ -1594,7 +1594,9 @@ async fn handshake_exposes_runtime_identity() {
     let path =
         std::env::temp_dir().join(format!("evohime-ipc-handshake-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let bridge = IpcBridge::new(EventJournal::open(&path).expect("journal opens"));
+    let journal = EventJournal::open(&path).expect("journal opens");
+    let expected_core_instance_id = journal.owner_effect_core_instance_id.clone();
+    let bridge = IpcBridge::new(journal);
     let (mut client, server) = duplex(16 * 1024);
     let (mut server_reader, mut server_writer) = tokio::io::split(server);
     let command = generated::CommandEnvelope {
@@ -1629,6 +1631,7 @@ async fn handshake_exposes_runtime_identity() {
         .expect("response reads");
     let event = generated::EventEnvelope::decode(response.as_slice()).expect("event decodes");
     assert!(!event.core_instance_id.is_empty());
+    assert_eq!(event.core_instance_id, expected_core_instance_id);
     assert!(event.session_epoch > 0);
     let _ = std::fs::remove_file(path);
 }

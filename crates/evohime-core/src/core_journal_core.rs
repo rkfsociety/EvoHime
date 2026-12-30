@@ -86,6 +86,15 @@ impl EventJournal {
         let path = path.as_ref().to_path_buf();
         let started = std::time::Instant::now();
         let database = LocalDatabase::open_with_migrations(&path)?;
+        let core_instance_id = uuid::Uuid::new_v4().to_string();
+        crate::owner_effect_coordinator::recover_startup(
+            database.connection(),
+            crate::task_memory::now_millis() as i64,
+            &core_instance_id,
+        )
+        .map_err(|error| {
+            StorageError::InvalidInput(format!("owner effect recovery failed: {error}"))
+        })?;
         observe("database_prepare", started.elapsed());
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
@@ -135,6 +144,12 @@ impl EventJournal {
             database_pool,
             browser_sessions: Arc::new(Mutex::new(Default::default())),
             workspace_index_bootstrap: Arc::new(Mutex::new(())),
+            owner_effect_gate: Arc::new(Mutex::new(())),
+            owner_effect_active: Arc::new(std::sync::Mutex::new(None)),
+            owner_shell_generations: Arc::new(std::sync::Mutex::new(
+                std::collections::HashSet::new(),
+            )),
+            owner_effect_core_instance_id: core_instance_id,
             writer: Arc::new(sender),
             #[cfg(test)]
             test_fail_after_primary: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -208,6 +223,11 @@ impl EventJournal {
         &self,
     ) -> &Arc<Mutex<evohime_local_storage::settings_database::SettingsDatabase>> {
         &self.settings_database
+    }
+
+    /// Returns the shared Core gate for owner-effect protocol and authority changes.
+    pub(crate) fn owner_effect_gate(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.owner_effect_gate)
     }
 
     /// Returns the filesystem path used to open this journal's database.

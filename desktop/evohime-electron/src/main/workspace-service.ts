@@ -144,6 +144,7 @@ export class WorkspaceService {
   private draft: ProjectDraftState | null = null
   private editing = false
   private membershipReserved = false
+  private draftReservationToken: string | null = null
   private readonly store: WorkspaceStore
   private readonly chooseDirectory: () => Promise<string | null>
   private readonly isDirectory: (path: string) => boolean
@@ -199,8 +200,27 @@ export class WorkspaceService {
   }
 
   private requireDraft(token: string): ProjectDraftState {
-    if (!this.draft || this.draft.token !== token || Date.now() - this.draft.createdAt > 30 * 60_000 || this.editing || this.membershipReserved) throw new Error('invalid-project-settings')
+    if (!this.draft || this.draft.token !== token || Date.now() - this.draft.createdAt > 30 * 60_000 || this.editing
+      || (this.membershipReserved && this.draftReservationToken !== token)) throw new Error('invalid-project-settings')
     return this.draft
+  }
+
+  /** Hold exact registered membership across a settings save that can change
+   * Core registration, references, or project policy. */
+  async withRegisteredProjectDraft<T>(token:string,save:(binding:CoreProjectBinding|undefined,path:string)=>Promise<T>):Promise<T> {
+    const draft=this.draft
+    if(!draft||draft.token!==token||Date.now()-draft.createdAt>30*60_000||this.editing||this.membershipReserved)
+      throw new Error('invalid-project-settings')
+    const binding=this.store.coreProjectBinding(draft.path)
+    if(binding) {
+      const current=this.registeredProject(draft.path)
+      if(!current||current.projectId!==binding.projectId||current.version!==binding.version||current.identityDigest!==binding.identityDigest
+        ||realpathSync(draft.path)!==draft.canonicalPrimary)throw new Error('unknown-workspace')
+    }
+    this.membershipReserved=true
+    this.draftReservationToken=token
+    try { return await save(binding,draft.path) }
+    finally { this.draftReservationToken=null;this.membershipReserved=false }
   }
 
   /** Only the native chooser can stage additional folders. The renderer cannot
@@ -440,7 +460,7 @@ export class WorkspaceService {
    */
   async withRegisteredMembership<T>(
     projectId: string, version: number, identityDigest: string,
-    reserve: (path: string) => Promise<T>
+    reserve: (path: string, permissionMode: PermissionMode) => Promise<T>
   ): Promise<T | null> {
     if (this.editing || this.membershipReserved) return null
     const entries = this.store.read().recent.filter(item => item.coreProject?.projectId === projectId)
@@ -449,7 +469,7 @@ export class WorkspaceService {
     const binding = this.registeredProject(entry.path)
     if (!binding || binding.projectId !== projectId || binding.version !== version || binding.identityDigest !== identityDigest) return null
     this.membershipReserved = true
-    try { return await reserve(entry.path) }
+    try { return await reserve(entry.path, this.store.getPermissionMode(entry.path)) }
     finally { this.membershipReserved = false }
   }
 
@@ -460,14 +480,46 @@ export class WorkspaceService {
    * handler; this local receipt is never an execution grant. */
   async withSourceWritePolicy<T>(
     projectId: string, version: number, identityDigest: string, prepare: boolean,
-    attest: (policy: SourceWritePolicySnapshot) => Promise<T>
+    attest: (policy: SourceWritePolicySnapshot, path: string) => Promise<T>
   ): Promise<T | null> {
     return await this.withRegisteredMembership(projectId, version, identityDigest, async path => {
       const policy = prepare ? this.store.prepareSourceWritePolicy(path) : this.store.sourceWritePolicy(path)
       if (!policy || policy.projectId !== projectId || policy.projectVersion !== version
         || policy.identityDigest !== identityDigest) return null
-      return await attest(policy)
+      return await attest(policy, path)
     })
+  }
+
+  /** Current closed policy stamp for owner main-process invalidation while a
+   * registered membership reservation is already held. */
+  currentSourceWritePolicy(path:string):SourceWritePolicySnapshot|undefined {
+    return this.store.sourceWritePolicy(path)
+  }
+
+  /** Called by owner admission only after native explicit consent under membership lock. */
+  prepareSourceWritePolicyWhileReserved(path:string):SourceWritePolicySnapshot|undefined {
+    if(!this.membershipReserved||!this.registeredProject(path)||this.store.getPermissionMode(path)!=='full')return undefined
+    return this.store.prepareSourceWritePolicy(path)
+  }
+
+  /** Compare Core's wire paths only after binding the operation to current
+   * registered membership. Win32 verbatim prefixes and case aliases collapse
+   * through this service's existing local canonical-path rules. */
+  registeredRootMatches(projectId:string,version:number,identityDigest:string,registeredPath:string,
+    candidatePath:string,candidateRoot:string):boolean {
+    if(!this.membershipReserved||!candidatePath||!candidateRoot)return false
+    try {
+      const binding=this.registeredProject(registeredPath)
+      const expectedLexical=ownerCanonicalPath(registeredPath)
+      const candidateLexical=ownerCanonicalPath(candidatePath)
+      if(!binding||binding.projectId!==projectId||binding.version!==version||binding.identityDigest!==identityDigest
+        ||!expectedLexical||!candidateLexical||expectedLexical.toLowerCase()!==candidateLexical.toLowerCase())return false
+      const expectedRoot=ownerCanonicalPath(realpathSync(registeredPath))
+      const candidateCanonical=ownerCanonicalPath(realpathSync(candidateLexical))
+      const wireRoot=ownerCanonicalPath(candidateRoot)
+      return !!expectedRoot&&!!candidateCanonical&&!!wireRoot&&expectedRoot.toLowerCase()===candidateCanonical.toLowerCase()
+        &&expectedRoot.toLowerCase()===wireRoot.toLowerCase()
+    } catch { return false }
   }
 
   /** A task receives only a saved, Core-confirmed selection, never renderer paths. */
@@ -504,6 +556,21 @@ export class WorkspaceService {
     if (this.membershipReserved) throw new Error('project-settings-busy')
     if ((this.store.referenceSet(path)?.references.length ?? 0) > 0) throw new Error('remove-reference-folders-first')
     this.store.forget(path)
+    return this.decorate()
+  }
+
+  /** Owner bridge mutation committed while withRegisteredMembership holds the
+   * same lock that fences ordinary task and file effects. */
+  forgetRegisteredWhileReserved(path:string):WorkspaceSelection {
+    if(!this.membershipReserved||!this.registeredProject(path))throw new Error('project-settings-busy')
+    if((this.store.referenceSet(path)?.references.length??0)>0)throw new Error('remove-reference-folders-first')
+    this.store.forget(path)
+    return this.decorate()
+  }
+
+  setPermissionModeRegisteredWhileReserved(path:string,mode:PermissionMode):WorkspaceSelection {
+    if(!this.membershipReserved||!this.registeredProject(path))throw new Error('project-settings-busy')
+    this.store.setPermissionMode(path,mode)
     return this.decorate()
   }
 

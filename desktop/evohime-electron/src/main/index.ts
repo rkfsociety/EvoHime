@@ -8,6 +8,7 @@ import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, S
 import { ChatStore } from './chat-store'
 import { OrdinaryChatQueue } from './ordinary-chat-queue'
 import { LocalAssistantOrdinaryTasks, OWNER_TASK_REPLY } from './local-assistant-ordinary-tasks'
+import { LocalAssistantOwnerEffects } from './local-assistant-owner-effects'
 import { LocalAssistantUiView, OWNER_UI_VIEW_REPLY } from './local-assistant-ui-view'
 import { LocalAssistantUiSnapshot, OWNER_SNAPSHOT_REPLY } from './local-assistant-ui-snapshot'
 import { LocalAssistantChatLifecycle, OWNER_CHAT_LIFECYCLE_REPLY } from './local-assistant-chat-lifecycle'
@@ -94,6 +95,7 @@ let overlay: OverlayController | null = null
 let client: CorePipeClient | null = null
 let shellChats: ChatStore | null = null
 let ordinaryTasks: LocalAssistantOrdinaryTasks | null = null
+let ownerEffects: LocalAssistantOwnerEffects | null = null
 let ordinaryQueue: OrdinaryChatQueue | null = null
 let ordinaryProjectCreateQueue: OrdinaryProjectCreateQueue | null = null
 let ownerUiView: LocalAssistantUiView | null = null
@@ -249,7 +251,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       }
     })
     client.on('core-event', (event) => {
-      if (event.eventType === 'conversation.turn_queue.result' || event.eventType === 'workspace.source_preview' || event.eventType === OWNER_TASK_REPLY || event.eventType === OWNER_UI_VIEW_REPLY || event.eventType === OWNER_SNAPSHOT_REPLY || event.eventType === OWNER_CHAT_LIFECYCLE_REPLY || isLocalAssistantUpdateReply(event)) return
+      if (event.eventType === 'conversation.turn_queue.result' || event.eventType === 'workspace.source_preview' || event.eventType === 'local_assistant_owner_effect.result' || event.eventType === 'local_assistant_owner_project_create.result' || event.eventType === OWNER_TASK_REPLY || event.eventType === OWNER_UI_VIEW_REPLY || event.eventType === OWNER_SNAPSHOT_REPLY || event.eventType === OWNER_CHAT_LIFECYCLE_REPLY || isLocalAssistantUpdateReply(event)) return
       lastCoreEventAtMs = Date.now()
       // Project instructions travel only through the correlated private IPC
       // request in main; never retain/broadcast the raw instruction text.
@@ -425,6 +427,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       codex: codex!,
       repair: repair!,
       chats: (shellChats = new ChatStore(ChatStore.defaultPath(dataDirectory()))),
+      ownerEffects:()=>ownerEffects,
       ownerProjectSpecialistsWindow: () => mainWindow,
       acknowledgeUiView: (event, payload) => ownerUiView?.acknowledge(event, payload) ?? false,
       acknowledgeUiSnapshot: (event, payload) => ownerUiSnapshot?.acknowledge(event, payload) ?? false,
@@ -480,6 +483,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
         broadcast({ kind: 'ordinary-chat-admitted', chatId })
       })
       ordinaryTasks.start()
+      ownerEffects = new LocalAssistantOwnerEffects(client,workspaces,shellChats)
+      ownerEffects.start()
       ordinaryQueue = new OrdinaryChatQueue(client,workspaces,shellChats,()=>providers!.summary(),()=>codex?.getStatus()??Promise.resolve(null))
       ordinaryQueue.start()
       ordinaryProjectCreateQueue = new OrdinaryProjectCreateQueue(client, workspaces, () => {
@@ -572,6 +577,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     shutdownStarted = true
     supervisorRecovery.stop()
     ordinaryTasks?.stop()
+    ownerEffects?.stop()
     ownerUiSnapshot?.stop()
     ownerUiSnapshot = null
     ordinaryQueue?.stop()

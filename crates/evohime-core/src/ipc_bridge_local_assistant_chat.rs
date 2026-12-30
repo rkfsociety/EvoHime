@@ -4,7 +4,8 @@
 
 use super::{
     active_scope, authorize_ordinary_task_grant, authorize_selected_task_grant,
-    load_active_connection, valid_goal, valid_proposal_id, IpcBridge,
+    load_active_connection, selected_task_mode_grant_allows, valid_goal, valid_proposal_id,
+    IpcBridge,
 };
 use crate::local_assistant_selected_seed as selected;
 use evohime_local_storage::{domains::audit, LocalDatabase};
@@ -149,6 +150,7 @@ fn resolve_selection(
         settings,
         route,
         route_identity: identity,
+        owner_write_policy: None,
     };
     Ok((pin, gateway))
 }
@@ -289,6 +291,8 @@ pub(super) struct Acknowledge {
     outcome: String,
     #[serde(default)]
     settings_digest: Option<String>,
+    #[serde(default)]
+    owner_write_policy: Option<selected::OwnerWritePolicyReceipt>,
 }
 
 fn schema(db: &Connection) -> Result<(), &'static str> {
@@ -401,7 +405,13 @@ fn same_grant(db: &Connection, request: &Request, current: i64) -> bool {
             && active_scope(&grant, current).is_ok_and(|scope| {
                 scope.scope_kind.has_all_projects()
                     && scope.allow_ordinary_tasks
-                    && (request.pin.is_none() || scope.allow_ordinary_task_selected)
+                    && request.pin.as_ref().is_none_or(|pin| {
+                        pin.settings.permission_mode.grant_allows(
+                            scope.allow_ordinary_task_selected,
+                            scope.allow_ordinary_task_ask,
+                            scope.allow_ordinary_task_full,
+                        )
+                    })
             })
     })
 }
@@ -468,6 +478,31 @@ fn view(db: &Connection, request: &Request) -> Result<Value, &'static str> {
     Ok(result)
 }
 
+/// Owner-private admission readback. The signed CLI continues to use `view`;
+/// its legacy/public projection never contains owner policy authority fields.
+fn owner_view(
+    db: &Connection,
+    request: &Request,
+    mode_capable: bool,
+) -> Result<Value, &'static str> {
+    let mut result = view(db, request)?;
+    if mode_capable && request.pin.is_some() {
+        result["project_version"] = json!(request.project_version);
+        result["identity_digest"] = json!(request.identity_digest);
+        if request.state == "admitted" {
+            let pin = request.pin.as_ref().ok_or("storage_failed")?;
+            if pin.settings.permission_mode != selected::PermissionSelection::ReadOnly {
+                result["owner_route"] = json!(pin.route);
+                result["owner_route_identity"] = json!(pin.route_identity);
+            }
+            if let Some(receipt) = pin.owner_write_policy.as_ref() {
+                result["owner_write_policy"] = json!(receipt);
+            }
+        }
+    }
+    Ok(result)
+}
+
 /// Signed submit only records a short-lived pending intent; it cannot start a task.
 pub(super) async fn submit(
     bridge: &IpcBridge,
@@ -519,12 +554,23 @@ async fn submit_inner(
     if !valid_proposal_id(operation) || !valid_goal(goal) {
         return Err("invalid_request");
     }
+    if settings.as_ref().is_some_and(|selection| {
+        selection.permission_mode != selected::PermissionSelection::ReadOnly
+    }) {
+        // Durable owner effect reservations and worker terminal reconciliation
+        // are not wired yet. Keep this internal path closed even if a caller
+        // bypasses capability negotiation.
+        return Err("permission_denied");
+    }
     let digest = crate::sha256_hex(goal.as_bytes());
     let identity = {
         let db = bridge.journal.database().lock().await;
         authorize_ordinary_task_grant(db.connection(), grant)?;
         if settings.is_some() {
             authorize_selected_task_grant(db.connection(), grant)?;
+        }
+        if let Some(settings) = settings.as_ref() {
+            selected_task_mode_grant_allows(db.connection(), grant, settings.permission_mode)?;
         }
         schema(db.connection())?;
         expire(db.connection(), now())?;
@@ -581,6 +627,9 @@ async fn submit_inner(
     authorize_ordinary_task_grant(db.connection(), grant)?;
     if prepared.is_some() {
         authorize_selected_task_grant(db.connection(), grant)?;
+        if let Some(settings) = settings.as_ref() {
+            selected_task_mode_grant_allows(db.connection(), grant, settings.permission_mode)?;
+        }
     }
     schema(db.connection())?;
     let current = now();
@@ -662,6 +711,7 @@ async fn submit_inner(
     )?;
     if let Some(prepared) = prepared {
         let expected = selected::Authority {
+            route_id: prepared.pin.settings.route_id.clone(),
             route: crate::local_assistant_followup::Authority {
                 connection_id: grant.connection_id.clone(),
                 operation_id: operation.to_owned(),
@@ -674,6 +724,8 @@ async fn submit_inner(
             settings_digest: prepared.pin.settings_digest.clone(),
             intent_digest: prepared.pin.intent_digest.clone(),
             goal_digest: digest.clone(),
+            permission_mode: prepared.pin.settings.permission_mode,
+            owner_write_policy: None, // Only known after the exact owner ACK.
         };
         let workspace = db
             .get_project(project_id)
@@ -698,8 +750,26 @@ async fn submit_inner(
                     return false;
                 }
                 let db = journal.database().lock().await;
-                let admitted = selected::admitted_authority(&db, &task, &chat, &workspace).as_ref()
-                    == Some(&expected);
+                let admitted = selected::admitted_authority(&db, &task, &chat, &workspace)
+                    .is_some_and(|mut admitted| {
+                        let owner_policy = admitted.owner_write_policy.take();
+                        let owner_policy_live = match expected.permission_mode {
+                            selected::PermissionSelection::Full => {
+                                owner_policy.as_ref().is_some_and(|receipt| {
+                                    super::selected_write_policy_receipt_matches(
+                                        &db,
+                                        &expected.route.connection_id,
+                                        expected.route.grant_revision,
+                                        receipt,
+                                        now(),
+                                    )
+                                })
+                            }
+                            selected::PermissionSelection::ReadOnly
+                            | selected::PermissionSelection::Ask => owner_policy.is_none(),
+                        };
+                        owner_policy_live && admitted == expected
+                    });
                 drop(db);
                 admitted && authority_guard().await
             })
@@ -735,7 +805,16 @@ pub(super) async fn status(
         return Err("task_request_not_available");
     }
     if request.pin.is_some() {
-        authorize_selected_task_grant(db.connection(), grant)?;
+        selected_task_mode_grant_allows(
+            db.connection(),
+            grant,
+            request
+                .pin
+                .as_ref()
+                .ok_or("storage_failed")?
+                .settings
+                .permission_mode,
+        )?;
     }
     view(db.connection(), &request)
 }
@@ -746,12 +825,16 @@ pub(super) async fn owner_request(
     bridge: &IpcBridge,
     session: &str,
     selected_capable: bool,
+    mode_capable: bool,
 ) -> Result<Value, &'static str> {
     if session.is_empty() {
         return Err("permission_denied");
     }
     if selected_capable {
         selected::owner_seen(&bridge.core_instance_id);
+    }
+    if selected_capable && mode_capable {
+        selected::owner_mode_seen(&bridge.core_instance_id);
     }
     let db = bridge.journal.database().lock().await;
     schema(db.connection())?;
@@ -761,8 +844,11 @@ pub(super) async fn owner_request(
         .connection()
         .query_row(
             "SELECT connection_id,operation_id FROM local_assistant_chat_requests
-        WHERE state='pending' AND (?1 OR selected_pin_json IS NULL) ORDER BY created_at,operation_id LIMIT 1",
-            [selected_capable],
+        WHERE state='pending' AND (?1 OR selected_pin_json IS NULL)
+          AND (?2 OR selected_pin_json IS NULL OR json_extract(selected_pin_json, '$.settings.permission_mode') IS NULL
+               OR json_extract(selected_pin_json, '$.settings.permission_mode') = 'read_only')
+        ORDER BY created_at,operation_id LIMIT 1",
+            params![selected_capable, mode_capable],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
@@ -817,6 +903,7 @@ pub(super) async fn owner_ack(
     revision: u64,
     input: Acknowledge,
     selected_capable: bool,
+    mode_capable: bool,
 ) -> Result<Value, &'static str> {
     if session.is_empty()
         || !valid_proposal_id(&input.operation_id)
@@ -832,7 +919,7 @@ pub(super) async fn owner_ack(
     schema(db.connection())?;
     let current = now();
     expire(db.connection(), current)?;
-    let request = load(db.connection(), connection, &input.operation_id)?
+    let mut request = load(db.connection(), connection, &input.operation_id)?
         .ok_or("task_request_not_available")?;
     if request.revision != revision
         || request.project != input.project_id
@@ -841,6 +928,9 @@ pub(super) async fn owner_ack(
         || request.pin.as_ref().map(|pin| pin.settings_digest.as_str())
             != input.settings_digest.as_deref()
         || (request.pin.is_some() && !selected_capable)
+        || (request.pin.as_ref().is_some_and(|pin| {
+            pin.settings.permission_mode != selected::PermissionSelection::ReadOnly
+        }) && !mode_capable)
         || request.state != "leased"
         || request.lease.as_deref() != Some(input.lease.as_str())
         || request.session.as_deref() != Some(session)
@@ -848,9 +938,35 @@ pub(super) async fn owner_ack(
     {
         return Err("reservation_stale");
     }
+    let mode = request
+        .pin
+        .as_ref()
+        .map(|pin| pin.settings.permission_mode)
+        .unwrap_or(selected::PermissionSelection::ReadOnly);
+    let write_policy_matches = match mode {
+        selected::PermissionSelection::Full => {
+            input.owner_write_policy.as_ref().is_some_and(|receipt| {
+                receipt.project_id == request.project
+                    && receipt.project_version == request.project_version
+                    && receipt.identity_digest == request.identity_digest
+                    && super::selected_write_policy_receipt_matches(
+                        &db,
+                        &request.connection,
+                        request.revision,
+                        receipt,
+                        current,
+                    )
+            })
+        }
+        selected::PermissionSelection::ReadOnly | selected::PermissionSelection::Ask => {
+            input.owner_write_policy.is_none()
+        }
+    };
     let failure = if !same_grant(db.connection(), &request, current) || !same_project(&db, &request)
     {
         Some("project_or_grant_changed")
+    } else if !write_policy_matches {
+        Some("source_write_policy_stale")
     } else if input.outcome != "reserved" {
         Some(input.outcome.as_str())
     } else if let Err(error) = selected_gateway_status(bridge, &request) {
@@ -869,9 +985,10 @@ pub(super) async fn owner_ack(
             )
             .map_err(|_| "storage_failed")?;
         crate::local_assistant_followup::forget_gateway(&request.task);
-        return view(
+        return owner_view(
             db.connection(),
             &load(db.connection(), connection, &input.operation_id)?.ok_or("storage_failed")?,
+            mode_capable,
         );
     }
     let coordinator = bridge
@@ -890,8 +1007,25 @@ pub(super) async fn owner_ack(
     if crate::sha256_hex(request.goal.as_bytes()) != request.goal_digest {
         return Err("storage_failed");
     }
+    if let Some(pin) = request.pin.as_mut() {
+        pin.owner_write_policy = input.owner_write_policy.clone();
+    }
     let tx = Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate)
         .map_err(|_| "storage_failed")?;
+    if let Some(pin) = request.pin.as_ref() {
+        let pin_json = serde_json::to_string(pin).map_err(|_| "storage_failed")?;
+        if tx
+            .execute(
+                "UPDATE local_assistant_chat_requests SET selected_pin_json=?3
+             WHERE connection_id=?1 AND operation_id=?2 AND state='leased' AND lease=?4",
+                params![connection, input.operation_id, pin_json, input.lease],
+            )
+            .map_err(|_| "storage_failed")?
+            != 1
+        {
+            return Err("reservation_stale");
+        }
+    }
     // The local filesystem lookup may have taken time. Recheck the grant and
     // lease at the actual transaction boundary, not just on receipt.
     let admission_time = now();
@@ -899,6 +1033,23 @@ pub(super) async fn owner_ack(
         .lease_expires
         .is_none_or(|value| value <= admission_time)
         || !same_grant(&tx, &request, admission_time)
+        || (request
+            .pin
+            .as_ref()
+            .is_some_and(|pin| pin.settings.permission_mode == selected::PermissionSelection::Full)
+            && request
+                .pin
+                .as_ref()
+                .and_then(|pin| pin.owner_write_policy.as_ref())
+                .is_none_or(|receipt| {
+                    !super::selected_write_policy_receipt_matches(
+                        &db,
+                        &request.connection,
+                        request.revision,
+                        receipt,
+                        admission_time,
+                    )
+                }))
         || selected_gateway_status(bridge, &request).is_err()
         || crate::local_assistant_chat_lifecycle::admission_fenced(
             &tx,
@@ -1008,9 +1159,10 @@ pub(super) async fn owner_ack(
         crate::local_assistant_followup::forget_gateway(&request.task);
     }
     coordinator.notify_journalled(sequence.max(0) as u64);
-    view(
+    owner_view(
         db.connection(),
         &load(db.connection(), connection, &input.operation_id)?.ok_or("storage_failed")?,
+        mode_capable,
     )
 }
 
@@ -1076,6 +1228,72 @@ mod tests {
     }
 
     #[test]
+    fn owner_mode_ack_projects_exact_private_pins_without_changing_cli_view() {
+        let db = Connection::open_in_memory().unwrap();
+        schema(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_log_events (
+                conversation_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL, kind TEXT NOT NULL, renderer_payload BLOB NOT NULL
+            );
+            INSERT INTO local_assistant_chat_requests
+                (connection_id,operation_id,grant_revision,project_id,identity_digest,project_version,goal_digest,goal,
+                chat_id,task_id,message_id,state,created_at,expires_at)
+                VALUES('connection','operation',1,'project','identity',3,'digest','',
+                'chat','task','message','admitted',1,100)",
+        ).unwrap();
+        let mut request = load(&db, "connection", "operation").unwrap().unwrap();
+        let settings: selected::Settings = serde_json::from_value(json!({
+            "route_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "revision":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "provider":"openai_compatible","profile_id":"rout",
+            "model":"qwen/qwen4-35b","reasoning_selection":"core_default","permission_mode":"full"
+        }))
+        .unwrap();
+        let receipt = selected::OwnerWritePolicyReceipt {
+            project_id: request.project.clone(),
+            project_version: request.project_version,
+            identity_digest: request.identity_digest.clone(),
+            owner_policy_epoch: 2,
+            owner_policy_lineage: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(),
+            owner_policy_digest: "d".repeat(64),
+            permission_mode: selected::PermissionSelection::Full,
+            policy_revision: 4,
+            write_revision: 5,
+        };
+        request.pin = Some(selected::Pin {
+            settings_digest: settings.settings_digest().unwrap(),
+            settings,
+            intent_digest: "e".repeat(64),
+            route: "internal-gateway".into(),
+            route_identity: "f".repeat(64),
+            owner_write_policy: Some(receipt.clone()),
+        });
+        let public = view(&db, &request).unwrap();
+        for field in [
+            "project_version",
+            "identity_digest",
+            "owner_route",
+            "owner_route_identity",
+            "owner_write_policy",
+        ] {
+            assert!(public.get(field).is_none());
+        }
+        assert_eq!(owner_view(&db, &request, false).unwrap(), public);
+        let owner = owner_view(&db, &request, true).unwrap();
+        assert_eq!(owner["project_version"], 3);
+        assert_eq!(owner["identity_digest"], "identity");
+        assert_eq!(owner["owner_route"], "internal-gateway");
+        assert_eq!(owner["owner_route_identity"], "f".repeat(64));
+        assert_eq!(owner["owner_write_policy"], json!(receipt));
+        request.state = "rejected".into();
+        let rejected = owner_view(&db, &request, true).unwrap();
+        assert_eq!(rejected["project_version"], 3);
+        assert!(rejected.get("owner_route").is_none());
+        assert!(rejected.get("owner_write_policy").is_none());
+    }
+
+    #[test]
     fn admitted_execution_state_uses_exact_durable_terminal_projection() {
         let db = Connection::open_in_memory().unwrap();
         schema(&db).unwrap();
@@ -1101,6 +1319,14 @@ mod tests {
         };
         let state = || view(&db, &request).unwrap()["execution_state"].clone();
         assert_eq!(state(), "queued");
+        assert_eq!(
+            owner_view(&db, &request, false).unwrap(),
+            view(&db, &request).unwrap()
+        );
+        assert_eq!(
+            owner_view(&db, &request, true).unwrap(),
+            view(&db, &request).unwrap()
+        );
         insert("chat", "task", 1, "task_started", b"{}");
         let projected = crate::conversation_event_log::project_core_event(
             "task.completed",
@@ -1278,7 +1504,7 @@ mod tests {
         let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator)
             .with_shared_gateway(shared.clone());
         *bridge.gateway_config.write().unwrap() = Some(config);
-        assert!(owner_request(&bridge, "modern", true).await.unwrap()["request"].is_null());
+        assert!(owner_request(&bridge, "modern", true, false).await.unwrap()["request"].is_null());
         let catalog = ordinary_route_catalog_snapshot(&bridge, true);
         assert_eq!(catalog["selection_available"], true);
         let row = &catalog["routes"][0];
@@ -1298,8 +1524,11 @@ mod tests {
             settings.settings_digest().unwrap()
         );
         assert_eq!(pending["effective_settings"], settings.effective());
-        assert!(owner_request(&bridge, "legacy", false).await.unwrap()["request"].is_null());
-        let lease = owner_request(&bridge, "modern", true).await.unwrap()["request"].clone();
+        assert!(owner_request(&bridge, "legacy", false, false)
+            .await
+            .unwrap()["request"]
+            .is_null());
+        let lease = owner_request(&bridge, "modern", true, false).await.unwrap()["request"].clone();
         let chat = lease["chat_id"].as_str().unwrap();
         let task = lease["task_id"].as_str().unwrap();
         assert!(selected::matches_chat(task, chat));
@@ -1319,6 +1548,7 @@ mod tests {
             lease: lease["lease"].as_str().unwrap().into(),
             outcome: "reserved".into(),
             settings_digest: settings_digest.map(str::to_owned),
+            owner_write_policy: None,
         };
         assert_eq!(
             owner_ack(
@@ -1327,7 +1557,8 @@ mod tests {
                 &grant.connection_id,
                 grant.revision,
                 ack(None),
-                true
+                true,
+                false
             )
             .await,
             Err("reservation_stale")
@@ -1340,6 +1571,7 @@ mod tests {
                 &grant.connection_id,
                 grant.revision,
                 ack(Some(&settings_digest)),
+                false,
                 false
             )
             .await,
@@ -1352,6 +1584,7 @@ mod tests {
             grant.revision,
             ack(Some(&settings_digest)),
             true,
+            false,
         )
         .await
         .unwrap();

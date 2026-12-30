@@ -40,11 +40,78 @@ const NONCE_TTL_MS: i64 = 30_000;
 const MAX_INVENTORY_PROJECTS: usize = 64;
 const SIGNED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_followup";
 const SELECTED_SEED_CAPABILITY: &str = "ordinary_chat_selected_seed";
+const OWNER_WRITE_POLICY_CAPABILITY: &str = "ordinary_chat_owner_write_policy_v1";
+const OWNER_EFFECT_CAPABILITY: &str = "ordinary_chat_owner_effect_v1";
+
+pub(crate) fn local_assistant_effect_active_connection(
+    db: &rusqlite::Connection,
+    connection: &str,
+    now: i64,
+) -> Result<channel::ChannelConnection, &'static str> {
+    load_active_connection(db, connection, now)
+}
+
+pub(crate) fn local_assistant_effect_require_full_mode(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+) -> Result<(), &'static str> {
+    selected_task_mode_grant_allows(
+        db,
+        record,
+        crate::local_assistant_selected_seed::PermissionSelection::Full,
+    )
+}
+fn valid_owner_policy_revision(value: u64) -> bool {
+    value > 0 && value <= 9_007_199_254_740_991
+}
+
+fn owner_write_challenges() -> &'static Mutex<write_grant::OwnerWriteChallenges> {
+    static CHALLENGES: OnceLock<Mutex<write_grant::OwnerWriteChallenges>> = OnceLock::new();
+    CHALLENGES.get_or_init(|| Mutex::new(write_grant::OwnerWriteChallenges::default()))
+}
+
 fn selected_seed_negotiated(client: &AuthenticatedIpcClient) -> bool {
     client
         .client_capabilities
         .iter()
         .any(|cap| cap == SELECTED_SEED_CAPABILITY)
+}
+
+fn selected_permission_modes_negotiated(_client: &AuthenticatedIpcClient) -> bool {
+    // Ask/Full remain unavailable until Main supplies the live, lock-held
+    // owner policy gate that can serialize each effect with revoke/mode change.
+    false
+}
+
+pub(super) fn selected_write_policy_receipt_matches(
+    db: &LocalDatabase,
+    connection: &str,
+    parent_revision: u64,
+    receipt: &crate::local_assistant_selected_seed::OwnerWritePolicyReceipt,
+    now: i64,
+) -> bool {
+    if !receipt.valid() {
+        return false;
+    }
+    let snapshot = write_grant::PolicySnapshot {
+        project_id: receipt.project_id.clone(),
+        project_version: receipt.project_version,
+        identity_digest: receipt.identity_digest.clone(),
+        owner_policy_epoch: receipt.owner_policy_epoch,
+        owner_policy_lineage: receipt.owner_policy_lineage.clone(),
+        owner_policy_digest: receipt.owner_policy_digest.clone(),
+        permission_mode: "full".into(),
+    };
+    write_grant::receipt_matches(
+        db,
+        connection,
+        parent_revision,
+        &snapshot,
+        receipt.policy_revision,
+        receipt.write_revision,
+        now,
+    )
+    .unwrap_or(false)
 }
 
 fn signed_followup_negotiated(client: &AuthenticatedIpcClient) -> bool {
@@ -132,6 +199,20 @@ struct GrantScope {
         skip_serializing_if = "app_updates_disabled"
     )]
     allow_ordinary_task_selected: bool,
+    #[serde(
+        default,
+        rename = "q",
+        alias = "allow_ordinary_task_ask",
+        skip_serializing_if = "app_updates_disabled"
+    )]
+    pub(crate) allow_ordinary_task_ask: bool,
+    #[serde(
+        default,
+        rename = "f",
+        alias = "allow_ordinary_task_full",
+        skip_serializing_if = "app_updates_disabled"
+    )]
+    pub(crate) allow_ordinary_task_full: bool,
     #[serde(default, alias = "i", skip_serializing_if = "app_updates_disabled")]
     allow_ui_snapshot: bool,
     #[serde(
@@ -182,6 +263,10 @@ struct ApproveRequest {
     #[serde(default)]
     allow_ordinary_task_selected: bool,
     #[serde(default)]
+    allow_ordinary_task_ask: bool,
+    #[serde(default)]
+    allow_ordinary_task_full: bool,
+    #[serde(default)]
     allow_ui_snapshot: bool,
     #[serde(default)]
     allow_ui_window_snapshot: bool,
@@ -213,6 +298,10 @@ struct UpdateScopeRequest {
     #[serde(default)]
     allow_ordinary_task_selected: bool,
     #[serde(default)]
+    allow_ordinary_task_ask: bool,
+    #[serde(default)]
+    allow_ordinary_task_full: bool,
+    #[serde(default)]
     allow_ui_snapshot: bool,
     #[serde(default)]
     allow_ui_window_snapshot: bool,
@@ -235,6 +324,8 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_global_autonomy: value.allow_global_autonomy,
             allow_ordinary_tasks: value.allow_ordinary_tasks,
             allow_ordinary_task_selected: value.allow_ordinary_task_selected,
+            allow_ordinary_task_ask: value.allow_ordinary_task_ask,
+            allow_ordinary_task_full: value.allow_ordinary_task_full,
             allow_ui_snapshot: value.allow_ui_snapshot,
             allow_ui_window_snapshot: value.allow_ui_window_snapshot,
             allow_chat_management: value.allow_chat_management,
@@ -446,6 +537,8 @@ fn project_scope(
         allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
+        allow_ordinary_task_ask: false,
+        allow_ordinary_task_full: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -464,6 +557,8 @@ fn inventory_scope() -> GrantScope {
         allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
+        allow_ordinary_task_ask: false,
+        allow_ordinary_task_full: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -485,6 +580,8 @@ fn all_projects_scope() -> GrantScope {
         allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
+        allow_ordinary_task_ask: false,
+        allow_ordinary_task_full: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -511,6 +608,7 @@ fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
             "a": scope.allow_proposals, "u": scope.allow_app_updates,
             "g": scope.allow_global_autonomy, "o": scope.allow_ordinary_tasks,
             "s": scope.allow_ordinary_task_selected, "i": scope.allow_ui_snapshot,
+            "q": scope.allow_ordinary_task_ask, "f": scope.allow_ordinary_task_full,
             "w": scope.allow_ui_window_snapshot,
             "m": scope.allow_chat_management, "d": scope.allow_chat_deletion,
             "c": scope.allow_project_create,
@@ -541,6 +639,10 @@ fn approved_scope(
         && !input.scope_kind.has_all_projects())
         || (input.allow_chat_management && !input.allow_ordinary_tasks)
         || (input.allow_ordinary_task_selected && !input.allow_ordinary_tasks)
+        || ((input.allow_ordinary_task_ask || input.allow_ordinary_task_full)
+            && (!input.scope_kind.has_all_projects()
+                || !input.allow_ordinary_tasks
+                || !input.allow_ordinary_task_selected))
         || (input.allow_chat_deletion && !input.allow_chat_management)
     {
         return Err("invalid_request");
@@ -561,6 +663,8 @@ fn approved_scope(
             scope.allow_global_autonomy = input.allow_global_autonomy;
             scope.allow_ordinary_tasks = input.allow_ordinary_tasks;
             scope.allow_ordinary_task_selected = input.allow_ordinary_task_selected;
+            scope.allow_ordinary_task_ask = input.allow_ordinary_task_ask;
+            scope.allow_ordinary_task_full = input.allow_ordinary_task_full;
             scope.allow_ui_snapshot = input.allow_ui_snapshot;
             scope.allow_ui_window_snapshot = input.allow_ui_window_snapshot;
             scope.allow_chat_management = input.allow_chat_management;
@@ -703,6 +807,24 @@ fn authorize_selected_task_grant(
     Ok(())
 }
 
+pub(crate) fn selected_task_mode_grant_allows(
+    db: &rusqlite::Connection,
+    record: &channel::ChannelConnection,
+    mode: crate::local_assistant_selected_seed::PermissionSelection,
+) -> Result<(), &'static str> {
+    authorize_selected_task_grant(db, record)?;
+    let scope = active_scope(record, crate::task_memory::now_millis() as i64)?;
+    if mode.grant_allows(
+        scope.allow_ordinary_task_selected,
+        scope.allow_ordinary_task_ask,
+        scope.allow_ordinary_task_full,
+    ) {
+        Ok(())
+    } else {
+        Err("permission_denied")
+    }
+}
+
 fn save_connection(
     db: &rusqlite::Connection,
     record: &channel::ChannelConnection,
@@ -743,6 +865,8 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
                 && !scope.allow_global_autonomy
                 && !scope.allow_ordinary_tasks
                 && !scope.allow_ordinary_task_selected
+                && !scope.allow_ordinary_task_ask
+                && !scope.allow_ordinary_task_full
                 && !scope.allow_ui_snapshot
                 && !scope.allow_ui_window_snapshot
                 && !scope.allow_chat_management
@@ -758,6 +882,8 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
                 && scope.binding_digest.is_empty()
                 && scope.allow_proposals
                 && (!scope.allow_ordinary_task_selected || scope.allow_ordinary_tasks)
+                && (!(scope.allow_ordinary_task_ask || scope.allow_ordinary_task_full)
+                    || (scope.allow_ordinary_tasks && scope.allow_ordinary_task_selected))
                 && (!scope.allow_chat_management || scope.allow_ordinary_tasks)
                 && (!scope.allow_chat_deletion || scope.allow_chat_management) => {}
         _ => return Err("invalid_grant_record"),
@@ -814,6 +940,8 @@ fn public_pairing_projection(
         fields.remove("allow_global_autonomy");
         fields.remove("allow_ordinary_tasks");
         fields.remove("allow_ordinary_task_selected");
+        fields.remove("allow_ordinary_task_ask");
+        fields.remove("allow_ordinary_task_full");
         fields.remove("allow_ui_snapshot");
         fields.remove("allow_ui_window_snapshot");
         fields.remove("allow_chat_management");
@@ -1320,6 +1448,8 @@ fn owner_proposal_target(
         allow_global_autonomy: false,
         allow_ordinary_tasks: false,
         allow_ordinary_task_selected: false,
+        allow_ordinary_task_ask: false,
+        allow_ordinary_task_full: false,
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
@@ -1483,10 +1613,13 @@ impl IpcBridge {
         db: &rusqlite::Connection,
         connection: &str,
         revision: u64,
+        mode: crate::local_assistant_selected_seed::PermissionSelection,
     ) -> bool {
         let now = crate::task_memory::now_millis() as i64;
         load_active_connection(db, connection, now).is_ok_and(|record| {
-            record.revision == revision && authorize_selected_task_grant(db, &record).is_ok()
+            record.revision == revision
+                && authorize_selected_task_grant(db, &record).is_ok()
+                && selected_task_mode_grant_allows(db, &record, mode).is_ok()
         })
     }
 
@@ -1548,7 +1681,12 @@ impl IpcBridge {
                     return false;
                 }
                 let db = journal.database().lock().await;
-                let valid = authorize_selected_task_grant(db.connection(), &grant).is_ok()
+                let valid = selected_task_mode_grant_allows(
+                    db.connection(),
+                    &grant,
+                    pin.settings.permission_mode,
+                )
+                .is_ok()
                     && db
                         .get_project(&project.project_id)
                         .ok()
@@ -1842,6 +1980,40 @@ impl IpcBridge {
         {
             return Err("permission_denied");
         }
+        if request.operation.starts_with("local_bridge.owner_effect_")
+            && (client.client_role != "shell"
+                || !client.owner_shell_verified
+                || !client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == OWNER_EFFECT_CAPABILITY))
+        {
+            return Err("permission_denied");
+        }
+        // Core grant and write-authority mutations share the journal's effect
+        // coordinator. The gate is acquired before either SQLite mutex.
+        // Ask/Full execution is disabled until the matching worker-side permit
+        // and terminal receipt path is available.
+        let _owner_effect_gate = if matches!(
+            (client.client_role.as_str(), request.operation.as_str()),
+            ("shell", "local_bridge.approve")
+                | ("shell", "local_bridge.owner_update_scope")
+                | ("shell", "local_bridge.revoke")
+                | ("shell", "local_bridge.owner_write_commit")
+                | ("shell", "local_bridge.owner_write_revoke")
+                | ("shell", "local_bridge.owner_write_invalidate")
+        ) {
+            Some(
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(2_000),
+                    self.journal.owner_effect_gate().lock_owned(),
+                )
+                .await
+                .map_err(|_| "effect_busy")?,
+            )
+        } else {
+            None
+        };
         if request.operation == "local_bridge.owner_antigravity_probe" {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -1919,7 +2091,7 @@ impl IpcBridge {
                 let settings = read_settings_locked(settings_db.connection())?;
                 let scope = approved_scope(&settings, &input)?;
                 let db = self.journal.database().lock().await;
-                approve_pairing(
+                let result = approve_pairing(
                     db.connection(),
                     id,
                     request.expected_version,
@@ -1927,7 +2099,14 @@ impl IpcBridge {
                     &input.fingerprint,
                     &scope,
                     crate::task_memory::now_millis() as i64,
-                )
+                )?;
+                crate::owner_effect_coordinator::invalidate_connection(
+                    db.connection(),
+                    id,
+                    "parent_grant_changed",
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                Ok(result)
             }
             ("shell", "local_bridge.owner_update_scope") => {
                 let input: UpdateScopeRequest =
@@ -1937,7 +2116,7 @@ impl IpcBridge {
                 let settings = read_settings_locked(settings_db.connection())?;
                 let scope = approved_scope(&settings, &input)?;
                 let db = self.journal.database().lock().await;
-                update_grant_scope(
+                let result = update_grant_scope(
                     db.connection(),
                     id,
                     request.expected_version,
@@ -1945,20 +2124,34 @@ impl IpcBridge {
                     &input.fingerprint,
                     &scope,
                     crate::task_memory::now_millis() as i64,
-                )
+                )?;
+                crate::owner_effect_coordinator::invalidate_connection(
+                    db.connection(),
+                    id,
+                    "parent_grant_changed",
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                Ok(result)
             }
             ("shell", "local_bridge.revoke") => {
                 if !request.payload.is_empty() {
                     return Err("invalid_request");
                 }
                 let db = self.journal.database().lock().await;
-                revoke_grant(
+                let result = revoke_grant(
                     db.connection(),
                     id,
                     request.expected_version,
                     key,
                     crate::task_memory::now_millis() as i64,
-                )
+                )?;
+                crate::owner_effect_coordinator::invalidate_connection(
+                    db.connection(),
+                    id,
+                    "parent_grant_revoked",
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                Ok(result)
             }
             ("shell", "local_bridge.owner_proposals") => {
                 if id != "local-assistant-list"
@@ -2457,6 +2650,12 @@ impl IpcBridge {
                     return Err("invalid_request");
                 }
                 let digest = input.settings.signed_intent_digest(&input.goal)?;
+                if input.settings.permission_mode != selected::PermissionSelection::ReadOnly
+                    && (!selected_permission_modes_negotiated(client)
+                        || !selected::owner_mode_ready(&self.core_instance_id))
+                {
+                    return Err("permission_denied");
+                }
                 let nonce = take_nonce(&client.client_id, id)?;
                 let record = {
                     let db = self.journal.database().lock().await;
@@ -2465,7 +2664,11 @@ impl IpcBridge {
                         id,
                         crate::task_memory::now_millis() as i64,
                     )?;
-                    authorize_selected_task_grant(db.connection(), &record)?;
+                    selected_task_mode_grant_allows(
+                        db.connection(),
+                        &record,
+                        input.settings.permission_mode,
+                    )?;
                     record
                 };
                 if request.expected_version != record.revision {
@@ -2735,6 +2938,221 @@ impl IpcBridge {
                 )
                 .await
             }
+            ("shell", "local_bridge.owner_write_prepare") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == OWNER_WRITE_POLICY_CAPABILITY)
+                    || !valid_id(id)
+                    || !valid_owner_policy_revision(request.expected_version)
+                {
+                    return Err("permission_denied");
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    project_id: String,
+                }
+                let input: Input =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                let mut challenges = owner_write_challenges()
+                    .lock()
+                    .map_err(|_| "storage_failed")?;
+                challenges.prepare(
+                    &db,
+                    client,
+                    id,
+                    request.expected_version,
+                    &input.project_id,
+                    || crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_write_commit") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == OWNER_WRITE_POLICY_CAPABILITY)
+                    || !valid_id(id)
+                    || !valid_owner_policy_revision(request.expected_version)
+                {
+                    return Err("permission_denied");
+                }
+                let input: write_grant::Confirm =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let project_id = input.policy.project_id.clone();
+                let db = self.journal.database().lock().await;
+                let mut challenges = owner_write_challenges()
+                    .lock()
+                    .map_err(|_| "storage_failed")?;
+                let result =
+                    challenges.confirm(&db, client, id, request.expected_version, input, || {
+                        crate::task_memory::now_millis() as i64
+                    })?;
+                crate::owner_effect_coordinator::invalidate_project(
+                    db.connection(),
+                    &project_id,
+                    "write_policy_changed",
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                Ok(result)
+            }
+            ("shell", "local_bridge.owner_write_revoke") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == OWNER_WRITE_POLICY_CAPABILITY)
+                    || !valid_id(id)
+                    || !valid_owner_policy_revision(request.expected_version)
+                {
+                    return Err("permission_denied");
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    fingerprint: String,
+                    project_id: String,
+                }
+                let input: Input =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                let result = write_grant::revoke(
+                    &db,
+                    client,
+                    id,
+                    &input.fingerprint,
+                    &input.project_id,
+                    request.expected_version,
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                crate::owner_effect_coordinator::invalidate_project(
+                    db.connection(),
+                    &input.project_id,
+                    "write_grant_revoked",
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                Ok(result)
+            }
+            ("shell", "local_bridge.owner_write_invalidate") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == OWNER_WRITE_POLICY_CAPABILITY)
+                    || !valid_project_id(id)
+                    || !valid_owner_policy_revision(request.expected_version)
+                {
+                    return Err("permission_denied");
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    expected_digest: String,
+                }
+                let input: Input =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                let revision = write_grant::invalidate(
+                    &db,
+                    client,
+                    id,
+                    request.expected_version,
+                    &input.expected_digest,
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                crate::owner_effect_coordinator::invalidate_project(
+                    db.connection(),
+                    id,
+                    "write_policy_invalidated",
+                    crate::task_memory::now_millis() as i64,
+                )?;
+                Ok(
+                    json!({"schema_version":1,"state":"invalidated","project_id":id,"policy_revision":revision,"write_execution_available":false}),
+                )
+            }
+            ("shell", "local_bridge.owner_write_inspect") => {
+                if !client
+                    .client_capabilities
+                    .iter()
+                    .any(|cap| cap == OWNER_WRITE_POLICY_CAPABILITY)
+                    || !valid_id(id)
+                    || request.expected_version != 0
+                {
+                    return Err("permission_denied");
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    fingerprint: String,
+                    project_id: String,
+                }
+                let input: Input =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                write_grant::inspect(
+                    &db,
+                    client,
+                    id,
+                    &input.fingerprint,
+                    &input.project_id,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_effect_poll") => {
+                if request.expected_version != 0 {
+                    return Err("invalid_request");
+                }
+                let input: crate::owner_effect_coordinator::OwnerEffectPollTarget =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                crate::owner_effect_coordinator::poll(
+                    &self.journal,
+                    &db,
+                    client,
+                    id,
+                    &input,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_effect_ack") => {
+                let parent_revision = request.expected_version;
+                if parent_revision == 0 {
+                    return Err("invalid_request");
+                }
+                let input: crate::owner_effect_coordinator::OwnerEffectAck =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                crate::owner_effect_coordinator::acknowledge(
+                    &self.journal,
+                    &db,
+                    client,
+                    id,
+                    parent_revision,
+                    input,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            ("shell", "local_bridge.owner_effect_inspect") => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Inspect {
+                    effect_id: String,
+                    request_digest: String,
+                }
+                if request.expected_version != 0 {
+                    return Err("invalid_request");
+                }
+                let input: Inspect =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let db = self.journal.database().lock().await;
+                crate::owner_effect_coordinator::inspect(
+                    &self.journal,
+                    &db,
+                    client,
+                    id,
+                    &input.effect_id,
+                    &input.request_digest,
+                )
+            }
             ("shell", "local_bridge.owner_task_requests") => {
                 if id != "local-assistant-list"
                     || request.expected_version != 0
@@ -2746,6 +3164,7 @@ impl IpcBridge {
                     self,
                     &client.connection_generation,
                     selected_seed_negotiated(client),
+                    selected_permission_modes_negotiated(client),
                 )
                 .await
             }
@@ -2759,6 +3178,7 @@ impl IpcBridge {
                     request.expected_version,
                     input,
                     selected_seed_negotiated(client),
+                    selected_permission_modes_negotiated(client),
                 )
                 .await
             }
@@ -3708,6 +4128,8 @@ mod tests {
             allow_global_autonomy: false,
             allow_ordinary_tasks: false,
             allow_ordinary_task_selected: false,
+            allow_ordinary_task_ask: false,
+            allow_ordinary_task_full: false,
             allow_ui_snapshot: false,
             allow_ui_window_snapshot: false,
             allow_chat_management: false,
@@ -3896,19 +4318,16 @@ mod tests {
                 .allow_ordinary_task_selected
         );
         input.allow_ordinary_task_selected = true;
+        input.allow_ordinary_task_ask = true;
+        input.allow_ordinary_task_full = true;
         let scope = approved_scope(&settings, &input).unwrap();
         let encoded = encode_scope(&scope).unwrap();
         assert!(encoded.len() <= 256);
-        assert!(
-            serde_json::from_str::<GrantScope>(&encoded)
-                .unwrap()
-                .allow_ordinary_task_selected
-        );
-        assert!(
-            serde_json::from_str::<GrantScope>(&encoded)
-                .unwrap()
-                .allow_project_create
-        );
+        let round_trip = serde_json::from_str::<GrantScope>(&encoded).unwrap();
+        assert!(round_trip.allow_ordinary_task_selected);
+        assert!(round_trip.allow_ordinary_task_ask);
+        assert!(round_trip.allow_ordinary_task_full);
+        assert!(round_trip.allow_project_create);
         let database = db();
         let kp = key();
         let pending = request_pairing(

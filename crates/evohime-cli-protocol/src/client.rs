@@ -12,6 +12,7 @@ pub struct CoreClient<S> {
     pub(crate) session_epoch: u64,
     pub(crate) signed_followup_supported: bool,
     pub(crate) selected_seed_supported: bool,
+    pub(crate) selected_permission_modes_supported: bool,
 }
 
 impl<S> CoreClient<S>
@@ -39,6 +40,7 @@ where
             session_epoch: 0,
             signed_followup_supported: false,
             selected_seed_supported: false,
+            selected_permission_modes_supported: false,
         };
         let challenge = client.read_event().await?;
         let nonce = challenge_nonce(&challenge)?;
@@ -64,6 +66,7 @@ where
                             "local-assistant-bridge-v1".into(),
                             "ordinary_chat_signed_followup".into(),
                             "ordinary_chat_selected_seed".into(),
+                            "ordinary_chat_permission_modes_v1".into(),
                         ],
                         client_role: "cli".into(),
                         nonce,
@@ -76,6 +79,7 @@ where
         (client.core_instance_id, client.session_epoch) = ready_generation(&ready)?;
         client.signed_followup_supported = signed_followup_advertised(&ready);
         client.selected_seed_supported = selected_seed_advertised(&ready);
+        client.selected_permission_modes_supported = selected_permission_modes_advertised(&ready);
         Ok(client)
     }
 
@@ -113,6 +117,14 @@ fn signed_followup_advertised(event: &generated::EventEnvelope) -> bool {
         &event.event,
         Some(generated::event_envelope::Event::Ready(info))
             if info.core_info.as_ref().is_some_and(|core| core.capabilities.iter().any(|capability| capability == "ordinary_chat_signed_followup"))
+    )
+}
+
+fn selected_permission_modes_advertised(event: &generated::EventEnvelope) -> bool {
+    matches!(
+        &event.event,
+        Some(generated::event_envelope::Event::Ready(info))
+            if info.core_info.as_ref().is_some_and(|core| core.capabilities.iter().any(|capability| capability == "ordinary_chat_permission_modes_v1"))
     )
 }
 
@@ -167,5 +179,24 @@ mod capability_tests {
             capabilities.push("ordinary_chat_selected_seed".into());
         }
         assert!(selected_seed_advertised(&event));
+        assert!(!selected_permission_modes_advertised(&event));
+        if let Some(generated::event_envelope::Event::Ready(ready)) = &mut event.event {
+            ready
+                .core_info
+                .as_mut()
+                .unwrap()
+                .capabilities
+                .push("ordinary_chat_permission_modes_v1_impostor".into());
+        }
+        assert!(!selected_permission_modes_advertised(&event));
+        if let Some(generated::event_envelope::Event::Ready(ready)) = &mut event.event {
+            ready
+                .core_info
+                .as_mut()
+                .unwrap()
+                .capabilities
+                .push("ordinary_chat_permission_modes_v1".into());
+        }
+        assert!(selected_permission_modes_advertised(&event));
     }
 }

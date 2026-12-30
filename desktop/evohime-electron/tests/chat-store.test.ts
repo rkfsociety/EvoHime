@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { ChatStore, HIVE_SYSTEM_CHAT_ID, MAX_CHATS_PER_WORKSPACE, ownerOrdinaryChatIds, titleFromPrompt } from '../src/main/chat-store'
 import { shellProjectId } from '../src/main/workspace-store'
-import { parseSelectedOrdinaryReservation } from '../src/main/selected-ordinary-seed'
+import { parseSelectedOrdinaryModeV2Reservation, parseSelectedOrdinaryReservation } from '../src/main/selected-ordinary-seed'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '../src/shared/personal-chat'
 
 /**
@@ -53,6 +53,39 @@ describe('chat store', () => {
     const target={chatId:seed.chatId,taskId:seed.taskId,clientMessageId:seed.clientMessageId,workspacePath:seed.workspacePath,...authority}
     return {path,store,seed,authority,target}
   }
+
+  it('stores mode-v2 selected settings privately and requires a full owner policy receipt',async()=>{
+    const f=disposableFixture()
+    const selectedSeed={...f.seed,taskId:f.seed.taskId.replace('local-assistant-task-','local-assistant-task-selected-'),
+      clientMessageId:f.seed.clientMessageId.replace('local-assistant-message-','local-assistant-message-selected-')}
+    const base={route_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default'}
+    const settings={...base,permission_mode:'full'}
+    const selected=parseSelectedOrdinaryModeV2Reservation(settings,createHash('sha256').update(JSON.stringify(settings),'utf8').digest('hex'))!
+    const operationId='52345678-1234-4234-8234-123456789abc'
+    const policy={project_id:f.authority.projectId,project_version:f.authority.projectVersion,identity_digest:f.authority.identityDigest,
+      owner_policy_epoch:3,owner_policy_lineage:'32345678-1234-4234-8234-123456789abc',owner_policy_digest:'c'.repeat(64),
+      permission_mode:'full' as const,policy_revision:1,write_revision:1}
+    expect(await f.store.withOrdinaryReservation(selectedSeed,async()=> 'admitted',f.authority,undefined,{...selected,operationId})).toBe('reservation_failed')
+    expect(await f.store.withOrdinaryReservation(selectedSeed,async()=> ({outcome:'admitted' as const,ownerRoutePin:{owner_route:'test-rout',owner_route_identity:'d'.repeat(64)}}),f.authority,undefined,{...selected,operationId},policy)).toBe('admitted')
+    const stored=JSON.parse(readFileSync(f.path,'utf8'))
+    expect(stored.selectedOrdinaryReservations).toBeUndefined()
+    expect(stored.selectedOrdinaryModeV2Reservations).toHaveLength(1)
+    expect(stored.selectedOrdinaryModeV2Reservations[0].operationId).toBe(operationId)
+    expect(stored.selectedOrdinaryModeV2Reservations[0].ownerRoutePin).toEqual({owner_route:'test-rout',owner_route_identity:'d'.repeat(64)})
+    const authority=await newStore(f.path).ownerEffectAuthorities()
+    expect(authority).toHaveLength(1)
+    expect(authority[0].ownerRoutePin.owner_route).toBe('test-rout')
+    expect(stored.chats[0].session).toEqual({provider:'openai_compatible',profileId:'rout',model:'qwen/qwen4-35b',
+      isolationMode:'shared_workspace',reasoningEffort:'auto'})
+    const row=await newStore(f.path).open(f.seed.chatId)
+    expect(row?.session?.permissionMode).toBeUndefined()
+    expect(await f.store.saveSessionSettings(f.seed.chatId,{permissionMode:'read_only'})).toBeNull()
+    expect((await f.store.open(f.seed.chatId))?.session?.permissionMode).toBeUndefined()
+    expect(JSON.stringify(row)).not.toContain(policy.owner_policy_digest)
+    expect(JSON.stringify(row)).not.toContain('test-rout')
+    expect(JSON.stringify(await f.store.listAll())).not.toContain(selected.settingsDigest)
+  })
 
   it('persists exact selected session and private digest before owner acknowledgement, never a legacy disposable marker',async()=>{
     const settings={route_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -219,14 +252,17 @@ describe('chat store', () => {
       await f.store.setArchived(f.seed.chatId,true)
       await f.store.setArchived(f.seed.chatId,false)
     } else if(kind==='session-aba') {
-      await f.store.saveSessionSettings(f.seed.chatId,{permissionMode:'full'})
-      await f.store.saveSessionSettings(f.seed.chatId,{permissionMode:'read_only'})
+      const before=(await f.store.open(f.seed.chatId))?.session
+      expect(await f.store.saveSessionSettings(f.seed.chatId,{permissionMode:'full'})).toBeNull()
+      expect((await f.store.open(f.seed.chatId))?.session).toEqual(before)
     } else {
       await f.store.saveWorkbenchPresentation(f.seed.chatId,{activeTab:'files',splitRatio:0.6,collapsed:true})
       await f.store.saveWorkbenchPresentation(f.seed.chatId,{activeTab:'tasks',splitRatio:0.5,collapsed:false})
     }
-    expect(await f.store.withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
-    expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async()=>true)).toBeNull()
+    expect(await f.store.withDisposableOrdinarySeed(f.target,async()=>true)).toBe(kind==='session-aba'?true:null)
+    const reopened=newStore(f.path)
+    expect(await reopened.withDisposableOrdinarySeed(f.target,async()=>true)).toBe(kind==='session-aba'?true:null)
+    if(kind==='session-aba') expect((await reopened.open(f.seed.chatId))?.session).toEqual((await f.store.open(f.seed.chatId))?.session)
   })
 
   it('serializes the exact local proof and durable manual-start retirement before dispatch, even without appendPrompt',async()=>{

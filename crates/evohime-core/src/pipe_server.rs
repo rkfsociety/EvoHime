@@ -271,6 +271,17 @@ async fn serve_connection<R, W>(
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let _owner_generation_guard = if authenticated_client.client_role == "shell"
+        && authenticated_client.owner_shell_verified
+    {
+        bridge.owner_shell_socket_opened(&authenticated_client.connection_generation);
+        Some(OwnerShellGenerationGuard {
+            bridge: Arc::clone(&bridge),
+            generation: authenticated_client.connection_generation.clone(),
+        })
+    } else {
+        None
+    };
     // Task progress is pushed rather than polled: without this the shell
     // only ever saw events when it happened to ask for a replay. Frames go
     // through one channel so the command loop and the event pump never
@@ -365,6 +376,17 @@ async fn serve_connection<R, W>(
         pump.abort();
     }
     writer_task.abort();
+}
+
+struct OwnerShellGenerationGuard {
+    bridge: Arc<IpcBridge>,
+    generation: String,
+}
+
+impl Drop for OwnerShellGenerationGuard {
+    fn drop(&mut self) {
+        self.bridge.owner_shell_socket_closed(&self.generation);
+    }
 }
 
 /// Runs the challenge/response exchange for one connection.

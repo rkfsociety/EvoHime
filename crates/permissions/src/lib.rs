@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -344,12 +345,55 @@ const MAX_AUDIT_ENTRIES: usize = 200;
 pub struct PermissionEngine {
     modes: Arc<RwLock<HashMap<Permission, PermissionMode>>>,
     policy_rules: Arc<RwLock<PolicyRuleSet>>,
+    policy_revision: Arc<AtomicU64>,
     session_modes: Arc<RwLock<HashMap<(Uuid, Permission), PermissionMode>>>,
     path_grants: Arc<RwLock<Vec<StoredPathGrant>>>,
     approvals: Arc<RwLock<HashMap<Uuid, ApprovalRecord>>>,
     audit: Arc<RwLock<Vec<ApprovalAuditEntry>>>,
     /// Optional durable sink for Core's local SQLite event journal.
     audit_tx: Arc<RwLock<Option<mpsc::UnboundedSender<ApprovalAuditEntry>>>>,
+}
+
+/// Read lease pinning the exact hard-policy revision and canonical subject.
+/// Holding it blocks policy replacement until the protected operation ends.
+pub struct PinnedPermissionPolicy {
+    guard: tokio::sync::OwnedRwLockReadGuard<PolicyRuleSet>,
+    revision: u64,
+    permission: Permission,
+    subject: String,
+}
+
+impl PinnedPermissionPolicy {
+    /// Revision observed while acquiring the policy read lease.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Exact canonical subject bound to this policy lease.
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+
+    /// Whether the pinned policy contains a non-overridable deny.
+    pub fn hard_denied(&self) -> bool {
+        self.guard.resolve(self.permission, &self.subject) == Some(PermissionMode::Deny)
+    }
+
+    /// Checks the relative receipt/path subject against the same immutable
+    /// rules revision as the canonical pin. No second policy lock is acquired.
+    pub fn hard_denied_for_subject(&self, subject: &str) -> bool {
+        subject.is_empty()
+            || self.guard.resolve(self.permission, subject) == Some(PermissionMode::Deny)
+            || self
+                .guard
+                .resolve(self.permission, &normalize_scope_path(subject))
+                == Some(PermissionMode::Deny)
+    }
+
+    /// Whether the pin has a usable revision and subject.
+    pub fn valid(&self) -> bool {
+        self.revision > 0 && !self.subject.is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -392,6 +436,7 @@ impl PermissionEngine {
         Self {
             modes: Arc::new(RwLock::new(modes)),
             policy_rules: Arc::new(RwLock::new(PolicyRuleSet::default())),
+            policy_revision: Arc::new(AtomicU64::new(1)),
             session_modes: Arc::new(RwLock::new(HashMap::new())),
             path_grants: Arc::new(RwLock::new(Vec::new())),
             approvals: Arc::new(RwLock::new(HashMap::new())),
@@ -559,6 +604,29 @@ impl PermissionEngine {
         self.check_scoped_inner(permission, check, None).await
     }
 
+    /// Resolves an owner-pinned per-run mode while preserving hard policy
+    /// denies. Path grants and global defaults cannot widen or narrow this
+    /// explicit scoped decision.
+    pub async fn check_scoped_session_mode(
+        &self,
+        permission: Permission,
+        check: &PermissionCheck<'_>,
+        mode: PermissionMode,
+    ) -> PermissionDecision {
+        self.purge_expired_grants().await;
+        let subject = check
+            .command
+            .map(str::to_owned)
+            .or_else(|| check.path.map(normalize_scope_path))
+            .unwrap_or_else(|| "workspace".to_string());
+        if self.policy_rules.read().await.resolve(permission, &subject)
+            == Some(PermissionMode::Deny)
+        {
+            return PermissionDecision::Denied;
+        }
+        mode_to_decision(mode)
+    }
+
     async fn check_scoped_inner(
         &self,
         permission: Permission,
@@ -680,7 +748,26 @@ impl PermissionEngine {
 
     /// Replaces the ordered permission policy rules.
     pub async fn set_policy_rules(&self, rules: PolicyRuleSet) {
-        *self.policy_rules.write().await = rules;
+        let mut current = self.policy_rules.write().await;
+        *current = rules;
+        self.policy_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Pins current hard-policy rules for one canonical permission subject.
+    /// The returned lease blocks `set_policy_rules` until it is dropped.
+    pub async fn pin_policy(
+        &self,
+        permission: Permission,
+        canonical_subject: impl Into<String>,
+    ) -> PinnedPermissionPolicy {
+        let guard = Arc::clone(&self.policy_rules).read_owned().await;
+        let revision = self.policy_revision.load(Ordering::Acquire);
+        PinnedPermissionPolicy {
+            guard,
+            revision,
+            permission,
+            subject: canonical_subject.into(),
+        }
     }
 
     /// Returns a clone of the active ordered policy rules.

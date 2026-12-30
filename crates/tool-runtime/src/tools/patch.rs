@@ -356,6 +356,26 @@ fn apply_exact_replace(
     }
 }
 
+/// Render an owner effect against the already-open, hash-checked UTF-8 bytes.
+/// This is pure computation; the dedicated owner worker owns filesystem I/O.
+#[cfg(windows)]
+pub(crate) fn render_owner_edit(original: &str, value: Value) -> Result<String, ToolError> {
+    let (_, mode) = parse_input(value)?;
+    let line_ending = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    match mode {
+        PatchMode::UnifiedDiff(patch) => {
+            apply_unified_diff(original, &patch, line_ending).map(|(result, _)| result)
+        }
+        PatchMode::ExactReplace { old_text, new_text } => {
+            apply_exact_replace(original, &old_text, &new_text, line_ending)
+        }
+    }
+}
+
 /// Computes the exact revision-safe result of an edit without writing it.
 /// Used to verify an interrupted local effect against the resulting file.
 pub async fn preview_result_hash(

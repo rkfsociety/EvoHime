@@ -6,6 +6,48 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// Permission level requested for an ordinary owner-authorized chat.
+/// Read-only is the legacy default and is omitted from signed JSON so old
+/// clients retain their original canonical intent digest.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PermissionSelection {
+    #[default]
+    ReadOnly,
+    Ask,
+    Full,
+}
+
+impl PermissionSelection {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Ask => "ask",
+            Self::Full => "full",
+        }
+    }
+
+    pub(crate) fn core_mode(self) -> evohime_permissions::PermissionMode {
+        match self {
+            Self::ReadOnly => evohime_permissions::PermissionMode::Deny,
+            Self::Ask => evohime_permissions::PermissionMode::Ask,
+            Self::Full => evohime_permissions::PermissionMode::Allow,
+        }
+    }
+
+    pub(crate) fn grant_allows(self, selected: bool, ask: bool, full: bool) -> bool {
+        match self {
+            Self::ReadOnly => selected,
+            Self::Ask => ask,
+            Self::Full => full,
+        }
+    }
+}
+
+fn is_read_only(value: &PermissionSelection) -> bool {
+    *value == PermissionSelection::ReadOnly
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -15,6 +57,8 @@ pub(crate) struct Settings {
     pub profile_id: String,
     pub model: String,
     pub reasoning_selection: String,
+    #[serde(default, skip_serializing_if = "is_read_only")]
+    pub permission_mode: PermissionSelection,
 }
 
 fn uuid(value: &str) -> bool {
@@ -62,6 +106,30 @@ pub(crate) fn owner_seen(core: &str) {
 
 pub(crate) fn owner_ready(core: &str) -> bool {
     owner_heartbeat().lock().ok().is_some_and(|last| {
+        last.get(core)
+            .is_some_and(|time| time.elapsed() <= std::time::Duration::from_secs(30))
+    })
+}
+
+fn owner_mode_heartbeat(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static LAST: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    LAST.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn owner_mode_seen(core: &str) {
+    if let Ok(mut last) = owner_mode_heartbeat().lock() {
+        last.retain(|_, time| time.elapsed() <= std::time::Duration::from_secs(30));
+        if last.len() < 32 || last.contains_key(core) {
+            last.insert(core.to_owned(), std::time::Instant::now());
+        }
+    }
+}
+
+pub(crate) fn owner_mode_ready(core: &str) -> bool {
+    owner_mode_heartbeat().lock().ok().is_some_and(|last| {
         last.get(core)
             .is_some_and(|time| time.elapsed() <= std::time::Duration::from_secs(30))
     })
@@ -119,7 +187,7 @@ impl Settings {
 
     pub(crate) fn effective(&self) -> Value {
         json!({
-            "permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "permission_mode":self.permission_mode.as_str(),"isolation_mode":"shared_workspace",
             "provider":self.provider,"profile_id":self.profile_id,"model":self.model,
             "reasoning_selection":self.reasoning_selection,"route_policy":"verified_free_only",
             "route_id":self.route_id,"revision":self.revision
@@ -131,9 +199,53 @@ impl Settings {
             provider: Some(self.provider.clone()),
             profile_id: Some(self.profile_id.clone()),
             model: Some(self.model.clone()),
-            permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+            permission_mode: Some(self.permission_mode.core_mode()),
             ..Default::default()
         }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OwnerWritePolicyReceipt {
+    pub project_id: String,
+    pub project_version: i64,
+    pub identity_digest: String,
+    pub owner_policy_epoch: u64,
+    pub owner_policy_lineage: String,
+    pub owner_policy_digest: String,
+    pub permission_mode: PermissionSelection,
+    pub policy_revision: u64,
+    pub write_revision: u64,
+}
+
+impl OwnerWritePolicyReceipt {
+    pub(crate) fn valid(&self) -> bool {
+        self.permission_mode == PermissionSelection::Full
+            && self
+                .project_id
+                .strip_prefix("shell-project-")
+                .is_some_and(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                })
+            && self.project_version > 0
+            && self.project_version as u64 <= 9_007_199_254_740_991
+            && self.owner_policy_epoch > 0
+            && self.owner_policy_epoch <= 9_007_199_254_740_991
+            && self.policy_revision > 0
+            && self.policy_revision <= 9_007_199_254_740_991
+            && self.write_revision > 0
+            && self.write_revision <= 9_007_199_254_740_991
+            && [
+                self.identity_digest.as_str(),
+                self.owner_policy_digest.as_str(),
+            ]
+            .iter()
+            .all(|value| digest(value))
+            && uuid(&self.owner_policy_lineage)
     }
 }
 
@@ -146,6 +258,8 @@ pub(crate) struct Pin {
     // Internal only; never included in the public receipt or owner lease.
     pub route: String,
     pub route_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_write_policy: Option<OwnerWritePolicyReceipt>,
 }
 impl Pin {
     pub(crate) fn valid(&self) -> bool {
@@ -154,6 +268,9 @@ impl Pin {
             && !self.route.is_empty()
             && self.route.len() <= 128
             && digest(&self.route_identity)
+            && self.owner_write_policy.as_ref().is_none_or(|receipt| {
+                self.settings.permission_mode == PermissionSelection::Full && receipt.valid()
+            })
     }
     pub(crate) fn matches_goal(&self, goal_digest: &str) -> bool {
         self.settings
@@ -209,9 +326,12 @@ pub(crate) fn selected_origin(db: &Connection, chat: &str) -> rusqlite::Result<b
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Authority {
     pub route: crate::local_assistant_followup::Authority,
+    pub route_id: String,
     pub settings_digest: String,
     pub intent_digest: String,
     pub goal_digest: String,
+    pub permission_mode: PermissionSelection,
+    pub owner_write_policy: Option<OwnerWritePolicyReceipt>,
 }
 
 /// Exact durable selected receipt, active selected-task grant, current project
@@ -248,7 +368,16 @@ pub(crate) fn admitted_authority(
         .ok()?;
     let pin = Pin::decode(&raw).ok()?;
     if !pin.matches_goal(&goal_digest)
-        || !crate::IpcBridge::selected_seed_active_grant(db.connection(), &connection, revision)
+        || (pin.settings.permission_mode == PermissionSelection::Full
+            && pin.owner_write_policy.is_none())
+        || (pin.settings.permission_mode != PermissionSelection::Full
+            && pin.owner_write_policy.is_some())
+        || !crate::IpcBridge::selected_seed_active_grant(
+            db.connection(),
+            &connection,
+            revision,
+            pin.settings.permission_mode,
+        )
     {
         return None;
     }
@@ -274,6 +403,7 @@ pub(crate) fn admitted_authority(
         return None;
     }
     Some(Authority {
+        route_id: pin.settings.route_id.clone(),
         route: crate::local_assistant_followup::Authority {
             connection_id: connection,
             operation_id: operation,
@@ -286,6 +416,8 @@ pub(crate) fn admitted_authority(
         settings_digest: pin.settings_digest,
         intent_digest: pin.intent_digest,
         goal_digest,
+        permission_mode: pin.settings.permission_mode,
+        owner_write_policy: pin.owner_write_policy,
     })
 }
 
@@ -316,8 +448,32 @@ mod tests {
             profile_id: "rout".into(),
             model: "qwen/qwen4-35b".into(),
             reasoning_selection: "core_default".into(),
+            permission_mode: PermissionSelection::ReadOnly,
         }
     }
+    #[test]
+    fn owner_write_policy_receipt_requires_full_mode_and_exact_bounded_fields() {
+        let mut receipt = OwnerWritePolicyReceipt {
+            project_id:
+                "shell-project-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    .into(),
+            project_version: 1,
+            identity_digest: "a".repeat(64),
+            owner_policy_epoch: 2,
+            owner_policy_lineage: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+            owner_policy_digest: "c".repeat(64),
+            permission_mode: PermissionSelection::Full,
+            policy_revision: 3,
+            write_revision: 4,
+        };
+        assert!(receipt.valid());
+        receipt.permission_mode = PermissionSelection::Ask;
+        assert!(!receipt.valid());
+        receipt.permission_mode = PermissionSelection::Full;
+        receipt.owner_policy_lineage = "not-a-uuid".into();
+        assert!(!receipt.valid());
+    }
+
     #[test]
     fn selected_seed_namespace_cannot_be_interpreted_as_legacy() {
         let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -340,6 +496,21 @@ mod tests {
             br#"{"route_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","revision":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","provider":"openai_compatible","profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"}"#,
         );
         assert_eq!(same, expected);
+        let mut ask = s.clone();
+        ask.permission_mode = PermissionSelection::Ask;
+        assert_ne!(ask.settings_digest().unwrap(), same);
+        assert_eq!(ask.effective()["permission_mode"], "ask");
+        assert_eq!(
+            ask.binding().permission_mode,
+            Some(evohime_permissions::PermissionMode::Ask)
+        );
+        let mut full = s.clone();
+        full.permission_mode = PermissionSelection::Full;
+        assert_eq!(full.effective()["permission_mode"], "full");
+        assert_eq!(
+            full.binding().permission_mode,
+            Some(evohime_permissions::PermissionMode::Allow)
+        );
         assert_ne!(
             s.signed_intent_digest("first").unwrap(),
             s.signed_intent_digest("second").unwrap()
@@ -368,6 +539,7 @@ mod tests {
             settings: s,
             route: "internal-test-route".into(),
             route_identity: "a".repeat(64),
+            owner_write_policy: None,
         };
         assert!(pin.matches_goal(&crate::sha256_hex(b"goal")));
         assert!(!pin.matches_goal(&crate::sha256_hex(b"other")));

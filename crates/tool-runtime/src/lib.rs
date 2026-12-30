@@ -26,6 +26,8 @@ pub mod manifest;
 pub mod mcp_server_registry;
 /// Network access capability and host allow-list controls.
 pub mod network_capability;
+/// Closed owner-authorized existing-file effect worker.
+pub mod owner_file_effect;
 mod project_validation_policy;
 mod registry;
 /// Workspace file operations guarded against revision races.
@@ -75,10 +77,11 @@ pub use manifest::{
 };
 /// Registry, tool context, preflight, and result contracts.
 pub use registry::{
-    local_assistant_read_only_tool_allowed, ApprovalRequired, LocalAssistantReadOnlyGuard,
-    ToolContext, ToolDefinition, ToolError, ToolPreflightDecision, ToolProgress, ToolRegistry,
-    ToolResult, BUILTIN_TOOL_COUNT, BUILTIN_TOOL_VERSION, DEFAULT_TOOL_RESULT_BYTES,
-    LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS,
+    local_assistant_read_only_tool_allowed, local_assistant_scoped_write_project_policy_allows,
+    local_assistant_scoped_write_tool_allowed, ApprovalRequired, LocalAssistantReadOnlyGuard,
+    LocalAssistantScopedWriteGuard, ToolContext, ToolDefinition, ToolError, ToolPreflightDecision,
+    ToolProgress, ToolRegistry, ToolResult, BUILTIN_TOOL_COUNT, BUILTIN_TOOL_VERSION,
+    DEFAULT_TOOL_RESULT_BYTES, LOCAL_ASSISTANT_READ_ONLY_TOOL_IDS,
 };
 /// Tool risk classification API.
 pub use risk::{classify_call_risk, ToolRiskLevel};

@@ -1046,10 +1046,21 @@ impl<'a> ReceiptRuntime<'a> {
         if !valid_recovery_code(code) {
             return Err(RuntimeError::Code("schema_violation"));
         }
-        let changed = self.connection.execute("UPDATE receipt_actions SET state='pending_recovery',recovery_code=?2 WHERE action_id=?1 AND dispatch_state IN ('started','returned')", params![action_id.to_string(), code])?;
-        if changed == 1 {
-            self.connection.execute("INSERT INTO receipt_runtime_metrics(metric,value) VALUES('pending_recovery_count',1) ON CONFLICT(metric) DO UPDATE SET value=value+1", [])?;
+        let tx = self.connection.unchecked_transaction()?;
+        let changed = tx.execute("UPDATE receipt_actions SET state='pending_recovery',recovery_code=?2 WHERE action_id=?1 AND dispatch_state IN ('started','returned')", params![action_id.to_string(), code])?;
+        if changed != 1 {
+            return Err(RuntimeError::Code("state_conflict"));
         }
+        tx.execute("INSERT INTO receipt_runtime_metrics(metric,value) VALUES('pending_recovery_count',1) ON CONFLICT(metric) DO UPDATE SET value=value+1", [])?;
+        let persisted: (String, String) = tx.query_row(
+            "SELECT state,recovery_code FROM receipt_actions WHERE action_id=?1",
+            [action_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if persisted != ("pending_recovery".to_owned(), code.to_owned()) {
+            return Err(RuntimeError::Code("state_conflict"));
+        }
+        tx.commit()?;
         Ok(())
     }
 

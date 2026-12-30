@@ -24,7 +24,8 @@ export { HIVE_SYSTEM_CHAT_ID }
 
 import { normalizeWorkspacePath, shellProjectId } from './workspace-store'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
-import { parseSelectedOrdinaryReservation, selectedOrdinarySession, type SelectedOrdinaryReservation } from './selected-ordinary-seed'
+import { parseSelectedOrdinaryModeV2Reservation, parseSelectedOrdinaryReservation, selectedOrdinaryModeV2Session, selectedOrdinarySession,
+  type OwnerWritePolicyReceipt, type SelectedOrdinaryModeV2Reservation, type SelectedOrdinaryReservation } from './selected-ordinary-seed'
 
 /**
  * Conversations of the shell, grouped by workspace.
@@ -50,6 +51,18 @@ interface StoredDocument {
   readonly signedOrdinaryLineages?: readonly SignedOrdinaryLineage[]
   /** Main-private reservation evidence, never authority for legacy lifecycle or followup. */
   readonly selectedOrdinaryReservations?: readonly SelectedSeedReservation[]
+  /** Main-private v2 receipt; kept separate so legacy read-only markers stay unchanged. */
+  readonly selectedOrdinaryModeV2Reservations?: readonly SelectedModeV2SeedReservation[]
+  /** Main-private reconciliation keys only; never stores bearer leases. */
+  readonly ownerEffectReceipts?: readonly OwnerEffectReceipt[]
+}
+export interface OwnerRoutePin {readonly owner_route:string;readonly owner_route_identity:string}
+export type OwnerAdmissionOutcome='admitted'|'rejected'|'unknown'|{readonly outcome:'admitted';readonly ownerRoutePin:OwnerRoutePin}
+type OwnerEffectAuthority=DisposableOrdinarySeedTarget&SelectedOrdinaryModeV2Reservation&{
+  readonly operationId:string;readonly ownerWritePolicy:OwnerWritePolicyReceipt;readonly ownerRoutePin:OwnerRoutePin
+}
+interface OwnerEffectReceipt extends OwnerEffectAuthority {
+  readonly effectId:string;readonly requestDigest:string;readonly coreInstanceId:string
 }
 
 /** Exact admission receipt authority supplied only by the trusted owner lease. */
@@ -72,6 +85,7 @@ interface DisposableOrdinarySeed extends DisposableOrdinarySeedTarget {
   readonly archived: boolean
 }
 type SelectedSeedReservation = DisposableOrdinarySeedTarget & SelectedOrdinaryReservation
+type SelectedModeV2SeedReservation = DisposableOrdinarySeedTarget & SelectedOrdinaryModeV2Reservation & { readonly operationId: string; readonly ownerWritePolicy?: OwnerWritePolicyReceipt; readonly ownerRoutePin?: OwnerRoutePin }
 interface SignedOrdinaryLineage { readonly seed:DisposableOrdinarySeed; readonly chatDigest:string }
 interface DisposableDeletionTombstone extends DisposableOrdinarySeed { readonly operationId:string; readonly deletionGeneration:string }
 const MAX_DELETION_TOMBSTONES=4096
@@ -163,6 +177,74 @@ function exactSelectedSeed(seed: SelectedSeedReservation, chat: ChatRecord): boo
     && !!session && Object.keys(session).length === Object.keys(expected).length
     && session.provider === expected.provider && session.profileId === expected.profileId && session.model === expected.model
     && session.permissionMode === expected.permissionMode && session.isolationMode === expected.isolationMode
+}
+
+function privateSelectedModeV2Seed(value: unknown): SelectedModeV2SeedReservation | null {
+  if (!validOrdinaryTarget(value,true)) return null
+  const x = value as unknown as Record<string, unknown>
+  const selection = parseSelectedOrdinaryModeV2Reservation(x.settings,x.settingsDigest)
+  if (!selection) return null
+  if (typeof x.operationId !== 'string' || !OWNER_UUID.test(x.operationId)) return null
+  const expectedKeys = selection.settings.permission_mode === 'full' ? 14+(Object.hasOwn(x,'ownerRoutePin')?1:0) : 13
+  if (Object.keys(x).length !== expectedKeys) return null
+  let ownerWritePolicy: OwnerWritePolicyReceipt | undefined
+  let ownerRoutePin: OwnerRoutePin | undefined
+  if (selection.settings.permission_mode === 'full') {
+    const policy = x.ownerWritePolicy
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return null
+    const p = policy as Record<string, unknown>
+    if (Object.keys(p).length !== 9 || p.project_id!==x.projectId||p.project_version!==x.projectVersion
+      ||p.identity_digest!==x.identityDigest||!positive(p.owner_policy_epoch)
+      ||typeof p.owner_policy_lineage!=='string'||!/^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(p.owner_policy_lineage)
+      ||typeof p.owner_policy_digest!=='string'||!OWNER_DIGEST.test(p.owner_policy_digest)||p.permission_mode!=='full'
+      ||!positive(p.policy_revision)||!positive(p.write_revision)) return null
+    ownerWritePolicy = p as unknown as OwnerWritePolicyReceipt
+    if(Object.hasOwn(x,'ownerRoutePin')) {
+      const route=x.ownerRoutePin
+      if(!route||typeof route!=='object'||Array.isArray(route))return null
+      const pin=route as Record<string,unknown>
+      if(Object.keys(pin).length!==2||typeof pin.owner_route!=='string'||!pin.owner_route||pin.owner_route.length>128
+        ||typeof pin.owner_route_identity!=='string'||!OWNER_DIGEST.test(pin.owner_route_identity))return null
+      ownerRoutePin={owner_route:pin.owner_route,owner_route_identity:pin.owner_route_identity}
+    }
+  } else if (Object.hasOwn(x,'ownerWritePolicy')||Object.hasOwn(x,'ownerRoutePin')) return null
+  return {...value,...selection,...(ownerWritePolicy ? {ownerWritePolicy} : {}),...(ownerRoutePin?{ownerRoutePin}:{})} as SelectedModeV2SeedReservation
+}
+
+function privateOwnerEffectReceipt(value:unknown):OwnerEffectReceipt|null {
+  if(!value||typeof value!=='object'||Array.isArray(value))return null
+  const x=value as Record<string,unknown>
+  if(Object.keys(x).length!==18||typeof x.effectId!=='string'||!OWNER_UUID.test(x.effectId)
+    ||typeof x.requestDigest!=='string'||!OWNER_DIGEST.test(x.requestDigest)
+    ||typeof x.coreInstanceId!=='string'||!x.coreInstanceId||x.coreInstanceId.length>128)return null
+  const {effectId,requestDigest,coreInstanceId,...authority}=x
+  const selected=privateSelectedModeV2Seed(authority)
+  if(!selected||selected.settings.permission_mode!=='full'||!selected.ownerWritePolicy||!selected.ownerRoutePin)return null
+  return {...selected,effectId,requestDigest,coreInstanceId} as OwnerEffectReceipt
+}
+
+function exactSelectedModeV2Seed(seed: SelectedModeV2SeedReservation, chat: ChatRecord): boolean {
+  const message = chat.messages[0]
+  const expected = selectedOrdinaryModeV2Session(seed.settings)
+  return chat.id === seed.chatId && samePath(chat.workspacePath,seed.workspacePath)
+    && !chat.archived && !chat.automationScheduleId && !chat.automationRunId
+    && chat.taskIds.length === 1 && chat.taskIds[0] === seed.taskId
+    && chat.messages.length === 1 && message?.taskId === seed.taskId && message.clientMessageId === seed.clientMessageId
+    && createHash('sha256').update(message.prompt,'utf8').digest('hex') === seed.promptDigest
+    && !!chat.session && Object.keys(chat.session).length === Object.keys(expected).length
+    && chat.session.provider === expected.provider && chat.session.profileId === expected.profileId
+    && chat.session.model === expected.model && chat.session.permissionMode === undefined
+    && chat.session.isolationMode === expected.isolationMode && chat.session.reasoningEffort === expected.reasoningEffort
+    && (seed.settings.permission_mode === 'full' ? !!seed.ownerWritePolicy : seed.ownerWritePolicy === undefined)
+}
+
+function sameOwnerEffectAuthority(a:SelectedModeV2SeedReservation,b:OwnerEffectAuthority):boolean {
+  return a.connectionId===b.connectionId&&a.grantRevision===b.grantRevision&&a.projectId===b.projectId
+    &&a.projectVersion===b.projectVersion&&a.identityDigest===b.identityDigest&&a.promptDigest===b.promptDigest
+    &&a.chatId===b.chatId&&a.taskId===b.taskId&&a.clientMessageId===b.clientMessageId&&a.workspacePath===b.workspacePath
+    &&a.operationId===b.operationId&&a.settingsDigest===b.settingsDigest&&JSON.stringify(a.settings)===JSON.stringify(b.settings)
+    &&!!a.ownerWritePolicy&&Object.keys(b.ownerWritePolicy).every(key=>a.ownerWritePolicy?.[key as keyof OwnerWritePolicyReceipt]===b.ownerWritePolicy[key as keyof OwnerWritePolicyReceipt])
+    &&a.ownerRoutePin?.owner_route===b.ownerRoutePin.owner_route&&a.ownerRoutePin?.owner_route_identity===b.ownerRoutePin.owner_route_identity
 }
 
 function privateSeed(value: unknown): DisposableOrdinarySeed | null {
@@ -389,19 +471,26 @@ export class ChatStore {
    */
   async withOrdinaryReservation(
     seed: DelegatedChatSeed,
-    acknowledge: () => Promise<'admitted' | 'rejected' | 'unknown'>,
+    acknowledge: () => Promise<OwnerAdmissionOutcome>,
     authority?: OrdinarySeedAuthority,
-    selected?: SelectedOrdinaryReservation
+    selected?: SelectedOrdinaryReservation,
+    selectedModeV2?: SelectedOrdinaryModeV2Reservation & {readonly operationId:string},
+    ownerWritePolicy?: OwnerWritePolicyReceipt
   ): Promise<'admitted' | 'rejected' | 'unknown' | 'chat_capacity' | 'reservation_failed'> {
     const { chatId, taskId, clientMessageId, prompt } = seed
     const workspacePath = normalizeChatWorkspacePath(seed.workspacePath)
-    if (!workspacePath || (selected ? !ownerId(chatId,'local-assistant-chat-') : !/^local-assistant-chat-[0-9a-f-]{36}$/.test(chatId))
-      || taskId !== chatId.replace('local-assistant-chat-', selected ? 'local-assistant-task-selected-' : 'local-assistant-task-')
-      || clientMessageId !== chatId.replace('local-assistant-chat-', selected ? 'local-assistant-message-selected-' : 'local-assistant-message-')
+    const selectedTask = !!selected || !!selectedModeV2
+    if (!workspacePath || (selectedTask ? !ownerId(chatId,'local-assistant-chat-') : !/^local-assistant-chat-[0-9a-f-]{36}$/.test(chatId))
+      || taskId !== chatId.replace('local-assistant-chat-', selectedTask ? 'local-assistant-task-selected-' : 'local-assistant-task-')
+      || clientMessageId !== chatId.replace('local-assistant-chat-', selectedTask ? 'local-assistant-message-selected-' : 'local-assistant-message-')
       || !prompt.trim() || prompt.length > MAX_PROMPT_CHARS || prompt.includes('\0')) return 'reservation_failed'
+    if (selected && selectedModeV2) return 'reservation_failed'
     const selectedMarker = selected && authority
       ? privateSelectedSeed({...authority,chatId,taskId,clientMessageId,workspacePath,...selected}) : null
     if (selected && !selectedMarker) return 'reservation_failed'
+    const selectedModeV2Marker = selectedModeV2 && authority
+      ? privateSelectedModeV2Seed({...authority,chatId,taskId,clientMessageId,workspacePath,...selectedModeV2,...(ownerWritePolicy ? {ownerWritePolicy} : {})}) : null
+    if (selectedModeV2 && (!selectedModeV2Marker || (selectedModeV2.settings.permission_mode === 'full') !== !!ownerWritePolicy)) return 'reservation_failed'
     return this.mutate(async () => {
       const doc=await this.read()
       const current=doc.chats
@@ -413,12 +502,25 @@ export class ChatStore {
       const chat: ChatRecord = {
         id: chatId, workspacePath, title: titleFromPrompt(prompt), createdMs: atMs, updatedMs: atMs,
         taskIds: [taskId], messages: [{ taskId, clientMessageId, prompt, atMs }],
-        workbenchPresentation: DEFAULT_WORKBENCH, session: selectedMarker ? selectedOrdinarySession(selectedMarker.settings) : { permissionMode: 'read_only' }
+        workbenchPresentation: DEFAULT_WORKBENCH, session: selectedModeV2Marker ? selectedOrdinaryModeV2Session(selectedModeV2Marker.settings)
+          : selectedMarker ? selectedOrdinarySession(selectedMarker.settings) : { permissionMode: 'read_only' }
       }
       if (selectedMarker && !exactSelectedSeed(selectedMarker,chat)) return 'reservation_failed'
-      await this.write({ chats: [chat, ...current] }, [], undefined, undefined, undefined, selectedMarker ?? undefined)
+      if (selectedModeV2Marker && !exactSelectedModeV2Seed(selectedModeV2Marker,chat)) return 'reservation_failed'
+      await this.write({ chats: [chat, ...current] }, [], undefined, undefined, undefined, selectedMarker ?? undefined, selectedModeV2Marker ?? undefined)
       let outcome: 'admitted' | 'rejected' | 'unknown'
-      try { outcome = await acknowledge() } catch { outcome = 'unknown' }
+      try {
+        const ack=await acknowledge()
+        outcome=typeof ack==='string'?ack:ack.outcome
+        if(selectedModeV2Marker?.settings.permission_mode==='full'&&outcome==='admitted') {
+          if(typeof ack==='string')return 'unknown'
+          const confirmed=privateSelectedModeV2Seed({...selectedModeV2Marker,ownerRoutePin:ack.ownerRoutePin})
+          if(!confirmed?.ownerRoutePin)return 'unknown'
+          // Pin only after an exact acknowledged owner admission, still under the chat mutation queue.
+          try {await this.write({chats:[chat,...current]},[],undefined,undefined,undefined,undefined,confirmed)}
+          catch {return 'unknown'}
+        }
+      } catch { outcome = 'unknown' }
       if (outcome === 'rejected') await this.write({ chats: current })
       if (outcome === 'admitted' && authority && !selectedMarker) {
         const disposable = {...authority, chatId, taskId, clientMessageId, workspacePath, createdMs:atMs, archived:false}
@@ -525,7 +627,8 @@ export class ChatStore {
         throw new ChatStoreError('write-failed','Archived ordinary chat.')
       }
       if (document.disposableOrdinarySeeds?.some(seed=>ids.includes(seed.chatId))||document.signedOrdinaryLineages?.some(l=>ids.includes(l.seed.chatId))
-        || document.selectedOrdinaryReservations?.some(seed=>ids.includes(seed.chatId))) {
+        || document.selectedOrdinaryReservations?.some(seed=>ids.includes(seed.chatId))
+        || document.selectedOrdinaryModeV2Reservations?.some(seed=>ids.includes(seed.chatId))) {
         await this.write({chats:document.chats},ids)
       }
       return dispatch()
@@ -568,6 +671,45 @@ export class ChatStore {
       }
       await this.write({ chats: [hiveChat, ...current] })
       return hiveChat
+    })
+  }
+
+  /** Main-private authority snapshot for owner effect reconciliation. The
+   * public ChatRecord never carries this grant or policy receipt. */
+  async ownerEffectAuthorities(): Promise<readonly OwnerEffectAuthority[]> {
+    const document=await this.read()
+    return (document.selectedOrdinaryModeV2Reservations??[])
+      .filter((seed):seed is OwnerEffectAuthority=>seed.settings.permission_mode==='full'&&!!seed.ownerWritePolicy&&!!seed.ownerRoutePin
+        && document.chats.filter(chat=>exactSelectedModeV2Seed(seed,chat)).length===1)
+  }
+
+  async ownerEffectReceipts():Promise<readonly OwnerEffectReceipt[]> {
+    const document=await this.read()
+    return document.ownerEffectReceipts??[]
+  }
+
+  async rememberOwnerEffectReceipt(receipt:OwnerEffectReceipt):Promise<boolean> {
+    const parsed=privateOwnerEffectReceipt(receipt)
+    if(!parsed)return false
+    return await this.mutate(async()=>{
+      const document=await this.read()
+      const marker=document.selectedOrdinaryModeV2Reservations?.find(seed=>seed.chatId===parsed.chatId)
+      const chat=document.chats.find(row=>row.id===parsed.chatId)
+      if(!marker||!chat||!exactSelectedModeV2Seed(marker,chat)||!sameOwnerEffectAuthority(marker,parsed))return false
+      const rows=document.ownerEffectReceipts??[]
+      const existing=rows.find(row=>row.effectId===parsed.effectId)
+      if(existing)return existing.requestDigest===parsed.requestDigest&&sameOwnerEffectAuthority(existing,parsed)
+      if(rows.length>=256)return false
+      await this.write({...document,ownerEffectReceipts:[...rows,parsed]})
+      const persisted=this.cached?.ownerEffectReceipts?.find(row=>row.effectId===parsed.effectId)
+      return !!persisted&&persisted.requestDigest===parsed.requestDigest&&sameOwnerEffectAuthority(persisted,parsed)
+    })
+  }
+
+  async forgetOwnerEffectReceipt(effectId:string):Promise<void> {
+    await this.mutate(async()=>{
+      const document=await this.read()
+      await this.write({...document,ownerEffectReceipts:(document.ownerEffectReceipts??[]).filter(row=>row.effectId!==effectId)})
     })
   }
 
@@ -902,7 +1044,14 @@ export class ChatStore {
 
   async saveSessionSettings(chatId: string, value: ChatSessionSettings): Promise<ChatRecord | null> {
     return this.mutate(async () => {
-      const current = (await this.read()).chats
+      const document = await this.read()
+      // Owner admitted chats derive access from the private Core receipt. A
+      // renderer session write would otherwise retire that receipt and forge
+      // the public permission label.
+      if (ownerOrdinaryChatIds(chatId).length > 0
+        || document.selectedOrdinaryReservations?.some(seed=>seed.chatId===chatId)
+        || document.selectedOrdinaryModeV2Reservations?.some(seed=>seed.chatId===chatId)) return null
+      const current = document.chats
       const existing = current.find((item) => item.id === chatId)
       if (!existing) return null
       const session = normalizeSessionSettings(value)
@@ -1037,7 +1186,18 @@ export class ChatStore {
     const selectedRows = rawSelected.map(privateSelectedSeed).filter((seed):seed is SelectedSeedReservation => seed !== null)
     const selected = selectedRows.filter(seed => selectedRows.filter(other => other.chatId === seed.chatId).length === 1
       && merged.filter(chat => exactSelectedSeed(seed,chat)).length === 1)
-    return {chats:merged,...(selected.length?{selectedOrdinaryReservations:selected}:{}),...(uniqueLineages.length?{signedOrdinaryLineages:uniqueLineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(unique.length?{disposableDeletionTombstones:unique}:{})}
+    const rawModeV2 = parsedDocument.version === STORE_VERSION && Array.isArray(parsedDocument.selectedOrdinaryModeV2Reservations)
+      && parsedDocument.selectedOrdinaryModeV2Reservations.length <= list.length ? parsedDocument.selectedOrdinaryModeV2Reservations : []
+    const modeV2Rows = rawModeV2.map(privateSelectedModeV2Seed).filter((seed):seed is SelectedModeV2SeedReservation => seed !== null)
+    const modeV2 = modeV2Rows.filter(seed => modeV2Rows.filter(other => other.chatId === seed.chatId).length === 1
+      && merged.filter(chat => exactSelectedModeV2Seed(seed,chat)).length === 1)
+    const rawEffectReceipts=parsedDocument.version===STORE_VERSION&&Array.isArray(parsedDocument.ownerEffectReceipts)
+      &&parsedDocument.ownerEffectReceipts.length<=256?parsedDocument.ownerEffectReceipts:[]
+    const effectRows=rawEffectReceipts.map(privateOwnerEffectReceipt).filter((item):item is OwnerEffectReceipt=>item!==null)
+    const ownerEffectReceipts=effectRows.filter(item=>effectRows.filter(other=>other.effectId===item.effectId).length===1)
+    return {chats:merged,...(selected.length?{selectedOrdinaryReservations:selected}:{}),...(modeV2.length?{selectedOrdinaryModeV2Reservations:modeV2}:{}),
+      ...(ownerEffectReceipts.length?{ownerEffectReceipts}:{}),
+      ...(uniqueLineages.length?{signedOrdinaryLineages:uniqueLineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(unique.length?{disposableDeletionTombstones:unique}:{})}
   }
 
   private async readWorkbenchPresentations(): Promise<Record<string, WorkbenchPresentation> | null> {
@@ -1072,7 +1232,8 @@ export class ChatStore {
     }
   }
 
-  private write(document: StoredDocument, retired: readonly string[] = [], added?: DisposableOrdinarySeed, deleted?:DisposableDeletionTombstone,lineage?:SignedOrdinaryLineage, selected?:SelectedSeedReservation): Promise<void> {
+  private write(document: StoredDocument, retired: readonly string[] = [], added?: DisposableOrdinarySeed, deleted?:DisposableDeletionTombstone,
+    lineage?:SignedOrdinaryLineage, selected?:SelectedSeedReservation, selectedModeV2?:SelectedModeV2SeedReservation): Promise<void> {
     // Publish the new snapshot only after the atomic replacement succeeds.
     // A rejected write must not make an unsaved mutation visible to later reads.
     const operation = this.writeQueue.then(async () => {
@@ -1086,7 +1247,13 @@ export class ChatStore {
       const lineages=[...(this.cached?.signedOrdinaryLineages??[]).filter(l=>!retired.includes(l.seed.chatId)&&l.seed.chatId!==lineage?.seed.chatId),...(lineage?[lineage]:[])].filter(l=>document.chats.filter(c=>exactSignedLineage(l,c)).length===1)
       const selectedReservations=[...(this.cached?.selectedOrdinaryReservations??[]).filter(seed=>!retired.includes(seed.chatId)&&seed.chatId!==selected?.chatId),
         ...(selected?[selected]:[])].filter(seed=>document.chats.filter(chat=>exactSelectedSeed(seed,chat)).length===1)
-      const normalized:StoredDocument={chats:document.chats,...(selectedReservations.length?{selectedOrdinaryReservations:selectedReservations}:{}),...(lineages.length?{signedOrdinaryLineages:lineages}:{}),...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(tombstones.length?{disposableDeletionTombstones:tombstones}:{})}
+      const selectedModeV2Reservations=[...(this.cached?.selectedOrdinaryModeV2Reservations??[]).filter(seed=>!retired.includes(seed.chatId)&&seed.chatId!==selectedModeV2?.chatId),
+        ...(selectedModeV2?[selectedModeV2]:[])].filter(seed=>document.chats.filter(chat=>exactSelectedModeV2Seed(seed,chat)).length===1)
+      const ownerEffectReceipts=document.ownerEffectReceipts??this.cached?.ownerEffectReceipts??[]
+      const normalized:StoredDocument={chats:document.chats,...(selectedReservations.length?{selectedOrdinaryReservations:selectedReservations}:{}),
+        ...(selectedModeV2Reservations.length?{selectedOrdinaryModeV2Reservations:selectedModeV2Reservations}:{}),
+        ...(ownerEffectReceipts.length?{ownerEffectReceipts}:{}),...(lineages.length?{signedOrdinaryLineages:lineages}:{}),
+        ...(valid.length?{disposableOrdinarySeeds:valid}:{}),...(tombstones.length?{disposableDeletionTombstones:tombstones}:{})}
       await this.writeOnce(normalized)
       this.cached = normalized
     })

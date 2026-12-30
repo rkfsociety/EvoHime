@@ -124,6 +124,7 @@ export interface PipeClientEvents {
   'project-specialists-result': [string]
   'antigravity-metadata-result': [string]
   'owner-project-create-result': [string]
+  'owner-effect-result': [string]
 }
 
 export class CorePipeClient extends EventEmitter<PipeClientEvents> {
@@ -160,6 +161,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   private initialCoreRetryDeadline = 0
   private coreInstanceId = ''
   private sessionEpoch = 0
+  private ownerSocketGeneration = 0
   private stopped = true
   private writable = true
   private reconnectTimer: NodeJS.Timeout | null = null
@@ -223,6 +225,17 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
       availability: this.availability,
       reconnectAttempts: this.reconnectAttempts
     }
+  }
+
+  /** Per-socket authenticated generation for correlated owner lease replies. */
+  get ownerSessionGeneration(): string {
+    return this.authenticated && this.connection === 'connected' && this.ownerSocketGeneration > 0
+      ? String(this.ownerSocketGeneration) : ''
+  }
+
+  /** Current authenticated Core instance identity for lease correlation. */
+  get ownerCoreInstanceId():string {
+    return this.authenticated&&this.connection==='connected'&&this.coreInstanceId.length>0?this.coreInstanceId:''
   }
 
   start(): void {
@@ -451,6 +464,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
       return
     }
     this.socket = socket
+    this.ownerSocketGeneration += 1
     this.writable = true
 
     const connectTimer = setTimeout(() => {
@@ -617,6 +631,22 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
         && Number(event.sequenceId ?? 0) === 0) {
         const payload = decodePayload(event.payload)
         if (Buffer.byteLength(payload, 'utf8') <= 512 * 1024) this.emit('project-specialists-result', payload)
+      }
+      return
+    }
+    // Owner write/effect replies contain paths, policy receipts, and exact
+    // effect bindings. Deliver only to connected main-process listeners; never
+    // place them in replay, general core-event subscribers, logs, or renderer.
+    if (event.eventType === 'local_assistant_owner_effect.result') {
+      if (this.isEpochChanged(event)) {
+        this.onEpochChanged(event)
+        return
+      }
+      if (this.authenticated && this.connection === 'connected' && this.coreInstanceId.length > 0 && this.sessionEpoch > 0
+        && event.coreInstanceId === this.coreInstanceId && Number(event.sessionEpoch ?? 0) === this.sessionEpoch
+        && Number(event.sequenceId ?? 0) === 0) {
+        const payload = decodePayload(event.payload)
+        if (Buffer.byteLength(payload, 'utf8') <= 128 * 1024) this.emit('owner-effect-result', payload)
       }
       return
     }
@@ -948,6 +978,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
 
   private destroySocket(): void {
     this.authenticated = false
+    this.ownerSocketGeneration += 1
     const socket = this.socket
     this.socket = null
     // A pending flag from the dead connection must never block catch-up on

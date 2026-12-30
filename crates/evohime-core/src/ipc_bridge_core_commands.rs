@@ -1131,7 +1131,7 @@ impl IpcBridge {
     /// The bridge receives a process identity and initializes empty approval,
     /// tool, routing, and ambient state for later builder configuration.
     pub fn new(journal: EventJournal) -> Self {
-        let (core_instance_id, session_epoch) = runtime_identity();
+        let (core_instance_id, session_epoch) = runtime_identity(&journal);
         let receipt_keys = Self::manager_for(&journal);
         Self {
             journal,
@@ -1187,7 +1187,7 @@ impl IpcBridge {
     /// Coordinator events and journal sequence notifications then share the
     /// same Core-owned task state.
     pub fn with_coordinator(journal: EventJournal, coordinator: TaskCoordinator) -> Self {
-        let (core_instance_id, session_epoch) = runtime_identity();
+        let (core_instance_id, session_epoch) = runtime_identity(&journal);
         let receipt_keys = Self::manager_for(&journal);
         Self {
             journal,
@@ -1250,7 +1250,7 @@ impl IpcBridge {
         model_config: Option<ModelConfigSnapshot>,
         gateway_config: Option<ModelGatewayConfig>,
     ) -> Self {
-        let (core_instance_id, session_epoch) = runtime_identity();
+        let (core_instance_id, session_epoch) = runtime_identity(&journal);
         let receipt_keys = Self::manager_for(&journal);
         Self {
             journal,

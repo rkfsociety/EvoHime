@@ -2186,16 +2186,18 @@ export function TaskTimeline({
               </>}
             </div>
             <div className="composer__footer-end" aria-label={translate("Безопасность задачи")}>
-              <div className="composer__control-group composer__control-group--security composer__control-group--access" title={translate("Доступ")}>
-                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="lock" /></span>
-                <PermissionModePicker
-                  connection={connection}
-                  workspace={workspace}
-                  {...(assistantTaskLocked ? { lockedMode: 'read_only' as const } : {})}
-                  open={toolsMenuOpen}
-                  onOpenChange={setToolsMenuOpen}
-                />
-              </div>
+              {(!assistantTaskLocked || (chat?.id === chatId && chat.session?.permissionMode === 'read_only')) && (
+                <div className="composer__control-group composer__control-group--security composer__control-group--access" title={translate("Доступ")}>
+                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="lock" /></span>
+                  <PermissionModePicker
+                    connection={connection}
+                    workspace={workspace}
+                    {...(assistantTaskLocked ? { lockedMode: 'read_only' as const } : {})}
+                    open={toolsMenuOpen}
+                    onOpenChange={setToolsMenuOpen}
+                  />
+                </div>
+              )}
               {workspace !== null && chatId !== HIVE_SYSTEM_CHAT_ID ? (
                 <div className="composer__control-group composer__control-group--security composer__control-group--isolation" title={translate("Изоляция")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="git-branch" /></span>

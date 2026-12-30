@@ -324,6 +324,7 @@ impl ToolAgent {
     pub(super) async fn execute_tool_with_receipt(
         &self,
         context: &ToolContext,
+        local_assistant_task_id: Option<&str>,
         call_origin: (
             &str,
             Option<&evohime_local_storage::domains::receipts::ToolIntentRecord>,
@@ -520,9 +521,32 @@ impl ToolAgent {
                         .unwrap_or_else(Uuid::nil);
                     self.execute_tool_after_approval(
                         context,
+                        local_assistant_task_id,
+                        &scope,
                         name,
                         id,
+                        tool_call_id,
                         pending_image,
+                        input,
+                        cancellation,
+                    )
+                    .await
+                } else if local_assistant_task_id
+                    .is_some_and(crate::local_assistant_read_only::is_task)
+                    && matches!(name, "write" | "edit")
+                {
+                    let Some(request) = request.as_ref() else {
+                        return Err(evohime_tool_runtime::ToolError::Execution(
+                            "owner_effect_receipt_missing".into(),
+                        ));
+                    };
+                    self.execute_owner_file_effect(
+                        context,
+                        local_assistant_task_id.unwrap_or_default(),
+                        &scope,
+                        tool_call_id,
+                        request.action_id,
+                        name,
                         input,
                         cancellation,
                     )
@@ -534,9 +558,21 @@ impl ToolAgent {
                 if let Some(request) = request {
                     if matches!(
                         &result,
+                        Err(evohime_tool_runtime::ToolError::Execution(message))
+                            if message.starts_with("owner_effect_pending_recovery:")
+                    ) {
+                        if let Err(error) = self.receipt_pending(&request, "unknown").await {
+                            tracing::error!(action_id = %request.action_id, %error, "owner effect recovery receipt persistence failed");
+                        }
+                        return result;
+                    }
+                    if matches!(
+                        &result,
                         Err(evohime_tool_runtime::ToolError::NeedsApproval(_))
                     ) {
-                        self.receipt_pending(&request, "unknown").await;
+                        if let Err(error) = self.receipt_pending(&request, "unknown").await {
+                            tracing::error!(action_id = %request.action_id, %error, "receipt recovery marker persistence failed");
+                        }
                         return Err(evohime_tool_runtime::ToolError::Execution(
                             "receipt.policy_changed".into(),
                         ));
@@ -760,15 +796,284 @@ impl ToolAgent {
         }
     }
 
-    pub(super) async fn execute_tool_after_approval(
+    async fn bounded_owner_policy_pin(
         &self,
         context: &ToolContext,
         name: &str,
+        input: &serde_json::Value,
+        cancellation: &CancellationToken,
+    ) -> Result<evohime_permissions::PinnedPermissionPolicy, evohime_tool_runtime::ToolError> {
+        // Canonical subject resolution is synchronous filesystem work; keep it
+        // out of the caller's cancellation/timeout future. If the JoinHandle
+        // is dropped, an eventual returned read pin is dropped with its result.
+        let tools = self.tools.clone();
+        let context = context.clone();
+        let name = name.to_owned();
+        let input = input.clone();
+        let pin_worker = tokio::spawn(async move {
+            tools
+                .pin_local_assistant_hard_policy(&context, &name, &input)
+                .await
+        });
+        tokio::select! {
+            _ = cancellation.cancelled() => Err(evohime_tool_runtime::ToolError::Execution("cancelled_before_effect".into())),
+            result = tokio::time::timeout(std::time::Duration::from_secs(2), pin_worker) => {
+                result.map_err(|_| evohime_tool_runtime::ToolError::Execution("effect_busy".into()))?
+                    .map_err(|_| evohime_tool_runtime::ToolError::Execution("permission_policy_stale".into()))?
+            }
+        }
+    }
+
+    async fn execute_owner_file_effect(
+        &self,
+        context: &ToolContext,
+        task_id: &str,
+        receipt_scope: &str,
+        tool_call_id: &str,
         action_id: Uuid,
+        name: &str,
+        input: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        use evohime_tool_runtime::owner_file_effect::{OwnerFileEffect, OwnerFileEffectTerminal};
+
+        let journal = self.journal.as_ref().ok_or_else(|| {
+            evohime_tool_runtime::ToolError::Execution("owner_effect_journal_unavailable".into())
+        })?;
+        if action_id.is_nil() || task_id.is_empty() || cancellation.is_cancelled() {
+            return Err(evohime_tool_runtime::ToolError::Execution(
+                "owner_effect_receipt_invalid".into(),
+            ));
+        }
+        let chat_id = {
+            let db = tokio::select! {
+                _ = cancellation.cancelled() => return Err(evohime_tool_runtime::ToolError::Execution("cancelled_before_effect".into())),
+                result = tokio::time::timeout(std::time::Duration::from_secs(2), journal.database().lock()) => {
+                    result.map_err(|_| evohime_tool_runtime::ToolError::Execution("effect_busy".into()))?
+                }
+            };
+            let (count, chat_id): (i64, Option<String>) = db.connection().query_row(
+                "SELECT COUNT(*),MIN(chat_id) FROM local_assistant_chat_requests WHERE task_id=?1 AND state='admitted'",
+                [task_id],
+                |row| Ok((row.get(0)?,row.get(1)?)),
+            ).map_err(|_| evohime_tool_runtime::ToolError::Execution("local_assistant_chat_not_admitted".into()))?;
+            if count != 1 {
+                return Err(evohime_tool_runtime::ToolError::Execution(
+                    "local_assistant_chat_not_unique".into(),
+                ));
+            }
+            chat_id.ok_or_else(|| {
+                evohime_tool_runtime::ToolError::Execution(
+                    "local_assistant_chat_not_admitted".into(),
+                )
+            })?
+        };
+        // This worker only reads data and computes a proposed result. A dropped
+        // join handle cannot produce a file effect or hold an owner/policy pin.
+        let root = context.workspace_root.clone();
+        let context_for_prepare = context.clone();
+        let input_for_prepare = input.clone();
+        let name_for_prepare = name.to_owned();
+        let prepare_worker = tokio::task::spawn_blocking(move || {
+            if !evohime_tool_runtime::local_assistant_scoped_write_project_policy_allows(
+                &context_for_prepare,
+                &name_for_prepare,
+                &input_for_prepare,
+            ) {
+                return Err(
+                    evohime_tool_runtime::owner_file_effect::OwnerFileEffectError::Rejected(
+                        "project_policy_denied",
+                    ),
+                );
+            }
+            OwnerFileEffect::prepare(&root, &name_for_prepare, input_for_prepare)
+        });
+        let prepared = tokio::select! {
+            _ = cancellation.cancelled() => return Err(evohime_tool_runtime::ToolError::Execution("cancelled_before_effect".into())),
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), prepare_worker) => {
+                result.map_err(|_| evohime_tool_runtime::ToolError::Execution("owner_effect_prepare_timeout".into()))?
+                    .map_err(|_| evohime_tool_runtime::ToolError::Execution("owner_effect_prepare_worker_failed".into()))?
+                    .map_err(|error| evohime_tool_runtime::ToolError::Execution(error.to_string()))?
+            }
+        };
+        let binding = prepared.binding().clone();
+        let permission_policy = self
+            .bounded_owner_policy_pin(context, name, &input, &cancellation)
+            .await?;
+        if !crate::owner_effect_coordinator::permission_pin_matches(
+            &permission_policy,
+            &binding,
+            receipt_scope,
+        ) {
+            return Err(evohime_tool_runtime::ToolError::PermissionDenied(
+                evohime_permissions::Permission::FilesystemWrite,
+            ));
+        }
+        let permission_revision = permission_policy.revision();
+        let permission_subject = permission_policy.subject().to_owned();
+        // An owner roundtrip cannot indefinitely block a policy edit. The
+        // identical revision and subject are pinned again at consume; any
+        // policy change during attestation rejects the operation.
+        drop(permission_policy);
+        let effect_id = Uuid::new_v4().to_string();
+        let attempt_id = Uuid::new_v4().to_string();
+        let view = crate::owner_effect_coordinator::prepare(
+            journal,
+            &effect_id,
+            task_id,
+            &chat_id,
+            tool_call_id,
+            &action_id.to_string(),
+            &attempt_id,
+            &context.task_id.to_string(),
+            receipt_scope,
+            permission_revision,
+            &permission_subject,
+            &input,
+            &binding,
+        )
+        .await
+        .map_err(|error| evohime_tool_runtime::ToolError::Execution(error.into()))?;
+        let request_digest = view
+            .get("request_digest")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                evohime_tool_runtime::ToolError::Execution("owner_effect_digest_missing".into())
+            })?
+            .to_owned();
+        let (generation, lease) = match crate::owner_effect_coordinator::wait_for_owner_attestation(
+            journal,
+            &effect_id,
+            &request_digest,
+            &cancellation,
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = crate::owner_effect_coordinator::reject_before_effect(
+                    journal,
+                    &effect_id,
+                    &request_digest,
+                    error,
+                )
+                .await;
+                return Err(evohime_tool_runtime::ToolError::Execution(error.into()));
+            }
+        };
+        let permission_policy = match self
+            .bounded_owner_policy_pin(context, name, &input, &cancellation)
+            .await
+        {
+            Ok(pin) => pin,
+            Err(error) => {
+                let _ = crate::owner_effect_coordinator::reject_before_effect(
+                    journal,
+                    &effect_id,
+                    &request_digest,
+                    "permission_policy_stale",
+                )
+                .await;
+                return Err(error);
+            }
+        };
+        let permit = match crate::owner_effect_coordinator::consume(
+            journal,
+            &effect_id,
+            &request_digest,
+            &lease,
+            &generation,
+            &binding,
+            cancellation.clone(),
+            context.clone(),
+            input.clone(),
+            permission_policy,
+        )
+        .await
+        {
+            Ok(permit) => permit,
+            Err(error) => {
+                let _ = crate::owner_effect_coordinator::reject_before_effect(
+                    journal,
+                    &effect_id,
+                    &request_digest,
+                    error,
+                )
+                .await;
+                return Err(evohime_tool_runtime::ToolError::Execution(error.into()));
+            }
+        };
+        let worker = prepared.spawn(permit);
+        let terminal = match tokio::time::timeout(std::time::Duration::from_secs(35), worker).await
+        {
+            Ok(Ok(terminal)) => terminal,
+            Ok(Err(_)) | Err(_) => {
+                return Err(evohime_tool_runtime::ToolError::Execution(format!(
+                    "owner_effect_pending_recovery:{}:{effect_id}",
+                    action_id
+                )))
+            }
+        };
+        if !crate::owner_effect_coordinator::terminal_matches(
+            journal,
+            &effect_id,
+            &request_digest,
+            &terminal,
+        )
+        .await
+        {
+            return Err(evohime_tool_runtime::ToolError::Execution(format!(
+                "owner_effect_pending_recovery:{}:{effect_id}",
+                action_id
+            )));
+        }
+        match terminal {
+            OwnerFileEffectTerminal::Committed { new_hash, bytes } => {
+                Ok(evohime_tool_runtime::ToolResult {
+                    output: format!("{name}: owner-scoped file effect committed ({bytes} bytes)."),
+                    structured: serde_json::json!({"state":"committed","operation_id":effect_id,"tool_call_id":tool_call_id,"action_id":action_id.to_string(),"new_hash":new_hash,"bytes":bytes,"permission_mode":"full"}),
+                })
+            }
+            OwnerFileEffectTerminal::Rejected { code } => {
+                Err(evohime_tool_runtime::ToolError::Execution(code.into()))
+            }
+            OwnerFileEffectTerminal::Unknown { code: _ } => {
+                Err(evohime_tool_runtime::ToolError::Execution(format!(
+                    "owner_effect_pending_recovery:{}:{effect_id}",
+                    action_id
+                )))
+            }
+        }
+    }
+
+    pub(super) async fn execute_tool_after_approval(
+        &self,
+        context: &ToolContext,
+        local_assistant_task_id: Option<&str>,
+        receipt_scope: &str,
+        name: &str,
+        action_id: Uuid,
+        tool_call_id: &str,
         pending_image: &mut Option<evohime_model_gateway::providers::ChatImage>,
         mut input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if local_assistant_task_id.is_some_and(crate::local_assistant_read_only::is_task)
+            && matches!(name, "write" | "edit")
+        {
+            return self
+                .execute_owner_file_effect(
+                    context,
+                    local_assistant_task_id.unwrap_or_default(),
+                    receipt_scope,
+                    tool_call_id,
+                    action_id,
+                    name,
+                    input,
+                    cancellation,
+                )
+                .await;
+        }
         if matches!(name, "app_control" | "app_snapshot") {
             use evohime_tool_runtime::{ToolError, ToolResult};
             if action_id.is_nil() || context.agent_depth != 0 || cancellation.is_cancelled() {
@@ -1263,15 +1568,24 @@ impl ToolAgent {
         Some(terminal_receipt_hash)
     }
 
-    pub(super) async fn receipt_pending(&self, request: &ReceiptActionRequest, code: &str) {
+    pub(super) async fn receipt_pending(
+        &self,
+        request: &ReceiptActionRequest,
+        code: &str,
+    ) -> Result<(), &'static str> {
         let (Some(journal), Some(keys)) = (&self.journal, &self.receipt_keys) else {
-            return;
+            return Err("receipt_runtime_unavailable");
         };
-        let mut database = journal.database().lock().await;
+        let mut database =
+            tokio::time::timeout(std::time::Duration::from_secs(2), journal.database().lock())
+                .await
+                .map_err(|_| "receipt_recovery_persist_timeout")?;
         let signer = CoreReceiptSigner(Arc::clone(keys));
-        if let Ok(runtime) = ReceiptRuntime::new(database.connection_mut(), &signer) {
-            let _ = runtime.mark_pending_recovery(request.action_id, code);
-        }
+        let runtime = ReceiptRuntime::new(database.connection_mut(), &signer)
+            .map_err(|_| "receipt_runtime_unavailable")?;
+        runtime
+            .mark_pending_recovery(request.action_id, code)
+            .map_err(|_| "receipt_recovery_persist_failed")
     }
 
     pub(super) async fn receipt_sampling_decision(

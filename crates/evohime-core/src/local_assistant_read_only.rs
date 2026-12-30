@@ -6,6 +6,19 @@ pub(crate) fn is_task(task_id: &str) -> bool {
     task_id.starts_with("local-assistant-task-")
 }
 
+/// Whether this admitted task uses the historical read-only executor fence.
+/// The caller still performs `is_task` admission checks for every mode before
+/// this value is used to configure tools.
+pub(crate) fn is_read_only_task(task_id: &str, binding: Option<&crate::SessionBinding>) -> bool {
+    if crate::local_assistant_selected_seed::seed(task_id).is_some() {
+        return binding.is_none_or(|value| {
+            value.permission_mode != Some(evohime_permissions::PermissionMode::Allow)
+                && value.permission_mode != Some(evohime_permissions::PermissionMode::Ask)
+        });
+    }
+    is_task(task_id)
+}
+
 fn seed(task_id: &str) -> Option<&str> {
     let value = task_id.strip_prefix("local-assistant-task-")?;
     let parsed = uuid::Uuid::parse_str(value).ok()?;
@@ -60,8 +73,14 @@ pub(crate) fn binding_allowed_for_task(
 }
 fn selected_binding(binding: Option<&crate::SessionBinding>) -> bool {
     binding.is_some_and(|b| {
-        b.permission_mode == Some(evohime_permissions::PermissionMode::Deny)
-            && b.provider.as_deref() == Some("openai_compatible")
+        matches!(
+            b.permission_mode,
+            Some(
+                evohime_permissions::PermissionMode::Deny
+                    | evohime_permissions::PermissionMode::Ask
+                    | evohime_permissions::PermissionMode::Allow
+            )
+        ) && b.provider.as_deref() == Some("openai_compatible")
             && b.profile_id.as_deref() == Some("rout")
             && b.model.as_deref() == Some("qwen/qwen4-35b")
             && b.reasoning_effort.is_none()
@@ -81,6 +100,8 @@ pub(crate) struct PinnedAuthority {
     pub settings_digest: Option<String>,
     pub intent_digest: Option<String>,
     pub goal_digest: Option<String>,
+    pub permission_mode: Option<evohime_permissions::PermissionMode>,
+    pub owner_write_policy: Option<crate::local_assistant_selected_seed::OwnerWritePolicyReceipt>,
 }
 
 pub(crate) async fn pinned_authority(
@@ -97,6 +118,8 @@ pub(crate) async fn pinned_authority(
                 settings_digest: None,
                 intent_digest: None,
                 goal_digest: None,
+                permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+                owner_write_policy: None,
             });
     }
     let db = journal.database().lock().await;
@@ -111,7 +134,58 @@ pub(crate) async fn pinned_authority(
         settings_digest: Some(selected.settings_digest),
         intent_digest: Some(selected.intent_digest),
         goal_digest: Some(selected.goal_digest),
+        permission_mode: Some(selected.permission_mode.core_mode()),
+        owner_write_policy: selected.owner_write_policy,
     })
+}
+
+pub(crate) fn admitted_for_binding_now(
+    journal: &crate::EventJournal,
+    task_id: &str,
+    chat: &str,
+    workspace: &std::path::Path,
+    binding: Option<&crate::SessionBinding>,
+) -> bool {
+    if !binding_allowed_for_task(task_id, binding)
+        || crate::local_assistant_selected_seed::seed(task_id).is_none()
+    {
+        return false;
+    }
+    let Ok(db) = journal.database().try_lock() else {
+        return false;
+    };
+    let Some(authority) = crate::local_assistant_selected_seed::admitted_authority(
+        &db,
+        task_id,
+        chat,
+        &workspace.to_string_lossy(),
+    ) else {
+        return false;
+    };
+    if binding.and_then(|value| value.model.as_deref()) != Some(authority.route.model.as_str())
+        || binding.and_then(|value| value.permission_mode)
+            != Some(authority.permission_mode.core_mode())
+    {
+        return false;
+    }
+    match authority.permission_mode {
+        crate::local_assistant_selected_seed::PermissionSelection::Full => {
+            let Some(receipt) = authority.owner_write_policy.as_ref() else {
+                return false;
+            };
+            crate::local_assistant_selected_write_policy_receipt_matches(
+                &db,
+                &authority.route.connection_id,
+                authority.route.grant_revision,
+                receipt,
+                crate::task_memory::now_millis() as i64,
+            )
+        }
+        crate::local_assistant_selected_seed::PermissionSelection::Ask
+        | crate::local_assistant_selected_seed::PermissionSelection::ReadOnly => {
+            authority.owner_write_policy.is_none()
+        }
+    }
 }
 
 pub(crate) async fn admitted_for_binding(
@@ -125,11 +199,35 @@ pub(crate) async fn admitted_for_binding(
         return false;
     }
     if requires_pinned_gateway(task_id) {
-        return pinned_authority(journal, task_id, chat, workspace)
-            .await
-            .is_some_and(|authority| {
-                binding.and_then(|b| b.model.as_deref()) == Some(authority.route.model.as_str())
-            });
+        let Some(authority) = pinned_authority(journal, task_id, chat, workspace).await else {
+            return false;
+        };
+        let route_and_mode = binding.and_then(|b| b.model.as_deref())
+            == Some(authority.route.model.as_str())
+            && binding.and_then(|b| b.permission_mode) == authority.permission_mode;
+        if !route_and_mode {
+            return false;
+        }
+        return match authority.permission_mode {
+            Some(evohime_permissions::PermissionMode::Allow) => {
+                let Some(receipt) = authority.owner_write_policy.as_ref() else {
+                    return false;
+                };
+                let db = journal.database().lock().await;
+                crate::local_assistant_selected_write_policy_receipt_matches(
+                    &db,
+                    &authority.route.connection_id,
+                    authority.route.grant_revision,
+                    receipt,
+                    crate::task_memory::now_millis() as i64,
+                )
+            }
+            Some(evohime_permissions::PermissionMode::Ask)
+            | Some(evohime_permissions::PermissionMode::Deny) => {
+                authority.owner_write_policy.is_none()
+            }
+            None => false,
+        };
     }
     admitted(journal, task_id, chat, workspace).await
 }
@@ -316,7 +414,13 @@ mod tests {
         assert!(!binding_allowed_for_task(task, Some(&b)));
         b.model = Some("qwen/qwen4-35b".into());
         b.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
-        assert!(!binding_allowed_for_task(task, Some(&b)));
+        assert!(binding_allowed_for_task(task, Some(&b)));
+        assert!(!is_read_only_task(task, Some(&b)));
+        b.permission_mode = Some(evohime_permissions::PermissionMode::Ask);
+        assert!(binding_allowed_for_task(task, Some(&b)));
+        assert!(!is_read_only_task(task, Some(&b)));
+        b.permission_mode = Some(evohime_permissions::PermissionMode::Deny);
+        assert!(is_read_only_task(task, Some(&b)));
     }
 
     #[test]

@@ -702,6 +702,16 @@ pub struct IpcBridge {
     module_registry: crate::module_registry::ModuleRegistry,
 }
 
+impl IpcBridge {
+    pub(crate) fn owner_shell_socket_opened(&self, generation: &str) {
+        self.journal.owner_shell_connected(generation);
+    }
+
+    pub(crate) fn owner_shell_socket_closed(&self, generation: &str) {
+        self.journal.owner_shell_disconnected(generation);
+    }
+}
+
 /// Client identity confirmed by the connection handshake.
 ///
 /// The command envelope carries a self-declared `client_id`; only this value
@@ -825,9 +835,11 @@ fn resolve_failure(code: evohime_listener_contract::AmbientErrorCode) -> serde_j
     })
 }
 
-fn runtime_identity() -> (String, u64) {
+fn runtime_identity(journal: &EventJournal) -> (String, u64) {
     (
-        uuid::Uuid::new_v4().to_string(),
+        // The authenticated Shell must see the same Core generation as the
+        // owner-effect journal. Session epoch semantics remain unchanged.
+        journal.owner_effect_core_instance_id.clone(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|value| value.as_secs())

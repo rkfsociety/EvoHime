@@ -43,6 +43,7 @@ import { safeDiagnosticDeviceId } from './diagnostics/device-id'
 import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
+import type { LocalAssistantOwnerEffects } from './local-assistant-owner-effects'
 import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
 import { requestHiveProjectSpecialists } from './hive-project-specialists'
 import { requestAntigravityProbe } from './antigravity-probe'
@@ -275,6 +276,7 @@ export interface ShellBridgeOptions {
   readonly codex: CodexService
   readonly repair: RepairService
   readonly chats: ChatStore
+  readonly ownerEffects?:()=>LocalAssistantOwnerEffects|null
   /** Correlation-only local renderer acknowledgment; not a forwarded Core command. */
   readonly ownerProjectSpecialistsWindow?: () => BrowserWindow | null
   readonly acknowledgeUiView?: (event: IpcMainInvokeEvent, payload: unknown) => boolean
@@ -574,11 +576,20 @@ function dispatch(
     case 'workspace.saveProject': {
       const { token, name, instructions, revision } = asRecord(payload)
       if (typeof token !== 'string' || typeof name !== 'string' || typeof instructions !== 'string' || typeof revision !== 'string') return failure('invalid-payload', 'Некорректные настройки проекта.')
-      return workspaces.saveProject(token, name, instructions, revision, request => configureProjectReferences(client, request), request => registerCoreProject(client, request))
-        .then(value => {
-          applyWorkspacePermissionMode(client, value.permissionMode)
-          return {ok:true, value}
-        }).catch(projectConfigFailure)
+      return workspaces.withRegisteredProjectDraft(token,async (binding,path)=>{
+        if(binding) {
+          const owner=options.ownerEffects?.()
+          const policy=workspaces.currentSourceWritePolicy(path)
+          if(owner&&!await owner.invalidateProject(binding.projectId,binding.version,binding.identityDigest,policy))
+            return failure('protocol-error','Не удалось безопасно обновить настройки проекта. Повторите после подключения ядра.')
+          if(!owner&&client.state.capabilities.includes('ordinary_chat_owner_write_policy_v1'))
+            return failure('protocol-error','Не удалось безопасно обновить настройки проекта. Повторите после подключения ядра.')
+        }
+        const value=await workspaces.saveProject(token,name,instructions,revision,
+          request=>configureProjectReferences(client,request),request=>registerCoreProject(client,request))
+        applyWorkspacePermissionMode(client,value.permissionMode)
+        return {ok:true,value}
+      }).catch(projectConfigFailure)
     }
 
     case 'workspace.personalDelegation':
@@ -607,13 +618,26 @@ function dispatch(
       if (path === null) {
         return failure('invalid-payload', 'Некорректный путь рабочей папки.')
       }
+      const binding=workspaces.registeredProject(path)
+      if(binding) return (async()=>{
+        try {
+          const value=await workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async registeredPath=>{
+            const policy=workspaces.currentSourceWritePolicy(registeredPath)
+            const owner=options.ownerEffects?.()
+            if(owner&&!await owner.invalidateProject(binding.projectId,binding.version,binding.identityDigest,policy))return null
+            if(!owner&&client.state.capabilities.includes('ordinary_chat_owner_write_policy_v1'))return null
+            return workspaces.forgetRegisteredWhileReserved(registeredPath)
+          })
+          if(!value)return failure('protocol-error','Не удалось безопасно завершить операцию с проектом. Повторите после подключения ядра.')
+          log('info', 'shell.workspace_forgotten', {})
+          return {ok:true,value}
+        } catch { return failure('protocol-error','Сначала уберите дополнительные папки в настройках проекта.') }
+      })()
       try {
-        const value = workspaces.forget(path)
-        log('info', 'shell.workspace_forgotten', {})
-        return {ok:true, value}
-      } catch {
-        return failure('protocol-error', 'Сначала уберите дополнительные папки в настройках проекта.')
-      }
+        const value=workspaces.forget(path)
+        log('info','shell.workspace_forgotten',{})
+        return {ok:true,value}
+      } catch { return failure('protocol-error','Сначала уберите дополнительные папки в настройках проекта.') }
     }
 
     case 'workspace.openFolder': {
@@ -1943,11 +1967,24 @@ function dispatch(
     case 'core.setPermissionMode': {
       const mode = asPermissionMode(asRecord(payload)['mode'])
       if (mode === null) return failure('invalid-payload', 'Некорректный режим разрешений.')
-      try {
-        workspaces.setPermissionMode(mode)
-      } catch {
-        return failure('protocol-error', 'Не удалось сохранить режим доступа. Повторите после завершения операции с проектом.')
-      }
+      const selected=workspaces.list().selected
+      const binding=selected?workspaces.registeredProject(selected):undefined
+      if(binding) return (async()=>{
+        try {
+          const value=await workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async path=>{
+            const policy=workspaces.currentSourceWritePolicy(path)
+            const owner=options.ownerEffects?.()
+            if(owner&&!await owner.invalidateProject(binding.projectId,binding.version,binding.identityDigest,policy))return false
+            if(!owner&&client.state.capabilities.includes('ordinary_chat_owner_write_policy_v1'))return false
+            workspaces.setPermissionModeRegisteredWhileReserved(path,mode)
+            return true
+          })
+          if(value!==true)return failure('protocol-error','Не удалось безопасно изменить режим доступа. Повторите после подключения ядра.')
+          return accepted(client.send({permissionMode:{mode}}))
+        } catch { return failure('protocol-error','Не удалось сохранить режим доступа. Повторите после завершения операции с проектом.') }
+      })()
+      try { workspaces.setPermissionMode(mode) }
+      catch { return failure('protocol-error','Не удалось сохранить режим доступа. Повторите после завершения операции с проектом.') }
       return accepted(client.send({ permissionMode: { mode } }))
     }
 
@@ -2391,6 +2428,9 @@ function dispatch(
         reasoningEffort === null
       ) {
         return failure('invalid-payload', 'Некорректные настройки сессии чата.')
+      }
+      if (ownerOrdinaryChatIds(chatId).length > 0) {
+        return failure('invalid-payload', 'Настройки owner-чата нельзя изменить через renderer.')
       }
       return chatOperation(
         chats.saveSessionSettings(chatId, {

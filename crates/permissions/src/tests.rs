@@ -16,6 +16,40 @@ fn default_policy_allows_read_and_asks_for_write() {
     });
 }
 
+#[tokio::test]
+async fn pinned_hard_policy_blocks_replacement_until_effect_lease_drops() {
+    let engine = PermissionEngine::new();
+    engine
+        .set_policy_rules(PolicyRuleSet::new(vec![PolicyRule {
+            permission: Permission::FilesystemWrite,
+            pattern: "C:/workspace/note.txt".into(),
+            mode: PermissionMode::Deny,
+        }]))
+        .await;
+    let pin = engine
+        .pin_policy(Permission::FilesystemWrite, "C:/workspace/note.txt")
+        .await;
+    assert!(pin.valid());
+    assert!(pin.hard_denied());
+    assert_eq!(pin.revision(), 2);
+
+    let update_engine = engine.clone();
+    let mut update = tokio::spawn(async move {
+        update_engine
+            .set_policy_rules(PolicyRuleSet::new(Vec::new()))
+            .await;
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut update)
+            .await
+            .is_err()
+    );
+    drop(pin);
+    update
+        .await
+        .expect("policy update completes after pin release");
+}
+
 #[test]
 fn approval_is_one_shot() {
     block_on(async {
@@ -1279,5 +1313,74 @@ fn device_path_grant_uses_canonical_device_subject_not_ip_or_display_name() {
                 PermissionDecision::Denied
             );
         }
+    });
+}
+
+#[test]
+fn owner_scoped_mode_ignores_broad_path_grant_but_preserves_hard_deny() {
+    block_on(async {
+        let session = Uuid::new_v4();
+        let engine = PermissionEngine::new();
+        let check = PermissionCheck {
+            session_id: Some(session),
+            path: Some("workspace/src/main.rs"),
+            command: None,
+        };
+        engine
+            .set_path_grant(
+                Permission::FilesystemWrite,
+                "workspace",
+                PermissionMode::Allow,
+                Some(session),
+                None,
+            )
+            .await;
+        assert_eq!(
+            engine
+                .check_scoped_session_mode(
+                    Permission::FilesystemWrite,
+                    &check,
+                    PermissionMode::Deny,
+                )
+                .await,
+            PermissionDecision::Denied
+        );
+        assert_eq!(
+            engine
+                .check_scoped_session_mode(
+                    Permission::FilesystemWrite,
+                    &check,
+                    PermissionMode::Ask,
+                )
+                .await,
+            PermissionDecision::NeedsApproval
+        );
+        assert_eq!(
+            engine
+                .check_scoped_session_mode(
+                    Permission::FilesystemWrite,
+                    &check,
+                    PermissionMode::Allow,
+                )
+                .await,
+            PermissionDecision::Allowed
+        );
+        engine
+            .set_policy_rules(PolicyRuleSet::new(vec![PolicyRule {
+                permission: Permission::FilesystemWrite,
+                pattern: "workspace/src/*".into(),
+                mode: PermissionMode::Deny,
+            }]))
+            .await;
+        assert_eq!(
+            engine
+                .check_scoped_session_mode(
+                    Permission::FilesystemWrite,
+                    &check,
+                    PermissionMode::Allow,
+                )
+                .await,
+            PermissionDecision::Denied
+        );
     });
 }
