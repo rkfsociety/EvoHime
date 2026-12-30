@@ -4184,9 +4184,13 @@ impl ToolAgent {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
             if !crate::local_assistant_read_only::admitted_for_binding(
-                journal, &task_id, chat, &workspace_root, execution_context.session_binding.as_ref(),
+                journal,
+                &task_id,
+                chat,
+                &workspace_root,
+                execution_context.session_binding.as_ref(),
             )
-                .await
+            .await
             {
                 return Err(AgentRunError::Internal(
                     "local_assistant_admission_missing".into(),
@@ -4203,7 +4207,9 @@ impl ToolAgent {
                 .ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
-                if a.goal_digest.as_ref().is_some_and(|digest| crate::sha256_hex(prompt.as_bytes()) != *digest)
+                if a.goal_digest
+                    .as_ref()
+                    .is_some_and(|digest| crate::sha256_hex(prompt.as_bytes()) != *digest)
                     || self.gateway_slot.is_some()
                     || execution_context
                         .session_binding
@@ -4622,6 +4628,7 @@ impl ToolAgent {
         task_metrics: &mut crate::portable_agent::EfficiencyMetrics,
         metrics_started: Instant,
     ) -> Result<String, AgentRunError> {
+        let prompt = prompt.into();
         let ConversationExecutionContext {
             dispatch_traffic_scope,
             preferred_route_hint: preferred_route,

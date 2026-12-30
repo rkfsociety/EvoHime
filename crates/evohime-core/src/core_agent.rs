@@ -1764,13 +1764,20 @@ impl TaskExecutor for ToolAgent {
             if crate::local_assistant_read_only::requires_pinned_gateway(&task_id) {
                 // Consume a selected witness before any fallible async authority
                 // work. Revocation or removed configuration drops it on error.
-                let selected_witness = if crate::local_assistant_selected_seed::seed(&task_id).is_some() {
-                    Some(crate::local_assistant_followup::take_gateway(&task_id).ok_or_else(|| {
-                        AgentRunError::Internal("local_assistant_verified_free_route_required".into())
-                    })?)
-                } else {
-                    None
-                };
+                let selected_witness =
+                    if crate::local_assistant_selected_seed::seed(&task_id).is_some() {
+                        Some(
+                            crate::local_assistant_followup::take_gateway(&task_id).ok_or_else(
+                                || {
+                                    AgentRunError::Internal(
+                                        "local_assistant_verified_free_route_required".into(),
+                                    )
+                                },
+                            )?,
+                        )
+                    } else {
+                        None
+                    };
                 let journal = agent.journal.as_ref().ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
@@ -1787,9 +1794,14 @@ impl TaskExecutor for ToolAgent {
                 .ok_or_else(|| {
                     AgentRunError::Internal("local_assistant_admission_missing".into())
                 })?;
-                if a.goal_digest.as_ref().is_some_and(|digest| crate::sha256_hex(prompt.as_bytes()) != *digest) {
+                if a.goal_digest
+                    .as_ref()
+                    .is_some_and(|digest| crate::sha256_hex(prompt.as_bytes()) != *digest)
+                {
                     crate::local_assistant_followup::forget_gateway(&task_id);
-                    return Err(AgentRunError::Internal("local_assistant_admission_missing".into()));
+                    return Err(AgentRunError::Internal(
+                        "local_assistant_admission_missing".into(),
+                    ));
                 }
                 let witness = selected_witness
                     .or_else(|| crate::local_assistant_followup::take_gateway(&task_id))
@@ -1841,7 +1853,11 @@ impl TaskExecutor for ToolAgent {
                     ));
                 }
                 source
-                    .refresh_verified_free_route_with_guard(&a.route.route, &a.route.model, guard.clone())
+                    .refresh_verified_free_route_with_guard(
+                        &a.route.route,
+                        &a.route.model,
+                        guard.clone(),
+                    )
                     .await
                     .map_err(AgentRunError::Provider)?;
                 if !Arc::ptr_eq(&source, &agent.latest_gateway()) {
@@ -1851,7 +1867,11 @@ impl TaskExecutor for ToolAgent {
                 }
                 agent.gateway = Arc::new(
                     source
-                        .restricted_verified_free_route_with_guard(&a.route.route, &a.route.model, guard)
+                        .restricted_verified_free_route_with_guard(
+                            &a.route.route,
+                            &a.route.model,
+                            guard,
+                        )
                         .map_err(AgentRunError::Provider)?,
                 );
                 agent.gateway_slot = None;

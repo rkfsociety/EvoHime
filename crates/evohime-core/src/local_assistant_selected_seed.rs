@@ -43,9 +43,11 @@ pub(crate) fn message_for(task: &str) -> Option<String> {
 
 // A fresh authenticated modern Shell poll is required to advertise and admit
 // new selections. Never lease selected requests to legacy Shell clients.
-fn owner_heartbeat() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
-    static LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
-        std::sync::OnceLock::new();
+fn owner_heartbeat(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static LAST: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
     LAST.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -60,7 +62,8 @@ pub(crate) fn owner_seen(core: &str) {
 
 pub(crate) fn owner_ready(core: &str) -> bool {
     owner_heartbeat().lock().ok().is_some_and(|last| {
-        last.get(core).is_some_and(|time| time.elapsed() <= std::time::Duration::from_secs(30))
+        last.get(core)
+            .is_some_and(|time| time.elapsed() <= std::time::Duration::from_secs(30))
     })
 }
 
@@ -94,7 +97,10 @@ impl Settings {
         self.intent_digest_from_goal_hash(&crate::sha256_hex(goal.as_bytes()))
     }
 
-    pub(crate) fn intent_digest_from_goal_hash(&self, goal_sha256: &str) -> Result<String, &'static str> {
+    pub(crate) fn intent_digest_from_goal_hash(
+        &self,
+        goal_sha256: &str,
+    ) -> Result<String, &'static str> {
         #[derive(Serialize)]
         struct Intent<'a> {
             goal_sha256: &'a str,
@@ -150,7 +156,10 @@ impl Pin {
             && digest(&self.route_identity)
     }
     pub(crate) fn matches_goal(&self, goal_digest: &str) -> bool {
-        self.settings.intent_digest_from_goal_hash(goal_digest).ok().as_deref()
+        self.settings
+            .intent_digest_from_goal_hash(goal_digest)
+            .ok()
+            .as_deref()
             == Some(self.intent_digest.as_str())
     }
 
@@ -179,7 +188,9 @@ pub(crate) fn has_pin_column(db: &Connection) -> rusqlite::Result<bool> {
 /// reconstructed from current defaults, and a malformed non-null pin fails.
 pub(crate) fn install_pin_column(db: &Connection) -> rusqlite::Result<()> {
     if !has_pin_column(db)? {
-        db.execute_batch("ALTER TABLE local_assistant_chat_requests ADD COLUMN selected_pin_json TEXT")?;
+        db.execute_batch(
+            "ALTER TABLE local_assistant_chat_requests ADD COLUMN selected_pin_json TEXT",
+        )?;
     }
     Ok(())
 }
@@ -314,7 +325,10 @@ mod tests {
         let chat = format!("local-assistant-chat-{id}");
         assert!(matches_chat(&task, &chat));
         assert!(seed(&format!("local-assistant-task-{id}")).is_none());
-        assert!(!matches_chat(&task, "local-assistant-chat-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+        assert!(!matches_chat(
+            &task,
+            "local-assistant-chat-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        ));
         assert!(!crate::local_assistant_followup::matches_chat(&task, &chat));
     }
 
@@ -358,11 +372,21 @@ mod tests {
         assert!(pin.matches_goal(&crate::sha256_hex(b"goal")));
         assert!(!pin.matches_goal(&crate::sha256_hex(b"other")));
         let raw = serde_json::to_string(&pin).unwrap();
-        db.execute("UPDATE local_assistant_chat_requests SET selected_pin_json=?1", [raw])
-            .unwrap();
+        db.execute(
+            "UPDATE local_assistant_chat_requests SET selected_pin_json=?1",
+            [raw],
+        )
+        .unwrap();
         assert!(selected_origin(&db, "chat").unwrap());
-        assert_eq!(pin_for_request(&db, "c", "o").unwrap().unwrap().settings, pin.settings);
-        db.execute("UPDATE local_assistant_chat_requests SET selected_pin_json='{}'", []).unwrap();
+        assert_eq!(
+            pin_for_request(&db, "c", "o").unwrap().unwrap().settings,
+            pin.settings
+        );
+        db.execute(
+            "UPDATE local_assistant_chat_requests SET selected_pin_json='{}'",
+            [],
+        )
+        .unwrap();
         assert!(selected_origin(&db, "chat").unwrap());
         assert!(pin_for_request(&db, "c", "o").is_err());
     }

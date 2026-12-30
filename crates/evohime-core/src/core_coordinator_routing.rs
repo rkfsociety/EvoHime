@@ -2343,39 +2343,58 @@ mod timeout_tests {
                 _prompt: String,
                 _cancellation: CancellationToken,
                 _events: EventSink,
-            ) -> futures_util::future::BoxFuture<'static, Result<String, AgentRunError>> {
+            ) -> futures_util::future::BoxFuture<'static, Result<String, AgentRunError>>
+            {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async { Err(AgentRunError::Internal("unexpected invocation".into())) })
             }
-            fn resolve_session_route(&self, _provider: Option<&str>, _profile_id: Option<&str>) -> Result<Option<String>, String> {
+            fn resolve_session_route(
+                &self,
+                _provider: Option<&str>,
+                _profile_id: Option<&str>,
+            ) -> Result<Option<String>, String> {
                 Err("route_removed".into())
             }
         }
         let dir = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
-        let (coordinator, mut events) = TaskCoordinator::new(
-            16, Some(Arc::new(RemovedRoute(calls.clone()))),
-        );
+        let (coordinator, mut events) =
+            TaskCoordinator::new_with_executor(16, Some(Arc::new(RemovedRoute(calls.clone()))));
         let suffix = uuid::Uuid::new_v4();
         let task = format!("local-assistant-task-selected-{suffix}");
         let chat = format!("local-assistant-chat-{suffix}");
         let gateway = Arc::new(evohime_model_gateway::mock_gateway(vec![]));
         let weak = Arc::downgrade(&gateway);
-        let deny: crate::local_assistant_followup::Liveness = Arc::new(|| Box::pin(async { false }));
-        assert!(crate::local_assistant_followup::bind_gateway(&task, gateway, deny.clone()));
-        coordinator.dispatch(CoreCommand::StartTask {
-            task_id: task.clone(), prompt: "read only".into(),
-            workspace_root: Some(dir.path().to_path_buf()), hive_project_root: None,
-            hive_project_id: None, preferred_route_hint: Some("cloud".into()),
-            conversation: Some(crate::ConversationTaskContext { conversation_id: chat, before_sequence: 0 }),
-            goal_id: None,
-            session_binding: Some(crate::SessionBinding {
-                provider: Some("openai_compatible".into()), profile_id: Some("rout".into()),
-                model: Some("qwen/qwen4-35b".into()),
-                permission_mode: Some(evohime_permissions::PermissionMode::Deny),
-                ..Default::default()
-            }),
-        }).await.unwrap();
+        let deny: crate::local_assistant_followup::Liveness =
+            Arc::new(|| Box::pin(async { false }));
+        assert!(crate::local_assistant_followup::bind_gateway(
+            &task,
+            gateway,
+            deny.clone()
+        ));
+        coordinator
+            .dispatch(CoreCommand::StartTask {
+                task_id: task.clone(),
+                prompt: "read only".into(),
+                workspace_root: Some(dir.path().to_path_buf()),
+                hive_project_root: None,
+                hive_project_id: None,
+                preferred_route_hint: Some("cloud".into()),
+                conversation: Some(crate::ConversationTaskContext {
+                    conversation_id: chat,
+                    before_sequence: 0,
+                }),
+                goal_id: None,
+                session_binding: Some(crate::SessionBinding {
+                    provider: Some("openai_compatible".into()),
+                    profile_id: Some("rout".into()),
+                    model: Some("qwen/qwen4-35b".into()),
+                    permission_mode: Some(evohime_permissions::PermissionMode::Deny),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let CoreEvent::TaskFailed { task_id, error } = events.recv().await.unwrap() {
@@ -2388,11 +2407,15 @@ mod timeout_tests {
             while crate::local_assistant_followup::gateway_guard(&task).is_some() {
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(weak.upgrade().is_none());
         assert!(crate::local_assistant_followup::bind_gateway(
-            &task, Arc::new(evohime_model_gateway::mock_gateway(vec![])), deny,
+            &task,
+            Arc::new(evohime_model_gateway::mock_gateway(vec![])),
+            deny,
         ));
         crate::local_assistant_followup::forget_gateway(&task);
     }

@@ -37,7 +37,10 @@ const MAX_INVENTORY_PROJECTS: usize = 64;
 const SIGNED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_followup";
 const SELECTED_SEED_CAPABILITY: &str = "ordinary_chat_selected_seed";
 fn selected_seed_negotiated(client: &AuthenticatedIpcClient) -> bool {
-    client.client_capabilities.iter().any(|cap| cap == SELECTED_SEED_CAPABILITY)
+    client
+        .client_capabilities
+        .iter()
+        .any(|cap| cap == SELECTED_SEED_CAPABILITY)
 }
 
 fn signed_followup_negotiated(client: &AuthenticatedIpcClient) -> bool {
@@ -116,7 +119,12 @@ struct GrantScope {
     allow_app_updates: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_ordinary_tasks: bool,
-    #[serde(default, rename = "s", alias = "allow_ordinary_task_selected", skip_serializing_if = "app_updates_disabled")]
+    #[serde(
+        default,
+        rename = "s",
+        alias = "allow_ordinary_task_selected",
+        skip_serializing_if = "app_updates_disabled"
+    )]
     allow_ordinary_task_selected: bool,
     #[serde(default, skip_serializing_if = "app_updates_disabled")]
     allow_ui_snapshot: bool,
@@ -632,8 +640,7 @@ fn authorize_selected_task_grant(
     record: &channel::ChannelConnection,
 ) -> Result<(), &'static str> {
     authorize_ordinary_task_grant(db, record)?;
-    if !active_scope(record, crate::task_memory::now_millis() as i64)?
-        .allow_ordinary_task_selected
+    if !active_scope(record, crate::task_memory::now_millis() as i64)?.allow_ordinary_task_selected
     {
         return Err("permission_denied");
     }
@@ -1426,7 +1433,10 @@ impl IpcBridge {
         pin: &crate::local_assistant_selected_seed::Pin,
         source: std::sync::Arc<evohime_model_gateway::ModelGateway>,
     ) -> Result<crate::local_assistant_followup::Liveness, &'static str> {
-        let shared = self.shared_gateway.clone().ok_or("verified_free_route_unavailable")?;
+        let shared = self
+            .shared_gateway
+            .clone()
+            .ok_or("verified_free_route_unavailable")?;
         let config = self.gateway_config.clone();
         let selection = self.selected_model.clone();
         let journal = self.journal.clone();
@@ -1435,18 +1445,33 @@ impl IpcBridge {
         let pin = pin.clone();
         let guard: crate::local_assistant_followup::Liveness = std::sync::Arc::new(move || {
             let (shared, config, selection, journal, grant, project, pin, source) = (
-                shared.clone(), config.clone(), selection.clone(), journal.clone(),
-                grant.clone(), project.clone(), pin.clone(), source.clone(),
+                shared.clone(),
+                config.clone(),
+                selection.clone(),
+                journal.clone(),
+                grant.clone(),
+                project.clone(),
+                pin.clone(),
+                source.clone(),
             );
             Box::pin(async move {
                 let current = || {
-                    if !shared.read().ok().is_some_and(|g| std::sync::Arc::ptr_eq(&g, &source))
-                        || selection.get().is_some_and(|model| model.as_ref() != pin.settings.model.as_str())
+                    if !shared
+                        .read()
+                        .ok()
+                        .is_some_and(|g| std::sync::Arc::ptr_eq(&g, &source))
+                        || selection
+                            .get()
+                            .is_some_and(|model| model.as_ref() != pin.settings.model.as_str())
                     {
                         return false;
                     }
-                    let Ok(config) = config.read() else { return false; };
-                    let Some(config) = config.as_ref() else { return false; };
+                    let Ok(config) = config.read() else {
+                        return false;
+                    };
+                    let Some(config) = config.as_ref() else {
+                        return false;
+                    };
                     config.default_route == pin.route
                         && config.routes.get(&pin.route).is_some_and(|route| {
                             route.configured()
@@ -1455,13 +1480,19 @@ impl IpcBridge {
                                     .ok().as_deref() == Some(pin.route_identity.as_str())
                         })
                 };
-                if !current() { return false; }
+                if !current() {
+                    return false;
+                }
                 let db = journal.database().lock().await;
                 let valid = authorize_selected_task_grant(db.connection(), &grant).is_ok()
-                    && db.get_project(&project.project_id).ok().flatten().is_some_and(|record| {
-                        crate::typed_agent_handoff_contract::resolve_project_identity(&record)
-                            .is_ok_and(|identity| identity == project)
-                    });
+                    && db
+                        .get_project(&project.project_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|record| {
+                            crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+                                .is_ok_and(|identity| identity == project)
+                        });
                 drop(db);
                 valid && current()
             })
@@ -2206,8 +2237,8 @@ impl IpcBridge {
                     // before exposing even this narrow diagnostic.
                     let db = self.journal.database().lock().await;
                     authorize_ordinary_task_grant(db.connection(), &record)?;
-                    let selected_scope = scope.allow_ordinary_task_selected
-                        && selected_seed_negotiated(client);
+                    let selected_scope =
+                        scope.allow_ordinary_task_selected && selected_seed_negotiated(client);
                     if selected_seed_negotiated(client) {
                         result["ordinary_task_selected_scope_allowed"] = json!(selected_scope);
                     }
@@ -2286,7 +2317,9 @@ impl IpcBridge {
                 let record = {
                     let db = self.journal.database().lock().await;
                     let record = load_active_connection(
-                        db.connection(), id, crate::task_memory::now_millis() as i64,
+                        db.connection(),
+                        id,
+                        crate::task_memory::now_millis() as i64,
                     )?;
                     authorize_selected_task_grant(db.connection(), &record)?;
                     record
@@ -2295,7 +2328,11 @@ impl IpcBridge {
                     return Err("revision_conflict");
                 }
                 verify_project_signature(
-                    &record, &client.client_id, request_id, &nonce, &input.project_id,
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
                     &SignedProposal {
                         operation: "local_bridge.control_task_submit_selected",
                         proposal_id: &input.operation_id,
@@ -2306,8 +2343,14 @@ impl IpcBridge {
                 )?;
                 status_admitted(id)?;
                 chat_control::submit_selected(
-                    self, &record, &input.project_id, &input.operation_id, &input.goal, input.settings,
-                ).await
+                    self,
+                    &record,
+                    &input.project_id,
+                    &input.operation_id,
+                    &input.goal,
+                    input.settings,
+                )
+                .await
             }
             ("cli", "local_bridge.control_task_status") => {
                 let input: OrdinaryTaskStatusRequest =
@@ -2555,7 +2598,12 @@ impl IpcBridge {
                 {
                     return Err("invalid_request");
                 }
-                chat_control::owner_request(self, &client.connection_generation, selected_seed_negotiated(client)).await
+                chat_control::owner_request(
+                    self,
+                    &client.connection_generation,
+                    selected_seed_negotiated(client),
+                )
+                .await
             }
             ("shell", "local_bridge.owner_task_ack") => {
                 let input: chat_control::Acknowledge =
@@ -3481,22 +3529,43 @@ mod tests {
             "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
             "allow_ordinary_tasks":true,"allow_app_updates":true,"allow_ui_snapshot":true,
             "allow_ui_window_snapshot":true,"allow_chat_management":true,"allow_chat_deletion":true
-        })).unwrap();
-        assert!(!approved_scope(&settings, &input).unwrap().allow_ordinary_task_selected);
+        }))
+        .unwrap();
+        assert!(
+            !approved_scope(&settings, &input)
+                .unwrap()
+                .allow_ordinary_task_selected
+        );
         input.allow_ordinary_task_selected = true;
         let scope = approved_scope(&settings, &input).unwrap();
         let encoded = encode_scope(&scope).unwrap();
         assert!(encoded.len() <= 256);
-        assert!(serde_json::from_str::<GrantScope>(&encoded).unwrap().allow_ordinary_task_selected);
+        assert!(
+            serde_json::from_str::<GrantScope>(&encoded)
+                .unwrap()
+                .allow_ordinary_task_selected
+        );
         let database = db();
         let kp = key();
-        let pending = request_pairing(&database, &hex::encode(kp.public_key().as_ref()), "request", 10).unwrap();
+        let pending = request_pairing(
+            &database,
+            &hex::encode(kp.public_key().as_ref()),
+            "request",
+            10,
+        )
+        .unwrap();
         let id = pending["connection_id"].as_str().unwrap();
         let fingerprint = pending["fingerprint"].as_str().unwrap();
         approve_pairing(&database, id, 1, "approve", fingerprint, &scope, 11).unwrap();
         let record = load_active_connection(&database, id, 12).unwrap();
-        assert_eq!(projection(&record, 12).unwrap()["allow_ordinary_task_selected"], true);
-        assert!(public_pairing_projection(&record, 12).unwrap().get("allow_ordinary_task_selected").is_none());
+        assert_eq!(
+            projection(&record, 12).unwrap()["allow_ordinary_task_selected"],
+            true
+        );
+        assert!(public_pairing_projection(&record, 12)
+            .unwrap()
+            .get("allow_ordinary_task_selected")
+            .is_none());
         input.allow_ordinary_tasks = false;
         input.allow_chat_management = false;
         input.allow_chat_deletion = false;

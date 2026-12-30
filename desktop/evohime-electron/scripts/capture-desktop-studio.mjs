@@ -229,8 +229,29 @@ async function verifyLocalAssistantConsentLayout(page, origin, width, height, la
     throw new Error(`Consent controls are not keyboard operable and visible at ${width}x${height}`)
   }
   await summary.click()
-  const after = await sticky.boundingBox()
-  if (!after || Math.abs(after.y - before.sticky.top) > 1 || after.y + after.height > height + 1) {
+  if (!(await summary.locator('..').evaluate(element => element.open))) {
+    throw new Error('Technical consent details did not open')
+  }
+  const after = await dialog.evaluate(element => {
+    const rect = selector => {
+      const item = element.querySelector(selector)
+      if (!item) throw new Error(`Missing consent layout element ${selector}`)
+      const box = item.getBoundingClientRect()
+      return { top: box.top, bottom: box.bottom }
+    }
+    return {
+      sticky: rect('[data-testid="local-assistant-pairing-sticky"]'),
+      fingerprint: rect('.local-assistant-fingerprint'),
+      check: rect('.local-assistant-pairing-identity input[type="checkbox"]'),
+      footer: rect('.local-assistant-pairing-footer'),
+      viewportHeight: window.innerHeight
+    }
+  })
+  if (Math.abs(after.sticky.top - before.sticky.top) > 1 ||
+      Math.abs(after.fingerprint.top - before.fingerprint.top) > 1 ||
+      Math.abs(after.check.top - before.check.top) > 1 ||
+      Math.abs(after.footer.top - before.footer.top) > 1 ||
+      after.sticky.bottom > after.viewportHeight + 1) {
     throw new Error(`Opening technical details moved the fixed consent controls at ${width}x${height}`)
   }
   console.info(`Local assistant consent layout verified: ${language} ${width}x${height}`)

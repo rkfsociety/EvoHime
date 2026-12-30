@@ -2723,11 +2723,13 @@ mod projection_tests {
         receipt["state"] = json!("admitted");
         receipt["execution_state"] = json!("queued");
         receipt["chat_id"] = json!("local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
-        receipt["task_id"] = json!("local-assistant-task-selected-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        receipt["task_id"] =
+            json!("local-assistant-task-selected-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
         assert!(safe_control_task(&receipt, &project_id, operation).is_ok());
         receipt["task_id"] = json!("local-assistant-task-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
         assert!(safe_control_task(&receipt, &project_id, operation).is_err());
-        receipt["task_id"] = json!("local-assistant-task-selected-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        receipt["task_id"] =
+            json!("local-assistant-task-selected-dddddddd-dddd-4ddd-8ddd-dddddddddddd");
         receipt["effective_settings"] = json!({
             "permission_mode":"read_only","isolation_mode":"shared_workspace",
             "provider_selection":"core_default","model_selection":"core_default",

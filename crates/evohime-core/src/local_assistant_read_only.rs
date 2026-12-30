@@ -90,13 +90,21 @@ pub(crate) async fn pinned_authority(
     workspace: &std::path::Path,
 ) -> Option<PinnedAuthority> {
     if crate::local_assistant_followup::task_ids(task_id).is_some() {
-        return followup_authority(journal, task_id, chat, workspace).await.map(|route| {
-            PinnedAuthority { route, settings_digest: None, intent_digest: None, goal_digest: None }
-        });
+        return followup_authority(journal, task_id, chat, workspace)
+            .await
+            .map(|route| PinnedAuthority {
+                route,
+                settings_digest: None,
+                intent_digest: None,
+                goal_digest: None,
+            });
     }
     let db = journal.database().lock().await;
     let selected = crate::local_assistant_selected_seed::admitted_authority(
-        &db, task_id, chat, workspace.to_str()?,
+        &db,
+        task_id,
+        chat,
+        workspace.to_str()?,
     )?;
     Some(PinnedAuthority {
         route: selected.route,
@@ -119,7 +127,9 @@ pub(crate) async fn admitted_for_binding(
     if requires_pinned_gateway(task_id) {
         return pinned_authority(journal, task_id, chat, workspace)
             .await
-            .is_some_and(|authority| binding.and_then(|b| b.model.as_deref()) == Some(authority.route.model.as_str()));
+            .is_some_and(|authority| {
+                binding.and_then(|b| b.model.as_deref()) == Some(authority.route.model.as_str())
+            });
     }
     admitted(journal, task_id, chat, workspace).await
 }
@@ -297,7 +307,10 @@ mod tests {
         assert!(binding_allowed_for_task(task, Some(&b)));
         assert!(requires_pinned_gateway(task));
         assert!(!binding_allowed_for_task(task, None));
-        assert!(!binding_allowed_for_task("local-assistant-task-11111111-1111-4111-8111-111111111111", Some(&b)));
+        assert!(!binding_allowed_for_task(
+            "local-assistant-task-11111111-1111-4111-8111-111111111111",
+            Some(&b)
+        ));
         assert!(!binding_allowed(Some(&b)));
         b.model = Some("different-model".into());
         assert!(!binding_allowed_for_task(task, Some(&b)));

@@ -190,11 +190,14 @@ pub(crate) fn bind_gateway(task: &str, gateway: Arc<ModelGateway>, guard: Livene
     if map.len() >= 128 || map.contains_key(task) {
         return false;
     }
-    map.insert(task.into(), GatewayWitness {
-        gateway,
-        guard,
-        generation: uuid::Uuid::new_v4(),
-    });
+    map.insert(
+        task.into(),
+        GatewayWitness {
+            gateway,
+            guard,
+            generation: uuid::Uuid::new_v4(),
+        },
+    );
     true
 }
 pub(crate) fn ensure_gateway(task: &str, gateway: Arc<ModelGateway>, guard: Liveness) -> bool {
@@ -207,11 +210,14 @@ pub(crate) fn ensure_gateway(task: &str, gateway: Arc<ModelGateway>, guard: Live
     if map.len() >= 128 {
         return false;
     }
-    map.insert(task.into(), GatewayWitness {
-        gateway,
-        guard,
-        generation: uuid::Uuid::new_v4(),
-    });
+    map.insert(
+        task.into(),
+        GatewayWitness {
+            gateway,
+            guard,
+            generation: uuid::Uuid::new_v4(),
+        },
+    );
     true
 }
 /// Owns only the identity of a pending selected seed witness, not its gateway
@@ -226,13 +232,19 @@ impl SelectedWitnessCleanup {
         crate::local_assistant_selected_seed::seed(task)?;
         let map = gateway_witnesses().lock().ok()?;
         let generation = map.get(task)?.generation;
-        Some(Self { task: task.to_owned(), generation })
+        Some(Self {
+            task: task.to_owned(),
+            generation,
+        })
     }
 }
 impl Drop for SelectedWitnessCleanup {
     fn drop(&mut self) {
         if let Ok(mut map) = gateway_witnesses().lock() {
-            if map.get(&self.task).is_some_and(|entry| entry.generation == self.generation) {
+            if map
+                .get(&self.task)
+                .is_some_and(|entry| entry.generation == self.generation)
+            {
                 map.remove(&self.task);
             }
         }
@@ -275,10 +287,18 @@ mod tests {
 
         // An early terminal releases a slot. The exact same key can be
         // rebound in this synthetic test; stale cleanup cannot erase it.
-        assert!(bind_gateway(&task, Arc::new(evohime_model_gateway::mock_gateway(vec![])), never.clone()));
+        assert!(bind_gateway(
+            &task,
+            Arc::new(evohime_model_gateway::mock_gateway(vec![])),
+            never.clone()
+        ));
         let stale = SelectedWitnessCleanup::for_task(&task).unwrap();
         drop(take_gateway(&task).unwrap());
-        assert!(bind_gateway(&task, Arc::new(evohime_model_gateway::mock_gateway(vec![])), never));
+        assert!(bind_gateway(
+            &task,
+            Arc::new(evohime_model_gateway::mock_gateway(vec![])),
+            never
+        ));
         let current = SelectedWitnessCleanup::for_task(&task).unwrap();
         drop(stale);
         assert!(gateway_guard(&task).is_some());

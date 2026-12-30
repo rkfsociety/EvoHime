@@ -298,11 +298,12 @@ describe('local assistant owner consent',()=>{
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[{...grant,allow_ui_snapshot:false}],projects})]))
     const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
-    const snapshots='Visual snapshots of appearance theme cards only.'
+    const snapshots='Theme snapshots show appearance cards only.'
     expect(within(modal).queryByText(snapshots)).toBeNull()
     fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    fireEvent.click(within(modal).getByText('All permissions and limits'))
     expect(within(modal).getByText(snapshots)).toBeTruthy()
-    expect(within(modal).queryByText(/Screenshots of the visible Eva application interface/)).toBeNull()
+    expect(within(modal).queryByText(/Eva window screenshots may show permitted information visible in Eva/)).toBeNull()
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
     const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
     const allow=within(modal).getByRole('button',{name:'Allow full access'}) as HTMLButtonElement
@@ -327,6 +328,7 @@ describe('local assistant owner consent',()=>{
     expect(screen.getByText('Appearance theme-card snapshots allowed')).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const edit=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    fireEvent.click(within(edit).getByText('All permissions and limits'))
     expect(within(edit).getByText(snapshots)).toBeTruthy()
     fireEvent.click(within(edit).getByRole('radio',{name:'Read-only project list'}))
     fireEvent.click(within(edit).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
@@ -343,8 +345,9 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[pending],projects})]))
     const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
     fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
-    expect(within(modal).getByText(/Screenshots of the visible Eva application interface. Sensitive or user-generated content may be masked/)).toBeTruthy()
-    expect(within(modal).getByText(/A screenshot may show permitted information visible in Eva/)).toBeTruthy()
+    fireEvent.click(within(modal).getByText('All permissions and limits'))
+    expect(within(modal).getByText(/Eva window screenshots may show permitted information visible in Eva. Sensitive content may be masked./)).toBeTruthy()
+    expect(within(modal).getByText(/They do not grant access to private history, logs, files or credentials/)).toBeTruthy()
     const allow=within(modal).getByRole('button',{name:'Allow full access'}) as HTMLButtonElement
     expect(allow.disabled).toBe(true)
     expect(operations()).toEqual(['local_bridge.owner_list'])
@@ -390,7 +393,7 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[pending],projects})]))
     const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
     fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
-    const selected=within(modal).getByRole('checkbox',{name:'Allow explicit selection of a verified-free RouteMy/Qwen route for new read-only tasks'}) as HTMLInputElement
+    const selected=within(modal).getByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'}) as HTMLInputElement
     expect(selected.checked).toBe(false)
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     fireEvent.click(within(modal).getByRole('button',{name:'Allow full access'}))
@@ -412,7 +415,7 @@ describe('local assistant owner consent',()=>{
     expect(operations()).not.toContain('local_bridge.owner_update_scope')
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    const selected=within(modal).getByRole('checkbox',{name:'Allow explicit selection of a verified-free RouteMy/Qwen route for new read-only tasks'}) as HTMLInputElement
+    const selected=within(modal).getByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'}) as HTMLInputElement
     const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(selected.checked).toBe(false)
@@ -444,7 +447,7 @@ describe('local assistant owner consent',()=>{
     expect(screen.getByText('Explicit verified-free task selection granted')).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    const selected=within(modal).getByRole('checkbox',{name:'Allow explicit selection of a verified-free RouteMy/Qwen route for new read-only tasks'}) as HTMLInputElement
+    const selected=within(modal).getByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'}) as HTMLInputElement
     const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(selected.checked).toBe(true)
@@ -490,7 +493,8 @@ describe('local assistant owner consent',()=>{
     expect(screen.getByText(/Update access not granted/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    expect(within(modal).getByText(/the assistant cannot install or restart Eva remotely/)).toBeTruthy()
+    fireEvent.click(within(modal).getByText('All permissions and limits'))
+    expect(within(modal).getByText(/installation and restart are not available remotely/)).toBeTruthy()
     expect(within(modal).getByText(/Interface navigation:.*or take screenshots/)).toBeTruthy()
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)
@@ -556,6 +560,8 @@ describe('local assistant owner consent',()=>{
     expect(within(modal).getByText(/удалённая установка и перезапуск Евы/)).toBeTruthy()
     const detail=within(modal).getByText('Все разрешения и ограничения').closest('details') as HTMLDetailsElement
     expect(detail.open).toBe(false)
+    fireEvent.click(within(modal).getByText('Все разрешения и ограничения'))
+    expect(detail.open).toBe(true)
     expect((within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement).checked).toBe(false)
     expect((within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(within(modal).getByRole('radio',{name:'Список проектов'}))
@@ -567,6 +573,7 @@ describe('local assistant owner consent',()=>{
 
   it('keeps fingerprint review and decisions pinned outside the scrolling consent details',()=>{
     const css=readFileSync(resolve(__dirname,'../src/renderer/src/local-assistant-pairing.css'),'utf8')
+    expect(css).toMatch(/\.local-assistant-pairing-dialog\[open\]\s*\{[^}]*height:\s*min\(700px, calc\(100dvh - 24px\)\)/)
     expect(css).toMatch(/\.local-assistant-pairing-dialog\[open\]\s*\{[^}]*max-height:\s*min\(700px, calc\(100dvh - 24px\)\)/)
     expect(css).toMatch(/\.local-assistant-pairing-dialog\s+\.local-assistant-pairing-content\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/)
     expect(css).toMatch(/\.local-assistant-pairing-sticky\s*\{[^}]*position:\s*sticky;[^}]*bottom:\s*0;/)
@@ -591,7 +598,8 @@ describe('local assistant owner consent',()=>{
     rerender(surface([response({grants:[{...grant,allow_ui_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}],projects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
     fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
-    expect(within(modal).getByText('Снимки только карточек тем оформления.')).toBeTruthy()
+    fireEvent.click(within(modal).getByText('Все разрешения и ограничения'))
+    expect(within(modal).getByText('Снимки оформления показывают только карточки тем.')).toBeTruthy()
     expect(within(modal).getByText(/Архивируются и восстанавливаются только новые завершённые тестовые API-чаты/)).toBeTruthy()
     expect(within(modal).getByText(/Удаление скрывает из списка только явно выбранный завершённый тестовый API-чат/)).toBeTruthy()
     expect(within(modal).getByText(/технические журналы сохраняются. Обычные чаты не разрешены/)).toBeTruthy()
@@ -621,7 +629,8 @@ describe('local assistant owner consent',()=>{
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
     expect((within(modal).getByRole('radio',{name:'Full access'}) as HTMLInputElement).checked).toBe(true)
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
-    expect(within(modal).getByText('Visual snapshots of appearance theme cards only.')).toBeTruthy()
+    fireEvent.click(within(modal).getByText('All permissions and limits'))
+    expect(within(modal).getByText('Theme snapshots show appearance cards only.')).toBeTruthy()
     expect(within(modal).getByText(/Removing a chat hides only an explicitly selected completed API test chat from the list/)).toBeTruthy()
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)

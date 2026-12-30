@@ -4,17 +4,19 @@
 
 use super::{
     active_scope, authorize_ordinary_task_grant, authorize_selected_task_grant,
-    load_active_connection, valid_goal,
-    valid_proposal_id, IpcBridge,
+    load_active_connection, valid_goal, valid_proposal_id, IpcBridge,
 };
 use crate::local_assistant_selected_seed as selected;
 use evohime_local_storage::{domains::audit, LocalDatabase};
 use evohime_model_gateway::ModelGateway;
-use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock}};
 use evohime_service_contract::remote_conversation_channels::ChannelConnection;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 const MAX_PROJECTS: usize = 64;
 
@@ -84,7 +86,10 @@ pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge, selectable: bo
         slots.remove(&bridge.core_instance_id);
         return unavailable_route_catalog();
     }
-    slots.retain(|_, slot| slot.as_ref().is_some_and(|entry| entry.gateway.strong_count() > 0));
+    slots.retain(|_, slot| {
+        slot.as_ref()
+            .is_some_and(|entry| entry.gateway.strong_count() > 0)
+    });
     if slots.len() >= 32 && !slots.contains_key(&bridge.core_instance_id) {
         return unavailable_route_catalog();
     }
@@ -118,16 +123,23 @@ fn resolve_selection(
     settings: selected::Settings,
     goal_digest: &str,
 ) -> Result<(selected::Pin, Arc<ModelGateway>), &'static str> {
-    let slot = generation_slot().lock().map_err(|_| "verified_free_route_unavailable")?;
+    let slot = generation_slot()
+        .lock()
+        .map_err(|_| "verified_free_route_unavailable")?;
     let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()?;
-    let entry = slot.get(&bridge.core_instance_id).and_then(Option::as_ref)
+    let entry = slot
+        .get(&bridge.core_instance_id)
+        .and_then(Option::as_ref)
         .ok_or("verified_free_task_authority_stale")?;
     if !settings.valid()
         || entry.handle.to_string() != settings.route_id
         || entry.revision.to_string() != settings.revision
         || entry.identity != identity
         || model != settings.model
-        || !entry.gateway.upgrade().is_some_and(|previous| Arc::ptr_eq(&previous, &gateway))
+        || !entry
+            .gateway
+            .upgrade()
+            .is_some_and(|previous| Arc::ptr_eq(&previous, &gateway))
     {
         return Err("verified_free_task_authority_stale");
     }
@@ -142,8 +154,11 @@ fn resolve_selection(
 }
 
 fn selected_gateway_status(bridge: &IpcBridge, request: &Request) -> Result<(), &'static str> {
-    let Some(pin) = request.pin.as_ref() else { return Ok(()); };
-    let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()
+    let Some(pin) = request.pin.as_ref() else {
+        return Ok(());
+    };
+    let (gateway, route, model, identity) = bridge
+        .configured_signed_followup_gateway()
         .map_err(|_| "verified_free_task_authority_stale")?;
     if route != pin.route
         || model != pin.settings.model
@@ -154,7 +169,8 @@ fn selected_gateway_status(bridge: &IpcBridge, request: &Request) -> Result<(), 
     }
     // A selected owner lease cannot be admitted with expired pricing proof.
     // The execution path refreshes/rechecks again before every provider send.
-    gateway.restricted_verified_free_route(&route, &model)
+    gateway
+        .restricted_verified_free_route(&route, &model)
         .map_err(|_| "verified_free_route_unavailable")?;
     Ok(())
 }
@@ -323,12 +339,17 @@ fn load(
 fn expire(db: &Connection, current: i64) -> Result<(), &'static str> {
     // A disconnected or expired owner lease is never reissued. A fresh request
     // needs a new signed operation id; the old receipt remains a tombstone.
-    let mut expired = db.prepare("SELECT task_id FROM local_assistant_chat_requests
+    let mut expired = db
+        .prepare(
+            "SELECT task_id FROM local_assistant_chat_requests
         WHERE selected_pin_json IS NOT NULL AND state IN ('pending','leased')
-          AND (expires_at<=?1 OR (state='leased' AND lease_expires<=?1))")
+          AND (expires_at<=?1 OR (state='leased' AND lease_expires<=?1))",
+        )
         .map_err(|_| "storage_failed")?;
-    let tasks = expired.query_map([current], |r| r.get::<_, String>(0))
-        .map_err(|_| "storage_failed")?.collect::<Result<Vec<_>, _>>()
+    let tasks = expired
+        .query_map([current], |r| r.get::<_, String>(0))
+        .map_err(|_| "storage_failed")?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "storage_failed")?;
     drop(expired);
     db.execute("UPDATE local_assistant_chat_requests SET state='expired',
@@ -367,7 +388,8 @@ fn same_grant(db: &Connection, request: &Request, current: i64) -> bool {
     load_active_connection(db, &request.connection, current).is_ok_and(|grant| {
         grant.revision == request.revision
             && active_scope(&grant, current).is_ok_and(|scope| {
-                scope.scope_kind.has_all_projects() && scope.allow_ordinary_tasks
+                scope.scope_kind.has_all_projects()
+                    && scope.allow_ordinary_tasks
                     && (request.pin.is_none() || scope.allow_ordinary_task_selected)
             })
     })
@@ -502,7 +524,14 @@ async fn submit_inner(
             {
                 return Err("operation_conflict");
             }
-            return replay(db.connection(), &previous, grant, project_id, &digest, settings.as_ref());
+            return replay(
+                db.connection(),
+                &previous,
+                grant,
+                project_id,
+                &digest,
+                settings.as_ref(),
+            );
         }
         identity
     };
@@ -515,16 +544,25 @@ async fn submit_inner(
         let guard = bridge.selected_seed_gate(grant, &identity, &pin, gateway.clone())?;
         // GET-only pricing proof, under existing owner-authorized probe policy.
         // No local DB lock is held while the gateway awaits the guarded refresh.
-        gateway.refresh_verified_free_route_with_guard(
-            &pin.route, &pin.settings.model, guard.clone()
-        ).await.map_err(|_| "verified_free_route_unavailable")?;
-        gateway.restricted_verified_free_route_with_guard(
-            &pin.route, &pin.settings.model, guard.clone()
-        ).map_err(|_| "verified_free_route_unavailable")?;
+        gateway
+            .refresh_verified_free_route_with_guard(&pin.route, &pin.settings.model, guard.clone())
+            .await
+            .map_err(|_| "verified_free_route_unavailable")?;
+        gateway
+            .restricted_verified_free_route_with_guard(
+                &pin.route,
+                &pin.settings.model,
+                guard.clone(),
+            )
+            .map_err(|_| "verified_free_route_unavailable")?;
         if !guard().await {
             return Err("verified_free_task_authority_stale");
         }
-        Some(PreparedSelection { pin, gateway, guard })
+        Some(PreparedSelection {
+            pin,
+            gateway,
+            guard,
+        })
     } else {
         None
     };
@@ -547,7 +585,14 @@ async fn submit_inner(
         {
             return Err("operation_conflict");
         }
-        let result = replay(&tx, &previous, grant, project_id, &digest, settings.as_ref())?;
+        let result = replay(
+            &tx,
+            &previous,
+            grant,
+            project_id,
+            &digest,
+            settings.as_ref(),
+        )?;
         tx.commit().map_err(|_| "storage_failed")?;
         return Ok(result);
     }
@@ -560,7 +605,8 @@ async fn submit_inner(
         {
             return Err("verified_free_task_authority_stale");
         }
-        gateway.restricted_verified_free_route(&route, &model)
+        gateway
+            .restricted_verified_free_route(&route, &model)
             .map_err(|_| "verified_free_route_unavailable")?;
     }
     let (all, own, pending):(u32,u32,u32)=tx.query_row(
@@ -577,12 +623,21 @@ async fn submit_inner(
     let id = uuid::Uuid::new_v4().to_string();
     let chat = format!("local-assistant-chat-{id}");
     let (task, message) = if prepared.is_some() {
-        (format!("local-assistant-task-selected-{id}"), format!("local-assistant-message-selected-{id}"))
+        (
+            format!("local-assistant-task-selected-{id}"),
+            format!("local-assistant-message-selected-{id}"),
+        )
     } else {
-        (format!("local-assistant-task-{id}"), format!("local-assistant-message-{id}"))
+        (
+            format!("local-assistant-task-{id}"),
+            format!("local-assistant-message-{id}"),
+        )
     };
-    let selected_pin = prepared.as_ref().map(|prepared| serde_json::to_string(&prepared.pin))
-        .transpose().map_err(|_| "storage_failed")?;
+    let selected_pin = prepared
+        .as_ref()
+        .map(|prepared| serde_json::to_string(&prepared.pin))
+        .transpose()
+        .map_err(|_| "storage_failed")?;
     tx.execute("INSERT INTO local_assistant_chat_requests
         (connection_id,operation_id,grant_revision,project_id,identity_digest,project_version,goal_digest,goal,
         chat_id,task_id,message_id,state,created_at,expires_at,selected_pin_json)
@@ -609,22 +664,31 @@ async fn submit_inner(
             intent_digest: prepared.pin.intent_digest.clone(),
             goal_digest: digest.clone(),
         };
-        let workspace = db.get_project(project_id).map_err(|_| "storage_failed")?
-            .ok_or("project_not_available")?.workspace_path;
+        let workspace = db
+            .get_project(project_id)
+            .map_err(|_| "storage_failed")?
+            .ok_or("project_not_available")?
+            .workspace_path;
         let journal = bridge.journal.clone();
         let authority_guard = prepared.guard;
         let bound_task = task.clone();
         let bound_chat = chat.clone();
         let guard: crate::local_assistant_followup::Liveness = Arc::new(move || {
             let (expected, journal, workspace, task, chat, authority_guard) = (
-                expected.clone(), journal.clone(), workspace.clone(), bound_task.clone(),
-                bound_chat.clone(), authority_guard.clone(),
+                expected.clone(),
+                journal.clone(),
+                workspace.clone(),
+                bound_task.clone(),
+                bound_chat.clone(),
+                authority_guard.clone(),
             );
             Box::pin(async move {
-                if !authority_guard().await { return false; }
+                if !authority_guard().await {
+                    return false;
+                }
                 let db = journal.database().lock().await;
-                let admitted = selected::admitted_authority(&db, &task, &chat, &workspace)
-                    .as_ref() == Some(&expected);
+                let admitted = selected::admitted_authority(&db, &task, &chat, &workspace).as_ref()
+                    == Some(&expected);
                 drop(db);
                 admitted && authority_guard().await
             })
@@ -704,8 +768,13 @@ pub(super) async fn owner_request(
         None
     };
     if let Some(error) = error {
-        db.connection().execute("UPDATE local_assistant_chat_requests SET state='rejected',error_code=?3,goal=''
-          WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",params![connection,operation,error]).map_err(|_|"storage_failed")?;
+        db.connection()
+            .execute(
+                "UPDATE local_assistant_chat_requests SET state='rejected',error_code=?3,goal=''
+          WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",
+                params![connection, operation, error],
+            )
+            .map_err(|_| "storage_failed")?;
         crate::local_assistant_followup::forget_gateway(&request.task);
         return Ok(json!({"schema_version":1,"request":null}));
     }
@@ -760,7 +829,8 @@ pub(super) async fn owner_ack(
         || request.project != input.project_id
         || request.identity_digest != input.identity_digest
         || request.goal_digest != input.goal_digest
-        || request.pin.as_ref().map(|pin| pin.settings_digest.as_str()) != input.settings_digest.as_deref()
+        || request.pin.as_ref().map(|pin| pin.settings_digest.as_str())
+            != input.settings_digest.as_deref()
         || (request.pin.is_some() && !selected_capable)
         || request.state != "leased"
         || request.lease.as_deref() != Some(input.lease.as_str())
@@ -821,8 +891,12 @@ pub(super) async fn owner_ack(
         .is_none_or(|value| value <= admission_time)
         || !same_grant(&tx, &request, admission_time)
         || selected_gateway_status(bridge, &request).is_err()
-        || crate::local_assistant_chat_lifecycle::admission_fenced(&tx, Some(&request.chat), &request.task)
-            .unwrap_or(true)
+        || crate::local_assistant_chat_lifecycle::admission_fenced(
+            &tx,
+            Some(&request.chat),
+            &request.task,
+        )
+        .unwrap_or(true)
     {
         return Err("reservation_stale");
     }
@@ -868,7 +942,8 @@ pub(super) async fn owner_ack(
     // enqueue so revocation cannot slip between grant recheck and dispatch.
     // The coordinator cannot block us waiting for the journal lock.
     let route_error = selected_gateway_status(bridge, &request).err();
-    let still_authorized = route_error.is_none() && same_project(&db, &request)
+    let still_authorized = route_error.is_none()
+        && same_project(&db, &request)
         && same_grant(db.connection(), &request, now())
         && request
             .lease_expires
@@ -1099,12 +1174,23 @@ mod tests {
 
     #[tokio::test]
     async fn selected_seed_reserves_exact_settings_never_leases_legacy_and_revocation_fences() {
-        use evohime_model_gateway::{config::{ModelRouteConfig, ProviderProfileId}, providers::ProviderError, ModelGatewayConfig, RoutePreflight};
+        use evohime_model_gateway::{
+            config::{ModelRouteConfig, ProviderProfileId},
+            providers::ProviderError,
+            ModelGatewayConfig, RoutePreflight,
+        };
         use ring::signature::{Ed25519KeyPair, KeyPair};
         struct Evidence(String);
         impl RoutePreflight for Evidence {
-            fn check(&self, _r: &str, _m: Option<&str>, _now: u64) -> Result<(), ProviderError> { Ok(()) }
-            fn verified_free_route_identity_matches(&self, route: &str, model: &str, identity: &str) -> bool {
+            fn check(&self, _r: &str, _m: Option<&str>, _now: u64) -> Result<(), ProviderError> {
+                Ok(())
+            }
+            fn verified_free_route_identity_matches(
+                &self,
+                route: &str,
+                model: &str,
+                identity: &str,
+            ) -> bool {
                 route == "test-rout" && model == "qwen/qwen4-35b" && identity == self.0
             }
             fn is_verified_free_route(&self, route: &str, model: &str, _now: u64) -> bool {
@@ -1113,42 +1199,75 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().to_str().unwrap();
-        let project_id = format!("shell-project-{}", crate::task_memory::project_scope_id(workspace));
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(workspace)
+        );
         let journal = crate::EventJournal::open(dir.path().join("selected-test.db")).unwrap();
         let grant = {
             let db = journal.database().lock().await;
             crate::typed_agent_handoff_contract::register_shell_project(
-                &db, &project_id, 0,
-                serde_json::from_value(json!({"title":"Synthetic","workspace_path":workspace})).unwrap(),
-            ).unwrap();
+                &db,
+                &project_id,
+                0,
+                serde_json::from_value(json!({"title":"Synthetic","workspace_path":workspace}))
+                    .unwrap(),
+            )
+            .unwrap();
             let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
             let key = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
             let current = now();
             let pending = super::super::request_pairing(
-                db.connection(), &hex::encode(key.public_key().as_ref()), "selected-test-pair", current,
-            ).unwrap();
+                db.connection(),
+                &hex::encode(key.public_key().as_ref()),
+                "selected-test-pair",
+                current,
+            )
+            .unwrap();
             let id = pending["connection_id"].as_str().unwrap();
             let fingerprint = pending["fingerprint"].as_str().unwrap();
             let mut scope = super::super::all_projects_scope();
             scope.allow_ordinary_tasks = true;
             scope.allow_ordinary_task_selected = true;
-            super::super::approve_pairing(db.connection(), id, 1, "selected-test-approve", fingerprint, &scope, current).unwrap();
+            super::super::approve_pairing(
+                db.connection(),
+                id,
+                1,
+                "selected-test-approve",
+                fingerprint,
+                &scope,
+                current,
+            )
+            .unwrap();
             load_active_connection(db.connection(), id, current).unwrap()
         };
         // Synthetic exact fresh pricing evidence. No network refresh or model
         // inference is needed; the coordinator below has no model executor.
-        let route = ModelRouteConfig::openai_compatible("dummy-key", "https://api.rout.my/v1", "qwen/qwen4-35b")
-            .with_provider_profile(ProviderProfileId::Rout, None)
-            .with_credential_binding(Some("credential:00000000-0000-4000-8000-000000000001".into()));
-        let identity = ModelGateway::verified_free_route_identity_for_config("test-rout", &route).unwrap();
+        let route = ModelRouteConfig::openai_compatible(
+            "dummy-key",
+            "https://api.rout.my/v1",
+            "qwen/qwen4-35b",
+        )
+        .with_provider_profile(ProviderProfileId::Rout, None)
+        .with_credential_binding(Some(
+            "credential:00000000-0000-4000-8000-000000000001".into(),
+        ));
+        let identity =
+            ModelGateway::verified_free_route_identity_for_config("test-rout", &route).unwrap();
         let config = ModelGatewayConfig {
             default_route: "test-rout".into(),
             routes: std::collections::HashMap::from([("test-rout".into(), route)]),
         };
-        let gateway = Arc::new(ModelGateway::from_config(&config).unwrap().with_route_preflight(Arc::new(Evidence(identity))));
+        let gateway = Arc::new(
+            ModelGateway::from_config(&config)
+                .unwrap()
+                .with_route_preflight(Arc::new(Evidence(identity))),
+        );
         let shared = Arc::new(std::sync::RwLock::new(gateway));
-        let (coordinator, _events) = crate::TaskCoordinator::new_with_journal(16, None, journal.clone());
-        let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator).with_shared_gateway(shared.clone());
+        let (coordinator, _events) =
+            crate::TaskCoordinator::new_with_journal(16, None, journal.clone());
+        let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator)
+            .with_shared_gateway(shared.clone());
         *bridge.gateway_config.write().unwrap() = Some(config);
         assert!(owner_request(&bridge, "modern", true).await.unwrap()["request"].is_null());
         let catalog = ordinary_route_catalog_snapshot(&bridge, true);
@@ -1157,31 +1276,76 @@ mod tests {
         let settings: selected::Settings = serde_json::from_value(json!({
             "route_id":row["route_id"],"revision":row["revision"],"provider":"openai_compatible",
             "profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"
-        })).unwrap();
+        }))
+        .unwrap();
         let op = uuid::Uuid::new_v4().to_string();
         let goal = "Read the synthetic project";
-        let pending = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone()).await.unwrap();
+        let pending = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone())
+            .await
+            .unwrap();
         assert_eq!(pending["state"], "pending");
-        assert_eq!(pending["settings_digest"], settings.settings_digest().unwrap());
+        assert_eq!(
+            pending["settings_digest"],
+            settings.settings_digest().unwrap()
+        );
         assert_eq!(pending["effective_settings"], settings.effective());
         assert!(owner_request(&bridge, "legacy", false).await.unwrap()["request"].is_null());
         let lease = owner_request(&bridge, "modern", true).await.unwrap()["request"].clone();
         let chat = lease["chat_id"].as_str().unwrap();
         let task = lease["task_id"].as_str().unwrap();
         assert!(selected::matches_chat(task, chat));
-        assert_eq!(lease["client_message_id"], selected::message_for(task).unwrap());
-        assert_eq!(lease["selected_settings"], serde_json::to_value(&settings).unwrap());
+        assert_eq!(
+            lease["client_message_id"],
+            selected::message_for(task).unwrap()
+        );
+        assert_eq!(
+            lease["selected_settings"],
+            serde_json::to_value(&settings).unwrap()
+        );
         let ack = |settings_digest: Option<&str>| Acknowledge {
-            operation_id: op.clone(), project_id: project_id.clone(),
+            operation_id: op.clone(),
+            project_id: project_id.clone(),
             identity_digest: lease["identity_digest"].as_str().unwrap().into(),
             goal_digest: lease["goal_digest"].as_str().unwrap().into(),
-            lease: lease["lease"].as_str().unwrap().into(), outcome: "reserved".into(),
+            lease: lease["lease"].as_str().unwrap().into(),
+            outcome: "reserved".into(),
             settings_digest: settings_digest.map(str::to_owned),
         };
-        assert_eq!(owner_ack(&bridge, "modern", &grant.connection_id, grant.revision, ack(None), true).await, Err("reservation_stale"));
+        assert_eq!(
+            owner_ack(
+                &bridge,
+                "modern",
+                &grant.connection_id,
+                grant.revision,
+                ack(None),
+                true
+            )
+            .await,
+            Err("reservation_stale")
+        );
         let settings_digest = settings.settings_digest().unwrap();
-        assert_eq!(owner_ack(&bridge, "modern", &grant.connection_id, grant.revision, ack(Some(&settings_digest)), false).await, Err("reservation_stale"));
-        let admitted = owner_ack(&bridge, "modern", &grant.connection_id, grant.revision, ack(Some(&settings_digest)), true).await.unwrap();
+        assert_eq!(
+            owner_ack(
+                &bridge,
+                "modern",
+                &grant.connection_id,
+                grant.revision,
+                ack(Some(&settings_digest)),
+                false
+            )
+            .await,
+            Err("reservation_stale")
+        );
+        let admitted = owner_ack(
+            &bridge,
+            "modern",
+            &grant.connection_id,
+            grant.revision,
+            ack(Some(&settings_digest)),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(admitted["state"], "admitted");
         assert_eq!(admitted["task_id"], task);
         assert_eq!(admitted["settings_digest"], settings_digest);
@@ -1192,23 +1356,55 @@ mod tests {
             let authority = selected::admitted_authority(&db, task, chat, workspace).unwrap();
             assert_eq!(authority.settings_digest, settings_digest);
             assert_eq!(authority.goal_digest, crate::sha256_hex(goal.as_bytes()));
-            assert!(crate::local_assistant_chat_lifecycle::sole_terminal_seed(&db, &grant.connection_id, grant.revision, &project_id, chat).unwrap().is_none());
+            assert!(crate::local_assistant_chat_lifecycle::sole_terminal_seed(
+                &db,
+                &grant.connection_id,
+                grant.revision,
+                &project_id,
+                chat
+            )
+            .unwrap()
+            .is_none());
         }
-        assert_eq!(submit(&bridge, &grant, &project_id, &op, goal).await, Err("operation_conflict"));
+        assert_eq!(
+            submit(&bridge, &grant, &project_id, &op, goal).await,
+            Err("operation_conflict")
+        );
         let mut changed = settings.clone();
         changed.revision = uuid::Uuid::new_v4().to_string();
-        assert_eq!(submit_selected(&bridge, &grant, &project_id, &op, goal, changed).await, Err("operation_conflict"));
+        assert_eq!(
+            submit_selected(&bridge, &grant, &project_id, &op, goal, changed).await,
+            Err("operation_conflict")
+        );
         // Loss of the exact route/gateway cannot change a historical receipt or
         // silently pick an alternative route.
         *shared.write().unwrap() = Arc::new(evohime_model_gateway::mock_gateway(vec![]));
         assert!(!guard().await);
-        let replayed = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone()).await.unwrap();
+        let replayed = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone())
+            .await
+            .unwrap();
         assert_eq!(replayed["task_id"], task);
         assert_eq!(replayed["settings_digest"], settings_digest);
-        assert!(submit_selected(&bridge, &grant, &project_id, &uuid::Uuid::new_v4().to_string(), goal, settings).await.is_err());
+        assert!(submit_selected(
+            &bridge,
+            &grant,
+            &project_id,
+            &uuid::Uuid::new_v4().to_string(),
+            goal,
+            settings
+        )
+        .await
+        .is_err());
         {
             let db = journal.database().lock().await;
-            super::super::revoke_grant(db.connection(), &grant.connection_id, grant.revision, "selected-test-revoke", now()).unwrap();
+            super::super::revoke_grant(
+                db.connection(),
+                &grant.connection_id,
+                grant.revision,
+                "selected-test-revoke",
+                now(),
+            )
+            .unwrap();
             assert!(selected::admitted_authority(&db, task, chat, workspace).is_none());
         }
         assert!(!guard().await);
@@ -1219,10 +1415,14 @@ mod tests {
         let agent = crate::ToolAgent::new(
             Arc::new(evohime_model_gateway::mock_gateway(vec![])),
             Arc::new(evohime_tool_runtime::ToolRegistry::bootstrap()),
-        ).with_journal(journal.clone());
+        )
+        .with_journal(journal.clone());
         let (sender, _receiver) = tokio::sync::mpsc::channel(16);
         let result = crate::TaskExecutor::execute_in_conversation(
-            &agent, task.to_owned(), goal.to_owned(), std::path::PathBuf::from(workspace),
+            &agent,
+            task.to_owned(),
+            goal.to_owned(),
+            std::path::PathBuf::from(workspace),
             crate::ConversationExecutionContext {
                 preferred_route_hint: Some("cloud".into()),
                 conversation_id: Some(chat.to_owned()),
@@ -1235,9 +1435,13 @@ mod tests {
                 }),
                 ..Default::default()
             },
-            tokio_util::sync::CancellationToken::new(), crate::EventSink::new(sender),
-        ).await;
-        assert!(matches!(result, Err(crate::AgentRunError::Internal(ref code)) if code == "local_assistant_admission_missing"));
+            tokio_util::sync::CancellationToken::new(),
+            crate::EventSink::new(sender),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(crate::AgentRunError::Internal(ref code)) if code == "local_assistant_admission_missing")
+        );
         assert!(crate::local_assistant_followup::gateway_guard(task).is_none());
     }
 

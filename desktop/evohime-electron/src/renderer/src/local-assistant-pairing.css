@@ -4,6 +4,8 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
   width: min(660px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
+  height: min(700px, calc(100vh - 24px));
+  height: min(700px, calc(100dvh - 24px));
   max-height: min(700px, calc(100vh - 24px));
   max-height: min(700px, calc(100dvh - 24px));
   padding: 0;

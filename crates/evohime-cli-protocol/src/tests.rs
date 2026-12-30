@@ -1029,90 +1029,130 @@ async fn selected_seed_transport_binds_exact_signed_goal_and_settings() {
     let canonical = r#"{"route_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","revision":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","provider":"openai_compatible","profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"}"#;
     let settings: serde_json::Value = serde_json::from_str(canonical).unwrap();
     let server_settings = settings.clone();
-    let hash = |bytes: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+    let hash =
+        |bytes: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
     let expected_settings_digest = hash(canonical.as_bytes());
     let server_digest = expected_settings_digest.clone();
     let (client_stream, server_stream) = duplex(16 * 1024);
-    let server = tokio::spawn(async move {
-        let (mut reader, mut writer) = tokio::io::split(server_stream);
-        transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+    let server =
+        tokio::spawn(async move {
+            let (mut reader, mut writer) = tokio::io::split(server_stream);
+            transport::write_frame(&mut writer, &event_with_auth_challenge(1).encode_to_vec())
+                .await
+                .unwrap();
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::Handshake(handshake)) = envelope.command
+            else {
+                panic!("handshake")
+            };
+            assert!(handshake
+                .capabilities
+                .contains(&"ordinary_chat_selected_seed".to_owned()));
+            let mut ready = ready_event(2);
+            if let Some(generated::event_envelope::Event::Ready(info)) = &mut ready.event {
+                info.core_info = Some(generated::CoreInfo {
+                    capabilities: vec!["ordinary_chat_selected_seed".into()],
+                    ..Default::default()
+                });
+            }
+            transport::write_frame(&mut writer, &ready.encode_to_vec())
+                .await
+                .unwrap();
+            let reply = |request_id: &str, result: serde_json::Value| {
+                let mut event = ready_event(0);
+                event.event_type = "local_assistant_bridge.result".into();
+                event.event = None;
+                event.payload = serde_json::to_vec(
+                    &json!({"accepted":true,"request_id":request_id,"result":result}),
+                )
+                .unwrap();
+                event
+            };
+            let nonce = hex::encode([1; 32]);
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) =
+                envelope.command
+            else {
+                panic!("challenge")
+            };
+            assert_eq!(call.operation, "local_bridge.challenge");
+            transport::write_frame(
+                &mut writer,
+                &reply(
+                    &envelope.request_id,
+                    json!({"connection_id":connection,"version":3,"nonce":nonce}),
+                )
+                .encode_to_vec(),
+            )
             .await
             .unwrap();
-        let data = transport::read_frame(&mut reader).await.unwrap();
-        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
-        let Some(generated::command_envelope::Command::Handshake(handshake)) = envelope.command
-        else {
-            panic!("handshake")
-        };
-        assert!(handshake.capabilities.contains(&"ordinary_chat_selected_seed".to_owned()));
-        let mut ready = ready_event(2);
-        if let Some(generated::event_envelope::Event::Ready(info)) = &mut ready.event {
-            info.core_info = Some(generated::CoreInfo {
-                capabilities: vec!["ordinary_chat_selected_seed".into()],
-                ..Default::default()
-            });
-        }
-        transport::write_frame(&mut writer, &ready.encode_to_vec()).await.unwrap();
-        let reply = |request_id: &str, result: serde_json::Value| {
-            let mut event = ready_event(0);
-            event.event_type = "local_assistant_bridge.result".into();
-            event.event = None;
-            event.payload = serde_json::to_vec(
-                &json!({"accepted":true,"request_id":request_id,"result":result}),
-            )
-            .unwrap();
-            event
-        };
-        let nonce = hex::encode([1; 32]);
-        let data = transport::read_frame(&mut reader).await.unwrap();
-        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
-        let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) = envelope.command else {
-            panic!("challenge")
-        };
-        assert_eq!(call.operation, "local_bridge.challenge");
-        transport::write_frame(
-            &mut writer,
-            &reply(&envelope.request_id, json!({"connection_id":connection,"version":3,"nonce":nonce})).encode_to_vec(),
-        ).await.unwrap();
-        let data = transport::read_frame(&mut reader).await.unwrap();
-        let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
-        let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) = envelope.command else {
-            panic!("selected call")
-        };
-        assert_eq!(call.operation, "local_bridge.control_task_submit_selected");
-        assert_eq!(call.expected_version, 3);
-        let payload: serde_json::Value = serde_json::from_slice(&call.payload).unwrap();
-        assert_eq!(payload["goal"], goal);
-        assert_eq!(payload["settings"], server_settings);
-        assert_eq!(payload["project_id"], server_project);
-        assert_eq!(payload["operation_id"], operation_id);
-        assert_eq!(payload.as_object().unwrap().len(), 5);
-        let canonical_intent = format!(r#"{{"goal_sha256":"{}","settings":{canonical}}}"#, hash(goal.as_bytes()));
-        let intent = hash(canonical_intent.as_bytes());
-        let signed = |digest: &str| session::local_assistant_project_challenge_message(
-            connection, &handshake.client_id, 3, &envelope.request_id, &nonce,
-            "local_bridge.control_task_submit_selected", &server_project, operation_id, digest,
-        );
-        let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
-        let verifier = UnparsedPublicKey::new(&ED25519, &public);
-        verifier.verify(&signed(&intent), &signature).unwrap();
-        assert!(verifier.verify(&signed(&hash(goal.as_bytes())), &signature).is_err());
-        let mut effective = server_settings;
-        effective["permission_mode"] = json!("read_only");
-        effective["isolation_mode"] = json!("shared_workspace");
-        effective["route_policy"] = json!("verified_free_only");
-        transport::write_frame(
+            let data = transport::read_frame(&mut reader).await.unwrap();
+            let envelope = generated::CommandEnvelope::decode(data.as_slice()).unwrap();
+            let Some(generated::command_envelope::Command::RemoteConversationChannels(call)) =
+                envelope.command
+            else {
+                panic!("selected call")
+            };
+            assert_eq!(call.operation, "local_bridge.control_task_submit_selected");
+            assert_eq!(call.expected_version, 3);
+            let payload: serde_json::Value = serde_json::from_slice(&call.payload).unwrap();
+            assert_eq!(payload["goal"], goal);
+            assert_eq!(payload["settings"], server_settings);
+            assert_eq!(payload["project_id"], server_project);
+            assert_eq!(payload["operation_id"], operation_id);
+            assert_eq!(payload.as_object().unwrap().len(), 5);
+            let canonical_intent = format!(
+                r#"{{"goal_sha256":"{}","settings":{canonical}}}"#,
+                hash(goal.as_bytes())
+            );
+            let intent = hash(canonical_intent.as_bytes());
+            let signed = |digest: &str| {
+                session::local_assistant_project_challenge_message(
+                    connection,
+                    &handshake.client_id,
+                    3,
+                    &envelope.request_id,
+                    &nonce,
+                    "local_bridge.control_task_submit_selected",
+                    &server_project,
+                    operation_id,
+                    digest,
+                )
+            };
+            let signature = hex::decode(payload["signature"].as_str().unwrap()).unwrap();
+            let verifier = UnparsedPublicKey::new(&ED25519, &public);
+            verifier.verify(&signed(&intent), &signature).unwrap();
+            assert!(verifier
+                .verify(&signed(&hash(goal.as_bytes())), &signature)
+                .is_err());
+            let mut effective = server_settings;
+            effective["permission_mode"] = json!("read_only");
+            effective["isolation_mode"] = json!("shared_workspace");
+            effective["route_policy"] = json!("verified_free_only");
+            transport::write_frame(
             &mut writer,
             &reply(&envelope.request_id, json!({
                 "schema_version":1,"project_id":server_project,"operation_id":operation_id,
                 "state":"pending","effective_settings":effective,"settings_digest":server_digest
             })).encode_to_vec(),
         ).await.unwrap();
-    });
-    let mut client = CoreClient::connect(client_stream, &context, 0).await.unwrap();
-    let receipt = client.local_bridge_control_task_submit_selected(
-        connection, &private_hex, &project, operation_id, goal, &settings,
-    ).await.unwrap();
+        });
+    let mut client = CoreClient::connect(client_stream, &context, 0)
+        .await
+        .unwrap();
+    let receipt = client
+        .local_bridge_control_task_submit_selected(
+            connection,
+            &private_hex,
+            &project,
+            operation_id,
+            goal,
+            &settings,
+        )
+        .await
+        .unwrap();
     assert_eq!(receipt["state"], "pending");
     assert_eq!(receipt["settings_digest"], expected_settings_digest);
     assert_eq!(receipt["effective_settings"]["model"], "qwen/qwen4-35b");
