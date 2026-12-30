@@ -1914,7 +1914,7 @@ impl ToolRegistry {
         if self.local_assistant_read_only(ctx)? && !local_assistant_read_only_tool_allowed(name) {
             return Ok(ToolPreflightDecision::Denied(Permission::ShellExecute));
         }
-        let scoped_write_mode = self.local_assistant_scoped_write_mode(ctx, name, &input)?;
+        let scoped_write_mode = self.local_assistant_scoped_write_mode(ctx, name, input)?;
         if name.starts_with(tools::self_development::TOOL_PREFIX)
             && !tools::self_development::profile_permitted(
                 ctx.self_development_profile.as_deref().unwrap_or_default(),

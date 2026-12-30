@@ -229,7 +229,9 @@ where
     ids.truncate(MAX_PROJECTS);
     let mut projects = Vec::new();
     for id in ids {
-        if !shell_project_id(&id) {
+        if !shell_project_id(&id)
+            || !super::project_create_control::project_admitted(database.connection(), &id)?
+        {
             continue;
         }
         let Some(project) = database.get_project(&id).map_err(|_| "storage_failed")? else {

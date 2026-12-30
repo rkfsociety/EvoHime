@@ -182,7 +182,6 @@ fn authenticated_unquarantine_is_terminal_and_never_dispatchable() {
     runtime.prepare(request.clone()).unwrap();
     runtime.mark_started(id).unwrap();
     runtime.mark_pending_recovery(id, "unknown").unwrap();
-    drop(runtime);
     let persisted: (String, String) = db
         .query_row(
             "SELECT state,recovery_code FROM receipt_actions WHERE action_id=?1",

@@ -343,52 +343,82 @@ fn load(db: &Connection, effect_id: &str) -> Result<Option<StoredEffect>, &'stat
 use serde_json::{json, Value};
 
 fn view(effect: &StoredEffect) -> Value {
-    json!({
-        "schema_version": 1,
-        "effect_id": effect.intent.effect_id,
-        "core_instance_id": effect.intent.core_instance_id,
-        "tool_call_id": effect.intent.tool_call_id,
-        "action_id": effect.intent.action_id,
-        "attempt_id": effect.intent.attempt_id,
-        "route": effect.intent.route,
-        "route_id": effect.intent.route_id,
-        "model": effect.intent.model,
-        "route_identity": effect.intent.route_identity,
-        "settings_digest": effect.intent.settings_digest,
-        "selection_intent_digest": effect.intent.selection_intent_digest,
-        "receipt_scope": effect.intent.receipt_scope,
-        "receipt_call_hash": effect.intent.receipt_call_hash,
-        "workspace_path": effect.intent.workspace_path,
-        "workspace_root": effect.intent.binding.root,
-        "permission_mode": effect.intent.permission_mode,
-        "permission_policy_revision": effect.intent.permission_policy_revision,
-        "permission_subject": effect.intent.permission_subject,
-        "request_digest": effect.request_digest,
-        "state": effect.state,
-        "connection_id": effect.intent.connection_id,
-        "parent_revision": effect.intent.parent_revision,
-        "task_id": effect.intent.task_id,
-        "chat_id": effect.intent.chat_id,
-        "project_id": effect.intent.project_id,
-        "project_version": effect.intent.project_version,
-        "identity_digest": effect.intent.identity_digest,
-        "tool": effect.intent.binding.tool,
-        "path": effect.intent.binding.path,
-        "input_digest": effect.intent.binding.input_digest,
-        "target_digest": effect.intent.binding.target_digest,
-        "expected_hash": effect.intent.binding.expected_hash,
-        "result_hash": effect.intent.binding.result_hash,
-        "policy_revision": effect.intent.policy_revision,
-        "write_revision": effect.intent.write_revision,
-        "owner_policy_epoch": effect.intent.owner_policy_epoch,
-        "owner_policy_lineage": effect.intent.owner_policy_lineage,
-        "owner_policy_digest": effect.intent.owner_policy_digest,
-        "owner_generation": effect.owner_generation,
-        "lease": effect.lease,
-        "lease_expires_at_ms": effect.lease_expires_at_ms,
-        "expires_at_ms": effect.intent.expires_at_ms,
-        "terminal": effect.terminal_json.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-    })
+    let fields = [
+        ("schema_version", json!(1)),
+        ("effect_id", json!(effect.intent.effect_id)),
+        ("core_instance_id", json!(effect.intent.core_instance_id)),
+        ("tool_call_id", json!(effect.intent.tool_call_id)),
+        ("action_id", json!(effect.intent.action_id)),
+        ("attempt_id", json!(effect.intent.attempt_id)),
+        ("route", json!(effect.intent.route)),
+        ("route_id", json!(effect.intent.route_id)),
+        ("model", json!(effect.intent.model)),
+        ("route_identity", json!(effect.intent.route_identity)),
+        ("settings_digest", json!(effect.intent.settings_digest)),
+        (
+            "selection_intent_digest",
+            json!(effect.intent.selection_intent_digest),
+        ),
+        ("receipt_scope", json!(effect.intent.receipt_scope)),
+        ("receipt_call_hash", json!(effect.intent.receipt_call_hash)),
+        ("workspace_path", json!(effect.intent.workspace_path)),
+        ("workspace_root", json!(effect.intent.binding.root)),
+        ("permission_mode", json!(effect.intent.permission_mode)),
+        (
+            "permission_policy_revision",
+            json!(effect.intent.permission_policy_revision),
+        ),
+        (
+            "permission_subject",
+            json!(effect.intent.permission_subject),
+        ),
+        ("request_digest", json!(effect.request_digest)),
+        ("state", json!(effect.state)),
+        ("connection_id", json!(effect.intent.connection_id)),
+        ("parent_revision", json!(effect.intent.parent_revision)),
+        ("task_id", json!(effect.intent.task_id)),
+        ("chat_id", json!(effect.intent.chat_id)),
+        ("project_id", json!(effect.intent.project_id)),
+        ("project_version", json!(effect.intent.project_version)),
+        ("identity_digest", json!(effect.intent.identity_digest)),
+        ("tool", json!(effect.intent.binding.tool)),
+        ("path", json!(effect.intent.binding.path)),
+        ("input_digest", json!(effect.intent.binding.input_digest)),
+        ("target_digest", json!(effect.intent.binding.target_digest)),
+        ("expected_hash", json!(effect.intent.binding.expected_hash)),
+        ("result_hash", json!(effect.intent.binding.result_hash)),
+        ("policy_revision", json!(effect.intent.policy_revision)),
+        ("write_revision", json!(effect.intent.write_revision)),
+        (
+            "owner_policy_epoch",
+            json!(effect.intent.owner_policy_epoch),
+        ),
+        (
+            "owner_policy_lineage",
+            json!(effect.intent.owner_policy_lineage),
+        ),
+        (
+            "owner_policy_digest",
+            json!(effect.intent.owner_policy_digest),
+        ),
+        ("owner_generation", json!(effect.owner_generation)),
+        ("lease", json!(effect.lease)),
+        ("lease_expires_at_ms", json!(effect.lease_expires_at_ms)),
+        ("expires_at_ms", json!(effect.intent.expires_at_ms)),
+        (
+            "terminal",
+            json!(effect
+                .terminal_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())),
+        ),
+    ];
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
 }
 
 fn shell_owner(client: &crate::ipc_bridge::AuthenticatedIpcClient) -> Result<(), &'static str> {

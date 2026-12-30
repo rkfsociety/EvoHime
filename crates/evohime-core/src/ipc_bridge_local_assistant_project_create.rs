@@ -241,7 +241,8 @@ pub(super) fn schema(db: &Connection) -> Result<(), &'static str> {
 }
 
 /// Hide project rows created by this flow until the exact Shell binding ACK is
-/// durable. Legacy native registrations have no operation row and stay visible.
+/// durable and its native directory still matches. Legacy native registrations
+/// have no operation row and retain their existing admission behavior.
 pub(crate) fn project_admitted(db: &Connection, project_id: &str) -> Result<bool, &'static str> {
     let table_exists: bool = db
         .query_row(
@@ -253,13 +254,57 @@ pub(crate) fn project_admitted(db: &Connection, project_id: &str) -> Result<bool
     if !table_exists {
         return Ok(true);
     }
-    db.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM local_assistant_project_create_operations
-         WHERE project_id=?1 AND state<>'completed')",
-        [project_id],
-        |row| row.get(0),
-    )
-    .map_err(|_| "storage_failed")
+    let mut statement = db
+        .prepare(
+            "SELECT state,owner_workspace_path,canonical_workspace_path,directory_identity
+             FROM local_assistant_project_create_operations WHERE project_id=?1 LIMIT 2",
+        )
+        .map_err(|_| "storage_failed")?;
+    let receipts = statement
+        .query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .map_err(|_| "storage_failed")?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "storage_failed")?;
+    let [receipt] = receipts.as_slice() else {
+        return Ok(receipts.is_empty());
+    };
+    let (state, Some(owner_path), Some(canonical), Some(native)) = receipt else {
+        return Ok(false);
+    };
+    if state != "completed" || !valid_path_intent(owner_path) || !valid_path_intent(canonical) {
+        return Ok(false);
+    }
+    let workspace: Option<String> = db
+        .query_row(
+            "SELECT workspace_path FROM projects WHERE id=?1",
+            [project_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "storage_failed")?;
+    if workspace.as_deref() != Some(owner_path.as_str()) {
+        return Ok(false);
+    }
+    // Probe the named directory itself, not just its canonical target: on
+    // Windows the native identity helper rejects final-component reparse points.
+    // Re-check the canonical name and identity to reject observed replacements.
+    let directory_matches = || {
+        canonical_owner_path(owner_path).ok().as_deref() == Some(canonical.as_str())
+            && crate::hive_project_specialists::native_directory_identity(std::path::Path::new(
+                owner_path,
+            ))
+            .ok()
+            .as_deref()
+                == Some(native.as_str())
+    };
+    Ok(directory_matches() && directory_matches())
 }
 
 #[derive(Clone, Debug)]
@@ -1161,7 +1206,8 @@ mod tests {
             "UPDATE local_assistant_project_create_operations SET state='completed' WHERE connection_id='connection' AND operation_id=?1",
             [request().operation_id],
         ).unwrap();
-        assert!(project_admitted(&database, "shell-project-hidden").unwrap());
+        // Completion without the exact persisted native receipt remains hidden.
+        assert!(!project_admitted(&database, "shell-project-hidden").unwrap());
         let row = load(&database, "connection", &request().operation_id)
             .unwrap()
             .unwrap();
@@ -1182,6 +1228,64 @@ mod tests {
             public_projection(&row)["error_code"],
             "owner_outcome_unknown"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn completed_project_admission_rejects_replaced_directory_at_same_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("project");
+        std::fs::create_dir(&path).unwrap();
+        let owner_path = canonical_owner_path(path.to_str().unwrap()).unwrap();
+        let canonical = canonical_owner_path(&owner_path).unwrap();
+        let native = crate::hive_project_specialists::native_directory_identity(
+            std::path::Path::new(&owner_path),
+        )
+        .unwrap();
+        let database = Connection::open_in_memory().unwrap();
+        schema(&database).unwrap();
+        database
+            .execute_batch("CREATE TABLE projects(id TEXT PRIMARY KEY, workspace_path TEXT);")
+            .unwrap();
+        database
+            .execute(
+                "INSERT INTO projects(id,workspace_path) VALUES ('shell-project-replacement',?1)",
+                [&owner_path],
+            )
+            .unwrap();
+        database.execute(
+            "INSERT INTO local_assistant_project_create_operations
+             (connection_id,operation_id,grant_revision,grant_expires_at_ms,fingerprint,request_digest,
+              project_path_intent,project_name,state,created_at_ms,updated_at_ms,expires_at_ms,
+              owner_workspace_path,canonical_workspace_path,directory_identity,project_id,project_version,identity_digest)
+             VALUES ('connection',?1,1,5000,'fingerprint',?2,?3,'Evo','core_registered',1000,1000,3000,
+              ?3,?4,?5,'shell-project-replacement',1,?6)",
+            params![request().operation_id,"a".repeat(64),owner_path,canonical,native,"b".repeat(64)],
+        ).unwrap();
+        assert!(!project_admitted(&database, "shell-project-replacement").unwrap());
+        database
+            .execute(
+                "UPDATE local_assistant_project_create_operations SET state='completed'
+             WHERE project_id='shell-project-replacement'",
+                [],
+            )
+            .unwrap();
+        assert!(project_admitted(&database, "shell-project-replacement").unwrap());
+
+        // Preserve the original directory so Windows cannot immediately reuse
+        // its file identity for the new directory occupying the same name.
+        std::fs::rename(&path, directory.path().join("original")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(canonical_owner_path(&owner_path).unwrap(), canonical);
+        assert_ne!(
+            crate::hive_project_specialists::native_directory_identity(&path).unwrap(),
+            native
+        );
+        assert!(!project_admitted(&database, "shell-project-replacement").unwrap());
+        let row = load(&database, "connection", &request().operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, "completed");
     }
 
     #[test]

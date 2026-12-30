@@ -158,7 +158,8 @@ async fn authenticates_and_sends_commands_over_duplex_transport() {
                 "resync",
                 "local-assistant-bridge-v1",
                 "ordinary_chat_signed_followup",
-                "ordinary_chat_selected_seed"
+                "ordinary_chat_selected_seed",
+                "ordinary_chat_permission_modes_v1"
             ]
         );
         assert_eq!(
@@ -322,6 +323,7 @@ async fn authenticates_and_sends_commands_over_duplex_transport() {
         .await
         .expect("client authentication");
     assert_eq!(client.sequence(), 42);
+    assert!(!client.selected_permission_modes_supported);
     client
         .start("task-1".into(), "hello".into(), "/workspace".into())
         .await

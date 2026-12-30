@@ -703,6 +703,40 @@ mod tests {
         assert_ne!(one.digest(), two.digest());
     }
 
+    /// Real Windows fixtures must satisfy the production root policy. The
+    /// tempfile default prefix starts with a dot; runner TEMP may also use
+    /// an 8.3 alias. Neither is an acceptable project root spelling.
+    #[cfg(windows)]
+    fn canonical_owner_effect_fixture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new()
+            .prefix("owner-effect-")
+            .tempdir()
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        assert!(
+            native::root_path(&root).is_ok(),
+            "fixture must be a non-hidden canonical fixed-drive project root"
+        );
+        (dir, root)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_root_rejects_protected_and_short_alias_components() {
+        let (_fixture, root) = canonical_owner_effect_fixture();
+        let hidden = root.join(".git");
+        std::fs::create_dir(&hidden).unwrap();
+        let hidden = hidden.canonicalize().unwrap();
+        assert!(matches!(
+            native::root_path(&hidden),
+            Err(OwnerFileEffectError::Rejected("unsafe_root"))
+        ));
+        assert!(matches!(
+            native::root_path(&root.join("PROJEC~1")),
+            Err(OwnerFileEffectError::Rejected("unsafe_root"))
+        ));
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn dropped_join_handle_retains_permit_until_terminal() {
@@ -737,11 +771,11 @@ mod tests {
                 self.release.recv_timeout(Duration::from_secs(5)).unwrap();
             }
         }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.rs");
+        let (_fixture, root) = canonical_owner_effect_fixture();
+        let path = root.join("source.rs");
         std::fs::write(&path, "old").unwrap();
         let prepared = OwnerFileEffect::prepare(
-            dir.path(),
+            &root,
             "write",
             serde_json::json!({
                 "path": "source.rs", "content": "new", "expected_hash": hash(b"old")
@@ -775,14 +809,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn existing_file_and_hard_link_proof() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source.rs");
+        let (_fixture, root) = canonical_owner_effect_fixture();
+        let path = root.join("source.rs");
         std::fs::write(&path, "old").unwrap();
         let input =
             serde_json::json!({"path":"source.rs","content":"new","expected_hash":hash(b"old")});
-        assert!(OwnerFileEffect::prepare(dir.path(), "write", input.clone()).is_ok());
-        std::fs::hard_link(&path, dir.path().join("alias.rs")).unwrap();
-        assert!(OwnerFileEffect::prepare(dir.path(), "write", input).is_err());
+        assert!(OwnerFileEffect::prepare(&root, "write", input.clone()).is_ok());
+        std::fs::hard_link(&path, root.join("alias.rs")).unwrap();
+        assert!(OwnerFileEffect::prepare(&root, "write", input).is_err());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
     }
 }

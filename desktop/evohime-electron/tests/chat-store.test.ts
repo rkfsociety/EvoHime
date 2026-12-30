@@ -75,7 +75,7 @@ describe('chat store', () => {
     expect(stored.selectedOrdinaryModeV2Reservations[0].ownerRoutePin).toEqual({owner_route:'test-rout',owner_route_identity:'d'.repeat(64)})
     const authority=await newStore(f.path).ownerEffectAuthorities()
     expect(authority).toHaveLength(1)
-    expect(authority[0].ownerRoutePin.owner_route).toBe('test-rout')
+    expect(authority[0]?.ownerRoutePin.owner_route).toBe('test-rout')
     expect(stored.chats[0].session).toEqual({provider:'openai_compatible',profileId:'rout',model:'qwen/qwen4-35b',
       isolationMode:'shared_workspace',reasoningEffort:'auto'})
     const row=await newStore(f.path).open(f.seed.chatId)

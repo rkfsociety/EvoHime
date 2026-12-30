@@ -1687,6 +1687,11 @@ impl IpcBridge {
                     pin.settings.permission_mode,
                 )
                 .is_ok()
+                    && project_create_control::project_admitted(
+                        db.connection(),
+                        &project.project_id,
+                    )
+                    .unwrap_or(false)
                     && db
                         .get_project(&project.project_id)
                         .ok()
@@ -1827,6 +1832,11 @@ impl IpcBridge {
                     return false;
                 }
                 let db = journal.database().lock().await;
+                if !project_create_control::project_admitted(db.connection(), &project)
+                    .unwrap_or(false)
+                {
+                    return false;
+                }
                 let Some(record) = db.get_project(&project).ok().flatten() else {
                     return false;
                 };
