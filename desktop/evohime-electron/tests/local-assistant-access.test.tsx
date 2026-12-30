@@ -23,6 +23,9 @@ function response(result: unknown, errorCode?: string): CoreEvent {
   return {sequenceId:0,taskId:'',eventType:'local_assistant_bridge.result',executionEvent:null,
     payload:JSON.stringify(errorCode ? {request_id:requestId,accepted:false,error_code:errorCode} : {request_id:requestId,accepted:true,result})}
 }
+function summaryParagraphText(container: HTMLElement, label: string): string {
+  return within(container).getByText(label,{exact:true}).closest('p')?.textContent ?? ''
+}
 const operations = () => invoke.mock.calls.map(call => (call[1] as {operation:string}).operation)
 describe('local assistant owner consent',()=>{
   beforeEach(()=>{
@@ -269,8 +272,7 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(full)
     expect(within(modal).queryByRole('combobox')).toBeNull()
     expect(within(modal).getByText(/пауза и возобновление без повторного согласия/i)).toBeTruthy()
-    const autonomy=within(modal).getByRole('checkbox',{name:/Разрешить этому подключению включать/})
-    fireEvent.click(autonomy)
+    expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('run и drain глобальной автономности')
     expect(within(modal).getByText(/Управление интерфейсом:.*не делает скриншоты/)).toBeTruthy()
     const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
     expect(allow.disabled).toBe(true)
@@ -378,6 +380,12 @@ describe('local assistant owner consent',()=>{
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    expect(save.disabled).toBe(true)
+    expect(operations()).not.toContain('local_bridge.owner_update_scope')
+    fireEvent.click(within(modal).getByRole('button',{name:'Include all supported capabilities'}))
+    expect((within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement).checked).toBe(false)
+    expect(save.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     fireEvent.click(save)
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
@@ -388,25 +396,25 @@ describe('local assistant owner consent',()=>{
     expect(screen.queryByText('Eva window screenshots allowed')).toBeNull()
   })
 
-  it('leaves explicit selected route permission off for a new full-access pairing',()=>{
+  it('includes a supported verified-free route in a new Full access choice',()=>{
     locale.value='en'
     const {rerender}=render(surface([]))
     const pending={...grant,allow_ordinary_task_selected:false}
     rerender(surface([response({grants:[pending],projects})]))
     const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
     fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
-    const selected=within(modal).getByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'}) as HTMLInputElement
-    expect(selected.checked).toBe(false)
+    expect(within(modal).queryByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'})).toBeNull()
+    expect(summaryParagraphText(modal,'Included in this approval:')).toContain('verified-free route selection')
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     fireEvent.click(within(modal).getByRole('button',{name:'Allow full access'}))
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.approve',connectionId,expectedVersion:1,
       payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,
-        allow_ordinary_tasks:true,allow_ordinary_task_selected:false})
+        allow_ordinary_tasks:true,allow_ordinary_task_selected:true})
     }))
   })
 
-  it('requires separate selected route opt-in and renewed verification, rejecting an ACK without it',()=>{
+  it('adds selected-route consent only in Custom mode after fresh verification and rejects an ACK without it',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,
       allow_app_updates:true,allow_ordinary_tasks:true,allow_ordinary_task_selected:false}
@@ -417,7 +425,9 @@ describe('local assistant owner consent',()=>{
     expect(operations()).not.toContain('local_bridge.owner_update_scope')
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    const selected=within(modal).getByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'}) as HTMLInputElement
+    expect(summaryParagraphText(modal,'Supported but not granted:')).toContain('verified-free route selection')
+    fireEvent.click(within(modal).getByRole('radio',{name:'Custom full access'}))
+    const selected=within(modal).getByRole('checkbox',{name:'Allow verified-free route selection'}) as HTMLInputElement
     const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(selected.checked).toBe(false)
@@ -439,7 +449,7 @@ describe('local assistant owner consent',()=>{
     expect(screen.queryByText('Explicit verified-free task selection granted')).toBeNull()
   })
 
-  it('revokes selected route permission separately while preserving full access',()=>{
+  it('revokes selected route permission in Custom mode while preserving other full-scope grants',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,
       allow_app_updates:true,allow_ordinary_tasks:true,allow_ordinary_task_selected:true}
@@ -449,7 +459,8 @@ describe('local assistant owner consent',()=>{
     expect(screen.getByText('Explicit verified-free task selection granted')).toBeTruthy()
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
-    const selected=within(modal).getByRole('checkbox',{name:'Separately allow verified-free route selection for new read-only tasks'}) as HTMLInputElement
+    fireEvent.click(within(modal).getByRole('radio',{name:'Custom full access'}))
+    const selected=within(modal).getByRole('checkbox',{name:'Allow verified-free route selection'}) as HTMLInputElement
     const verified=within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(selected.checked).toBe(true)
@@ -468,25 +479,30 @@ describe('local assistant owner consent',()=>{
     expect(screen.getByText('Explicit task selection not granted')).toBeTruthy()
   })
 
-  it('does not enable the new selected permission during an unrelated full-access edit',()=>{
+  it('preserves ungranted update and task permissions during a Custom edit',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,
-      allow_app_updates:false,allow_ordinary_tasks:true,allow_ordinary_task_selected:false}
+      allow_app_updates:false,allow_ordinary_tasks:false,allow_global_autonomy:false,allow_ordinary_task_selected:false}
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[active],projects})]))
     rerender(surface([response({proposals:[]})]))
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Custom full access'}))
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Allow global autonomy run and drain'}))
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     fireEvent.click(within(modal).getByRole('button',{name:'Save permissions'}))
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
-      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,
-        allow_ordinary_tasks:true,allow_ordinary_task_selected:false})
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:false,
+        allow_global_autonomy:true,allow_ordinary_tasks:false,allow_ordinary_task_selected:false})
     }))
+    rerender(surface([response({...active,version:3,allow_global_autonomy:true})]))
+    expect(screen.getByText('Global Hive autonomy run/drain allowed; stop requires durable idle evidence')).toBeTruthy()
+    expect(screen.queryByText('Invalid local assistant response.')).toBeNull()
   })
 
-  it('does not silently upgrade existing full access to updater access',()=>{
+  it('keeps existing update and task grants exact until the owner explicitly includes all capabilities',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:false,allow_ordinary_tasks:false}
     const {rerender}=render(surface([]))
@@ -501,7 +517,12 @@ describe('local assistant owner consent',()=>{
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
-    expect(save.disabled).toBe(false)
+    expect(save.disabled).toBe(true)
+    expect(operations()).not.toContain('local_bridge.owner_update_scope')
+    fireEvent.click(within(modal).getByRole('button',{name:'Include all supported capabilities'}))
+    expect((within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement).checked).toBe(false)
+    expect(save.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     fireEvent.click(save)
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
@@ -543,12 +564,14 @@ describe('local assistant owner consent',()=>{
     expect(screen.queryByRole('button',{name:'Change permissions'})).toBeNull()
   })
 
-  it('uses three exclusive scope choices, keeps limitations and identity visible, and collapses the long details',()=>{
+  it('uses four exclusive scope choices, distinguishes included and missing rights, and keeps identity visible',()=>{
     const {rerender}=render(surface([],false,true,'connected',false))
-    rerender(surface([response({grants:[grant],projects})],false,true,'connected',false))
+    const supported={...grant,allow_global_autonomy:false,allow_ordinary_task_selected:false,
+      allow_ui_snapshot:false,allow_ui_window_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}
+    rerender(surface([response({grants:[supported],projects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
     const choices=within(modal).getAllByRole('radio') as HTMLInputElement[]
-    expect(choices).toHaveLength(3)
+    expect(choices).toHaveLength(4)
     expect(choices.filter(input=>input.checked)).toHaveLength(1)
     expect(within(modal).getByText(fingerprint)).toBeTruthy()
     expect(within(modal).getByText('Доступ действует 24 часа.')).toBeTruthy()
@@ -557,7 +580,8 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
     expect(choices.filter(input=>input.checked)).toHaveLength(1)
     expect(within(modal).queryByRole('combobox')).toBeNull()
-    expect(within(modal).getByText(/Доступно:/)).toBeTruthy()
+    expect(within(modal).getByText(/В это разрешение входят:/)).toBeTruthy()
+    expect(within(modal).queryByText(/Поддерживается, но не разрешено:/)).toBeNull()
     expect(within(modal).getByText(/Недоступно:/)).toBeTruthy()
     expect(within(modal).getByText(/удалённая установка и перезапуск\./)).toBeTruthy()
     const detail=within(modal).getByText('Все разрешения и ограничения').closest('details') as HTMLDetailsElement
@@ -618,9 +642,50 @@ describe('local assistant owner consent',()=>{
     }))
   })
 
-  it('does not silently upgrade a partially granted active full access; save after fingerprint includes every supported option',()=>{
+  it('includes every supported optional capability with one Full access choice and keeps the separate fingerprint check',()=>{
+    const supported={...grant,allow_global_autonomy:false,allow_ordinary_task_selected:false,
+      allow_ui_snapshot:false,allow_ui_window_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[supported],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
+    expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('run и drain глобальной автономности')
+    expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('выбор проверенного бесплатного маршрута')
+    expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
+    const verify=within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement
+    const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
+    expect(allow.disabled).toBe(true)
+    fireEvent.click(verify)
+    fireEvent.click(allow)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,
+        allow_global_autonomy:true,allow_ordinary_tasks:true,allow_ordinary_task_selected:true,allow_ui_snapshot:true,
+        allow_ui_window_snapshot:true,allow_chat_management:true,allow_chat_deletion:true})
+    }))
+  })
+
+  it('keeps Full access concise and available in English on a narrow viewport',()=>{
     locale.value='en'
-    const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[{...grant,allow_global_autonomy:false,allow_ordinary_task_selected:false}],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Connect a local assistant?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    const included=summaryParagraphText(modal,'Included in this approval:')
+    expect(included).toContain('global autonomy run and drain')
+    expect(included).toContain('verified-free route selection')
+    expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
+    const css=readFileSync(resolve(__dirname,'../src/renderer/src/local-assistant-pairing.css'),'utf8')
+    expect(css).toMatch(/@media\s*\(max-width:\s*560px\)[\s\S]*\.local-assistant-pairing-dialog button\.local-assistant-pairing-approve\s*\{[^}]*flex-basis:\s*100%/)
+    const sticky=modal.querySelector('[data-testid="local-assistant-pairing-sticky"]')
+    expect(sticky?.contains(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))).toBe(true)
+    expect(sticky?.contains(within(modal).getByRole('button',{name:'Allow full access'}))).toBe(true)
+  })
+
+  it('preserves a partial active full grant until the owner explicitly selects Full access again',()=>{
+    locale.value='en'
+    const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,
+      allow_global_autonomy:false,allow_ordinary_task_selected:false,allow_ui_snapshot:false,allow_chat_management:false,allow_chat_deletion:false}
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[active],projects})]))
     rerender(surface([response({proposals:[]})]))
@@ -630,18 +695,33 @@ describe('local assistant owner consent',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Change permissions'}))
     const modal=screen.getByRole('dialog',{name:'Change local assistant permissions'})
     expect((within(modal).getByRole('radio',{name:'Full access'}) as HTMLInputElement).checked).toBe(true)
+    const included=summaryParagraphText(modal,'Included in this approval:')
+    const supportedButNotGranted=summaryParagraphText(modal,'Supported but not granted:')
+    expect(included).toContain('update checks')
+    expect(included).toContain('read-only project tasks')
+    expect(included).not.toContain('appearance snapshots')
+    expect(supportedButNotGranted).toContain('appearance snapshots')
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
     fireEvent.click(within(modal).getByText('All permissions and limits'))
-    expect(within(modal).getByText('Theme snapshots show appearance cards only.')).toBeTruthy()
-    expect(within(modal).getByText(/Removing a chat hides only an explicitly selected completed API test chat from the list/)).toBeTruthy()
+    expect(within(modal).getByText('Appearance snapshots are supported but not granted.')).toBeTruthy()
+    expect(within(modal).getByText('API test chat archive and restore are supported but not granted.')).toBeTruthy()
+    expect(within(modal).getByText('API test chat removal is supported but not granted.')).toBeTruthy()
     const save=within(modal).getByRole('button',{name:'Save permissions'}) as HTMLButtonElement
     expect(save.disabled).toBe(true)
     expect(operations()).not.toContain('local_bridge.owner_update_scope')
     fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
+    expect(save.disabled).toBe(true)
+    expect(operations()).not.toContain('local_bridge.owner_update_scope')
+    fireEvent.click(within(modal).getByRole('radio',{name:'Status of one Hive project'}))
+    fireEvent.click(within(modal).getByRole('radio',{name:'Full access'}))
+    expect((within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}) as HTMLInputElement).checked).toBe(false)
+    expect(save.disabled).toBe(true)
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'I verified the fingerprint of my local adapter.'}))
     fireEvent.click(save)
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
-      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_ordinary_tasks:true,allow_ui_snapshot:true,allow_chat_management:true,allow_chat_deletion:true})
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,allow_global_autonomy:true,
+        allow_ordinary_tasks:true,allow_ordinary_task_selected:true,allow_ui_snapshot:true,allow_chat_management:true,allow_chat_deletion:true})
     }))
   })
 

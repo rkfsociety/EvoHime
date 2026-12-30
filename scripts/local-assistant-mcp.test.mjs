@@ -109,6 +109,10 @@ const ownerFlag=path.join(__dirname,'owner-proposals')
 const inventoryFlag=path.join(__dirname,'owner-inventory')
 const fullFlag=path.join(__dirname,'owner-full')
 const autonomyFlag=path.join(__dirname,'owner-autonomy')
+const autonomyRejectFlag=path.join(__dirname,'owner-autonomy-reject')
+const autonomyRunIdleFlag=path.join(__dirname,'owner-autonomy-run-idle')
+const autonomyStopIdleFlag=path.join(__dirname,'owner-autonomy-stop-idle')
+const autonomyMalformedFlag=path.join(__dirname,'owner-autonomy-malformed')
 const denyTaskFlag=path.join(__dirname,'owner-task-deny')
 const ordinarySettings=${JSON.stringify(ordinarySettings)}
 const selectedSettings=${JSON.stringify(selectedSettings)}
@@ -144,14 +148,28 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
 }else if(argv.length===6&&argv[0]==='bridge'&&argv[1]==='hive-autonomy'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
   if(!fs.existsSync(fullFlag)||!fs.existsSync(autonomyFlag)||!['status','run','drain','stop'].includes(argv[4])||!['0','4','5'].includes(argv[5]))process.exit(7)
+  if(fs.existsSync(autonomyRejectFlag)){console.error(fs.readFileSync(autonomyRejectFlag,'utf8'));process.exit(7)}
   const action=argv[4],operation_id=argv[3]
   if(action==='stop')process.exit(7)
   if(action==='run'&&argv[5]==='4')console.log(JSON.stringify({schema_version:1,operation_id,action,state:'applied',expected_settings_revision:4,settings_revision:5,
     observed_at_ms:100,replayed:false,read_back:{mode:'run',settings_revision:'5',autonomous_admission_enabled:true,
       proactive_evolution_enabled:true,autonomous_admission_paused:false}}))
-  if(action==='status'&&argv[5]==='4')console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'drain',settings_revision:4,
+  if(action==='status'&&fs.existsSync(autonomyMalformedFlag)){
+    const malformed=fs.readFileSync(autonomyMalformedFlag,'utf8')
+    const draining=malformed==='draining_unknown'
+    console.log(JSON.stringify({schema_version:1,operation_id,action,mode:draining?'drain':'run',settings_revision:5,
+      autonomous_admission_enabled:!draining,proactive_evolution_enabled:true,autonomous_admission_paused:draining,
+      drain_observation:{state:draining?'draining':'not_draining',idle_confirmed:false,active_root_tasks:draining?1:0,
+        active_child_workers:0,attention_observations:0,delivery_status:draining?'unknown':'pending',evidence:'coordinator_activity_only'}}))
+  }else if(action==='status'&&fs.existsSync(autonomyRunIdleFlag))console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'run',settings_revision:5,
+    autonomous_admission_enabled:true,proactive_evolution_enabled:true,autonomous_admission_paused:false,
+    drain_observation:{state:'not_draining',idle_confirmed:false,active_root_tasks:0,active_child_workers:0,attention_observations:0,delivery_status:'unknown',evidence:'coordinator_activity_only'}}))
+  else if(action==='status'&&fs.existsSync(autonomyStopIdleFlag))console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'stop',settings_revision:5,
+    autonomous_admission_enabled:false,proactive_evolution_enabled:false,autonomous_admission_paused:false,
+    drain_observation:{state:'not_draining',idle_confirmed:false,active_root_tasks:0,active_child_workers:0,attention_observations:0,delivery_status:'unknown',evidence:'coordinator_activity_only'}}))
+  else if(action==='status'&&argv[5]==='4')console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'drain',settings_revision:4,
     autonomous_admission_enabled:false,proactive_evolution_enabled:true,autonomous_admission_paused:true,
-    drain_observation:{state:'draining',idle_confirmed:false,active_root_tasks:0,active_child_workers:0,attention_observations:0,delivery_status:'pending',evidence:'coordinator_activity_only'}}))
+    drain_observation:{state:'draining',idle_confirmed:false,active_root_tasks:1,active_child_workers:0,attention_observations:0,delivery_status:'pending',evidence:'coordinator_activity_only'}}))
   else if(action==='status')console.log(JSON.stringify({schema_version:1,operation_id,action,mode:'drain',settings_revision:5,
     autonomous_admission_enabled:false,proactive_evolution_enabled:true,autonomous_admission_paused:true,
     drain_observation:{state:'unknown',idle_confirmed:false,active_root_tasks:0,active_child_workers:0,attention_observations:0,delivery_status:'unknown',evidence:'coordinator_activity_only'},secret:'PRIVATE_SECRET_FIXTURE'}))
@@ -442,17 +460,54 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'drain'})).rpcError,-32602)
     assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'run',expected_settings_revision:-1})).rpcError,-32602)
     assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'apply',expected_settings_revision:5})).rpcError,-32602)
+    await writeFile(join(root,'owner-autonomy-reject'),'revision_conflict')
+    assert.deepEqual((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})),{
+      isError:true,value:{error:'revision_conflict',outcome:'request_rejected',operation_id:proposal,action:'status'}
+    })
+    await writeFile(join(root,'owner-autonomy-reject'),'storage_failed')
+    assert.deepEqual((await tool('global_hive_autonomy',{operation_id:lostProposal,action:'run',expected_settings_revision:5})),{
+      isError:true,value:{error:'storage_failed',outcome:'unconfirmed',operation_id:lostProposal,action:'run',
+        expected_settings_revision:5,next:'global_hive_autonomy'}
+    })
+    await writeFile(join(root,'owner-autonomy-reject'),'operation_id_conflict')
+    assert.deepEqual((await tool('global_hive_autonomy',{operation_id:proposal,action:'drain',expected_settings_revision:5})),{
+      isError:true,value:{error:'operation_id_conflict',outcome:'request_rejected',operation_id:proposal,action:'drain',
+        expected_settings_revision:5,next:'global_hive_autonomy'}
+    })
+    await unlink(join(root,'owner-autonomy-reject'))
     const autonomyStatus=(await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:5})).value
     assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})).value.settings_revision,5)
     assert.equal(autonomyStatus.drain_observation.state,'unknown')
     assert.equal(autonomyStatus.drain_observation.delivery_status,'unknown')
     assert.equal(autonomyStatus.drain_observation.idle_confirmed,false)
     assert.equal(autonomyStatus.secret,undefined)
-    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:4})).isError,true)
+    const drainActive=(await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:4})).value
+    assert.equal(drainActive.mode,'drain')
+    assert.equal(drainActive.drain_observation.state,'draining')
+    assert.equal(drainActive.drain_observation.active_root_tasks,1)
     assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'run',expected_settings_revision:4})).isError,true)
     const autonomyDrain=(await tool('global_hive_autonomy',{operation_id:lostProposal,action:'drain',expected_settings_revision:5})).value
     assert.equal(autonomyDrain.read_back.mode,'drain')
     assert.equal(autonomyDrain.secret,undefined)
+    await writeFile(join(root,'owner-autonomy-run-idle'),'zero workers in run mode')
+    const autonomyRunIdle=(await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})).value
+    assert.equal(autonomyRunIdle.mode,'run')
+    assert.equal(autonomyRunIdle.drain_observation.state,'not_draining')
+    assert.equal(autonomyRunIdle.drain_observation.delivery_status,'unknown')
+    assert.equal(autonomyRunIdle.drain_observation.idle_confirmed,false)
+    await unlink(join(root,'owner-autonomy-run-idle'))
+    await writeFile(join(root,'owner-autonomy-stop-idle'),'zero workers in stop mode')
+    const autonomyStopIdle=(await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})).value
+    assert.equal(autonomyStopIdle.mode,'stop')
+    assert.equal(autonomyStopIdle.drain_observation.state,'not_draining')
+    assert.equal(autonomyStopIdle.drain_observation.delivery_status,'unknown')
+    assert.equal(autonomyStopIdle.drain_observation.idle_confirmed,false)
+    await unlink(join(root,'owner-autonomy-stop-idle'))
+    await writeFile(join(root,'owner-autonomy-malformed'),'non_draining_pending')
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})).isError,true)
+    await writeFile(join(root,'owner-autonomy-malformed'),'draining_unknown')
+    assert.equal((await tool('global_hive_autonomy',{operation_id:proposal,action:'status',expected_settings_revision:0})).isError,true)
+    await unlink(join(root,'owner-autonomy-malformed'))
     assert.equal((await tool('global_hive_autonomy',{operation_id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',action:'stop',expected_settings_revision:5})).isError,true)
     const ordinary=(await tool('project_inventory')).value
     assert.deepEqual(ordinary.projects,[{project_id:ordinaryId,label:'Ordinary project',identity_digest:revision}])

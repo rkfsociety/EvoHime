@@ -60,11 +60,30 @@ function boundedFollowupMarker(bytes) {
   return coreFollowupCode(line)!==null?line:null
 }
 
+const autonomyCoreErrors=new Set(['invalid_request','invalid_settings','permission_denied','revision_conflict','proof_rejected',
+  'connection_not_available','grant_not_active','invalid_grant_record','status_rate_limited','status_capacity',
+  'status_unavailable','storage_failed','hive_state_unavailable','operation_id_conflict','operation_capacity',
+  'hive_autonomy_drain_requires_enabled','hive_autonomy_idle_unverified'])
+function coreAutonomyCode(marker) {
+  if(typeof marker!=='string'||!marker.startsWith('core_autonomy_rejected_'))return null
+  const code=marker.slice('core_autonomy_rejected_'.length)
+  return autonomyCoreErrors.has(code)?code:null
+}
+function boundedAutonomyMarker(bytes) {
+  let line
+  try {line=utf8.decode(bytes)}catch{return null}
+  if(line.endsWith('\r\n'))line=line.slice(0,-2)
+  else if(line.endsWith('\n'))line=line.slice(0,-1)
+  const code=line.startsWith('core_autonomy_rejected_')?coreAutonomyCode(line):autonomyCoreErrors.has(line)?line:null
+  return code?`core_autonomy_rejected_${code}`:null
+}
+
 function runCli(args, secretInput) {
   return new Promise((resolve,reject) => {
     const child = spawnProcess(executable,args,{ cwd:dirname(executable), env:childEnv, shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'] })
     let stdout = Buffer.alloc(0)
     const captureFollowup=args[0]==='bridge'&&['task-enqueue','task-queue-status'].includes(args[1])
+    const captureAutonomy=args[0]==='bridge'&&args[1]==='hive-autonomy'
     let boundedStderr=Buffer.alloc(0), stderrExceeded=false
     let settled = false
     const finish = (error,value) => {
@@ -87,13 +106,14 @@ function runCli(args, secretInput) {
     })
     // Drain every stream, but inspect only a tiny marker buffer for signed followups.
     child.stderr.on('data',chunk=>{
-      if(!captureFollowup||stderrExceeded)return
+      if((!captureFollowup&&!captureAutonomy)||stderrExceeded)return
       if(boundedStderr.length+chunk.length>128){stderrExceeded=true;boundedStderr=Buffer.alloc(0);return}
       boundedStderr=Buffer.concat([boundedStderr,chunk])
     })
     child.on('close',code => {
       if (code !== 0) {
-        const marker=Number.isInteger(code)&&captureFollowup&&!stderrExceeded&&stdout.length===0?boundedFollowupMarker(boundedStderr):null
+        const marker=Number.isInteger(code)&&!stderrExceeded&&stdout.length===0
+          ?captureFollowup?boundedFollowupMarker(boundedStderr):captureAutonomy?boundedAutonomyMarker(boundedStderr):null:null
         finish(marker??'local_bridge_rejected_or_unavailable'); return
       }
       try {
@@ -260,8 +280,9 @@ function autonomyProjection(value,args) {
        !['not_draining','draining','unknown'].includes(d.state)||typeof d.idle_confirmed!=='boolean'||
        !['settled','pending','unknown'].includes(d.delivery_status)||!safeCount(d.active_root_tasks)||
        !safeCount(d.active_child_workers)||!safeCount(d.attention_observations)||d.evidence!=='coordinator_activity_only'||
-       (d.state==='unknown'&&d.delivery_status!=='unknown')||
-       (d.active_root_tasks===0&&d.active_child_workers===0&&(d.state!=='unknown'||d.delivery_status!=='unknown'))||d.idle_confirmed||
+       d.delivery_status!==(d.state==='draining'?'pending':'unknown')||
+       (value.mode==='drain'&&d.active_root_tasks===0&&d.active_child_workers===0&&
+         (d.state!=='unknown'||d.delivery_status!=='unknown'))||d.idle_confirmed||
        value.autonomous_admission_enabled!==(value.proactive_evolution_enabled&&!value.autonomous_admission_paused)||
        value.mode!==(!value.proactive_evolution_enabled?'stop':value.autonomous_admission_paused?'drain':'run')||
        (value.mode==='drain'&&d.state==='not_draining')||(value.mode!=='drain'&&d.state!=='not_draining'))
@@ -807,6 +828,13 @@ async function handle(request) {
         const outcome=code==='task_request_not_available'?'not_available':code&&!ambiguousFollowupErrors.has(code)?'request_rejected':'unconfirmed'
         reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',outcome,...identity},true))
       }
+    } else if(globalAutonomy) {
+      const code=coreAutonomyCode(failure?.message)
+      const ambiguous=code==='storage_failed'&&args.action!=='status'
+      reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',
+        ...(code&&!ambiguous?{outcome:'request_rejected'}:{outcome:'unconfirmed'}),operation_id:args.operation_id,
+        action:args.action,...(args.action==='status'?{}:{expected_settings_revision:args.expected_settings_revision,
+          next:'global_hive_autonomy'})},true))
     } else if(ordinarySubmit) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'control_task_status'},true))
     } else if(updateRequest) {
