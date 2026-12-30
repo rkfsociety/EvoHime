@@ -101,7 +101,8 @@ mod manual_specialist_handoff_tests {
         assert!(payload.contains("reasoning_effort=high"));
         assert!(payload.contains("Append synthetic label REVIEW-A"));
         assert!(
-            payload.find("project rules").unwrap() < payload.find("Append synthetic label").unwrap()
+            payload.find("project rules").unwrap()
+                < payload.find("Append synthetic label").unwrap()
         );
     }
 }

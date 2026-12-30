@@ -172,7 +172,9 @@ pub fn parse_hive_delegate_input(input: &Value) -> Result<HiveDelegateInput, Too
     {
         return Err(ToolError::InvalidInput {
             tool: HIVE_DELEGATE_NAME.into(),
-            message: "specialist_id and positive specialist_binding_revision must be supplied together".into(),
+            message:
+                "specialist_id and positive specialist_binding_revision must be supplied together"
+                    .into(),
         });
     }
     // An explicitly malformed scope must never silently become an unscoped

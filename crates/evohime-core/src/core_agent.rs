@@ -2009,9 +2009,9 @@ mod hive_specialist_pin_tests {
             quality_delta: 0.05,
         };
         let mut specialist_payload = "registered project rules".to_owned();
-        core_agent_execution::append_manual_specialist_handoff(
+        super::execution::append_manual_specialist_handoff(
             &mut specialist_payload,
-            core_agent_execution::ManualSpecialistHandoff {
+            super::execution::ManualSpecialistHandoff {
                 role: "reviewer",
                 assignment_id: "assignment-test",
                 specialist_id: "specialist-test",

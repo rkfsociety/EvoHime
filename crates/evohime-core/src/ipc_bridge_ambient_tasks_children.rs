@@ -65,6 +65,19 @@ fn hive_audit_source_allowed(
     }
 }
 
+// Native Antigravity execution has no verified Core effect adapter yet.
+// Reject explicit native selection before any conversation acceptance or fallback.
+fn native_antigravity_requested(start: &generated::StartTask) -> bool {
+    [&start.provider, &start.preferred_route_hint]
+        .into_iter()
+        .map(|value| value.trim())
+        .any(|value| {
+            ["antigravity-native", "antigravity_native", "antigravity"]
+                .iter()
+                .any(|name| value.eq_ignore_ascii_case(name))
+        })
+}
+
 fn start_task_route_hint(start: &generated::StartTask) -> Option<String> {
     if start.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID {
         return Some("hive".into());
@@ -264,6 +277,18 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::StartTask(start)) => {
+                if native_antigravity_requested(&start) {
+                    self.write_conversation_event_log_response(
+                        writer,
+                        conversation_event_log_error(
+                            "accept",
+                            &start.conversation_id,
+                            "antigravity_native_execution_unavailable",
+                        ),
+                    )
+                    .await?;
+                    return Ok(());
+                }
                 // Initial delegation is dispatched only by the authenticated
                 // handoff claim, not by a generic StartTask with caller-chosen
                 // permission mode. Later user turns need the real seed binding.
@@ -1405,6 +1430,27 @@ fn build_session_binding_from_start_task(
 mod start_task_route_tests {
     use super::start_task_route_hint;
     use evohime_desktop_ipc::generated;
+
+    #[test]
+    fn native_antigravity_selection_is_blocked_even_without_workspace_or_conversation() {
+        for name in ["antigravity-native", "Antigravity_Native", " antigravity "] {
+            let provider = generated::StartTask {
+                provider: name.into(),
+                ..Default::default()
+            };
+            assert!(super::native_antigravity_requested(&provider));
+            let hint = generated::StartTask {
+                preferred_route_hint: name.into(),
+                ..Default::default()
+            };
+            assert!(super::native_antigravity_requested(&hint));
+        }
+        assert!(!super::native_antigravity_requested(&generated::StartTask {
+            provider: "openai_compatible".into(),
+            preferred_route_hint: "cloud".into(),
+            ..Default::default()
+        }));
+    }
 
     #[test]
     fn only_hive_system_conversation_can_select_the_hive_route() {

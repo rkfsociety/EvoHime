@@ -210,9 +210,7 @@ fn resolve_requested_specialists(
             let member = members
                 .into_iter()
                 .find(|member| member.membership.specialist_id == id)
-                .ok_or_else(|| {
-                    ToolError::Execution("hive_specialist_revision_conflict".into())
-                })?;
+                .ok_or_else(|| ToolError::Execution("hive_specialist_revision_conflict".into()))?;
             if member.membership.state != MembershipState::Active
                 || member.membership.role_slug != role
                 || member.membership.binding_revision != revision
@@ -226,7 +224,8 @@ fn resolve_requested_specialists(
         (None, None) => Ok(members),
         _ => Err(ToolError::InvalidInput {
             tool: evohime_tool_runtime::agent::HIVE_DELEGATE_NAME.into(),
-            message: "specialist_id and specialist_binding_revision must be supplied together".into(),
+            message: "specialist_id and specialist_binding_revision must be supplied together"
+                .into(),
         }),
     }
 }

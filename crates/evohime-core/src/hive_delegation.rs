@@ -1785,9 +1785,9 @@ impl ToolAgent {
             )
             .await?;
         if specialist.as_ref().is_some_and(|manual| {
-            input
-                .get("model_route")
-                .is_some_and(|route| route.as_str() != Some(manual.selected.route.route_ref.as_str()))
+            input.get("model_route").is_some_and(|route| {
+                route.as_str() != Some(manual.selected.route.route_ref.as_str())
+            })
         }) {
             return Err(ToolError::Execution(
                 "hive_specialist_route_override_forbidden".into(),
