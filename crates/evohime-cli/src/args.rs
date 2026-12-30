@@ -205,6 +205,18 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     project_id: bridge_project_arg(args, 5)?.ok_or(ParseError::InvalidValue)?,
                 })
             }
+            Some("hive-specialists")
+                if args.get(2).is_some_and(|id| valid_bridge_connection(id))
+                    && args.get(3).is_some_and(|id| valid_bridge_uuid(id))
+                    && args.get(4).is_some_and(|action| matches!(action.as_str(), "list" | "create" | "revise" | "pause" | "retire")) =>
+            {
+                Ok(Command::BridgeHiveProjectSpecialists {
+                    connection_id: args[2].clone(),
+                    operation_id: args[3].clone(),
+                    action: args[4].clone(),
+                    project_id: bridge_project_arg(args, 5)?.ok_or(ParseError::InvalidValue)?,
+                })
+            }
             Some("hive-autonomy")
                 if args.len() == 6
                     && args.get(2).is_some_and(|id| valid_bridge_connection(id))

@@ -110,6 +110,17 @@ pub enum Command {
         /// Either pause or resume.
         action: String,
     },
+    /// Performs one exact-project owner-signed manual specialist operation.
+    BridgeHiveProjectSpecialists {
+        /// Exact owner-approved connection.
+        connection_id: String,
+        /// Registered Hive project identity.
+        project_id: String,
+        /// Stable operation UUID, reused only for identical intent.
+        operation_id: String,
+        /// One of list, create, revise, pause, or retire.
+        action: String,
+    },
     /// Reads or changes global Hive autonomy using a separately granted scope.
     BridgeHiveAutonomy {
         /// Exact owner-approved connection identifier.
@@ -277,6 +288,7 @@ impl Command {
                 | Self::BridgeProposalStatus { .. }
                 | Self::BridgeCancelProposal { .. }
                 | Self::BridgeHiveLifecycle { .. }
+                | Self::BridgeHiveProjectSpecialists { .. }
                 | Self::BridgeHiveAutonomy { .. }
                 | Self::BridgeTaskSubmit { .. }
                 | Self::BridgeTaskSubmitSelected { .. }

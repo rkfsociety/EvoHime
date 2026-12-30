@@ -233,7 +233,30 @@ struct GrantScope {
         skip_serializing_if = "app_updates_disabled"
     )]
     allow_project_create: bool,
+    #[serde(default, rename = "y", alias = "allow_project_specialists", skip_serializing_if = "app_updates_disabled")]
+    allow_project_specialists: bool,
 }
+fn signed_specialist_request_hash(
+    grant_id: &str,
+    grant_revision: u64,
+    project_id: &str,
+    operation_id: &str,
+    action: &str,
+    signed_digest: &str,
+) -> Result<String, &'static str> {
+    let identity = serde_json::to_vec(&(
+        "evohime.signed-specialist.v1",
+        grant_id,
+        grant_revision,
+        project_id,
+        operation_id,
+        action,
+        signed_digest,
+    ))
+    .map_err(|_| "invalid_request")?;
+    Ok(crate::sha256_hex(&identity))
+}
+
 fn app_updates_disabled(value: &bool) -> bool {
     !*value
 }
@@ -276,6 +299,8 @@ struct ApproveRequest {
     allow_chat_deletion: bool,
     #[serde(default)]
     allow_project_create: bool,
+    #[serde(default)]
+    allow_project_specialists: bool,
 }
 
 // Scope updates must explicitly select the new category combination. The
@@ -311,6 +336,8 @@ struct UpdateScopeRequest {
     allow_chat_deletion: bool,
     #[serde(default)]
     allow_project_create: bool,
+    #[serde(default)]
+    allow_project_specialists: bool,
 }
 
 impl From<UpdateScopeRequest> for ApproveRequest {
@@ -331,6 +358,7 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_chat_management: value.allow_chat_management,
             allow_chat_deletion: value.allow_chat_deletion,
             allow_project_create: value.allow_project_create,
+            allow_project_specialists: value.allow_project_specialists,
         }
     }
 }
@@ -435,6 +463,33 @@ struct HiveLifecycleRequest {
     project_id: String,
     operation_id: String,
     action: String,
+    signature: String,
+}
+
+// The specialist command carries a bounded JSON string inside the outer JSON.
+// Escaping quotes, backslashes and JSON whitespace can nearly double the
+// inner bytes. Keep every other operation at the original 8 KiB ceiling.
+fn local_assistant_payload_limit(operation: &str, client: &AuthenticatedIpcClient) -> usize {
+    if operation == "local_bridge.hive_project_specialists"
+        && client.client_role == "cli"
+        && client
+            .client_capabilities
+            .iter()
+            .any(|value| value == "local-assistant-bridge-v1")
+    {
+        72 * 1024
+    } else {
+        8192
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HiveSpecialistsRequest {
+    project_id: String,
+    operation_id: String,
+    action: String,
+    payload: String,
     signature: String,
 }
 
@@ -544,6 +599,7 @@ fn project_scope(
         allow_chat_management: false,
         allow_chat_deletion: false,
         allow_project_create: false,
+        allow_project_specialists: false,
     })
 }
 
@@ -564,6 +620,7 @@ fn inventory_scope() -> GrantScope {
         allow_chat_management: false,
         allow_chat_deletion: false,
         allow_project_create: false,
+        allow_project_specialists: false,
     }
 }
 
@@ -587,6 +644,7 @@ fn all_projects_scope() -> GrantScope {
         allow_chat_management: false,
         allow_chat_deletion: false,
         allow_project_create: false,
+        allow_project_specialists: false,
     }
 }
 
@@ -612,6 +670,7 @@ fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
             "w": scope.allow_ui_window_snapshot,
             "m": scope.allow_chat_management, "d": scope.allow_chat_deletion,
             "c": scope.allow_project_create,
+            "y": scope.allow_project_specialists,
         }))
         .map_err(|_| "storage_failed")?
     } else {
@@ -644,6 +703,7 @@ fn approved_scope(
                 || !input.allow_ordinary_tasks
                 || !input.allow_ordinary_task_selected))
         || (input.allow_chat_deletion && !input.allow_chat_management)
+        || (input.allow_project_specialists && !input.scope_kind.has_all_projects())
     {
         return Err("invalid_request");
     }
@@ -670,6 +730,7 @@ fn approved_scope(
             scope.allow_chat_management = input.allow_chat_management;
             scope.allow_chat_deletion = input.allow_chat_deletion;
             scope.allow_project_create = input.allow_project_create;
+            scope.allow_project_specialists = input.allow_project_specialists;
             Ok(scope)
         }
         GrantScopeKind::FullControl => Err("invalid_request"),
@@ -872,6 +933,7 @@ fn active_scope(record: &channel::ChannelConnection, now: i64) -> Result<GrantSc
                 && !scope.allow_chat_management
                 && !scope.allow_chat_deletion
                 && !scope.allow_project_create
+                && !scope.allow_project_specialists
                 && valid_hex(&scope.binding_digest, 32)
                 && !scope.project_id.is_empty()
                 && scope.project_id.len() <= 128
@@ -924,6 +986,7 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "allow_chat_management":scope.as_ref().is_some_and(|value|value.allow_chat_management),
         "allow_chat_deletion":scope.as_ref().is_some_and(|value|value.allow_chat_deletion),
         "allow_project_create":scope.as_ref().is_some_and(|value|value.allow_project_create),
+        "allow_project_specialists":scope.as_ref().is_some_and(|value|value.allow_project_specialists),
     }))
 }
 
@@ -947,6 +1010,7 @@ fn public_pairing_projection(
         fields.remove("allow_chat_management");
         fields.remove("allow_chat_deletion");
         fields.remove("allow_project_create");
+        fields.remove("allow_project_specialists");
     }
     Ok(value)
 }
@@ -1455,6 +1519,7 @@ fn owner_proposal_target(
         allow_chat_management: false,
         allow_chat_deletion: false,
         allow_project_create: false,
+        allow_project_specialists: false,
     })
 }
 
@@ -1962,7 +2027,7 @@ impl IpcBridge {
             return Err("permission_denied");
         }
         if request.schema_version != 1
-            || request.payload.len() > 8192
+            || request.payload.len() > local_assistant_payload_limit(&request.operation, client)
             || uuid::Uuid::parse_str(request_id).is_err()
             || uuid::Uuid::parse_str(&request.idempotency_key).is_err()
         {
@@ -3922,6 +3987,81 @@ impl IpcBridge {
                 self.notify_observation_settings_changed();
                 Ok(result)
             }
+            ("cli", "local_bridge.hive_project_specialists") => {
+                let input: HiveSpecialistsRequest =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                if !valid_proposal_id(&input.operation_id)
+                    || !valid_project_id(&input.project_id)
+                    || !matches!(input.action.as_str(), "list" | "create" | "revise" | "pause" | "retire")
+                    || input.payload.is_empty()
+                    || input.payload.len() > 32 * 1024
+                {
+                    return Err("invalid_request");
+                }
+                let parsed: Value = serde_json::from_str(&input.payload).map_err(|_| "invalid_request")?;
+                if parsed["operation"].as_str() != Some(match input.action.as_str() {
+                    "list" => "list",
+                    "create" | "revise" => "save",
+                    "pause" | "retire" => "set_state",
+                    _ => return Err("invalid_request"),
+                }) || (input.action == "create" && (parsed["specialist_id"].is_string() || !parsed["expected"].is_null()))
+                    || parsed["project_id"].as_str() != Some(input.project_id.as_str())
+                    || (input.action != "list" && parsed["operation_id"].as_str() != Some(input.operation_id.as_str()))
+                    || (input.action == "create" && parsed["draft"]["state"] != "active")
+                    || (matches!(input.action.as_str(), "revise" | "pause" | "retire")
+                        && (!parsed["specialist_id"].is_string() || parsed["expected"].is_null()))
+                    || (input.action == "pause" && parsed["state"] != "paused")
+                    || (input.action == "retire" && parsed["state"] != "archived")
+                {
+                    return Err("invalid_request");
+                }
+                let nonce = take_nonce(&client.client_id, id)?;
+                let settings_db = self.journal.settings_database().lock().await;
+                let settings = read_settings_locked(settings_db.connection())?;
+                let mut db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.scope_kind.has_all_projects() || !scope.allow_project_specialists {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                let digest = crate::sha256_hex(format!("{}\0{}", input.action, input.payload).as_bytes());
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &input.project_id,
+                    &SignedProposal { operation: "local_bridge.hive_project_specialists", proposal_id: &input.operation_id, goal_sha256: &digest, signature: &input.signature },
+                    now,
+                )?;
+                let project_scope = project_scope(&settings, &input.project_id, false)?;
+                status_admitted(id)?;
+                let authenticated_request_hash = signed_specialist_request_hash(
+                    id,
+                    record.revision,
+                    &input.project_id,
+                    &input.operation_id,
+                    &input.action,
+                    &digest,
+                )?;
+                let result = crate::hive_project_specialists::execute_signed(
+                    db.connection_mut(),
+                    &settings,
+                    self.gateway_config.read().ok().and_then(|value| value.clone()).as_ref(),
+                    &input.payload,
+                    now,
+                    &authenticated_request_hash,
+                );
+                let mut result = result;
+                result["request_id"] = json!(request_id);
+                result["project_id"] = json!(project_scope.project_id);
+                result["operation_id"] = json!(input.operation_id);
+                Ok(result)
+            }
             ("cli", "local_bridge.hive_autonomy") => {
                 let input: HiveAutonomyRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
@@ -4162,7 +4302,11 @@ impl IpcBridge {
                     "paused":project.paused,"queen_status":safe_reason(&project.queen.status),
                     "reason_code":safe_reason(&project.queen.reason),"active_agents":project.active_agents_count,
                     "attention_count":project.attention_count,"survey_stale":project.survey_stale,
-                    "last_scan_ms":project.last_scanned_at_ms,"capabilities":if scope.allow_proposals { vec!["project_status","submit_proposal","get_proposal_status","cancel_proposal"] } else { vec!["project_status"] }}))
+                    "last_scan_ms":project.last_scanned_at_ms,"capabilities":{
+                        let mut capabilities = if scope.allow_proposals { vec!["project_status","submit_proposal","get_proposal_status","cancel_proposal"] } else { vec!["project_status"] };
+                        if scope.allow_project_specialists { capabilities.push("project_specialists"); }
+                        capabilities
+                    }}))
             }
             _ => Err("permission_denied"),
         }
@@ -4199,6 +4343,58 @@ mod signed_followup_scope_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn specialist_outer_payload_limit_requires_exact_authenticated_cli_capability() {
+        let mut client = AuthenticatedIpcClient {
+            connection_generation: "test-connection".into(),
+            owner_shell_verified: false,
+            client_id: "test-cli".into(),
+            client_role: "cli".into(),
+            client_capabilities: vec!["local-assistant-bridge-v1".into()],
+        };
+        let operation = "local_bridge.hive_project_specialists";
+        assert_eq!(local_assistant_payload_limit(operation, &client), 72 * 1024);
+        assert!(
+            local_assistant_payload_limit(operation, &client)
+                < evohime_desktop_ipc::MAX_FRAME_BYTES
+        );
+        assert_eq!(
+            local_assistant_payload_limit("local_bridge.hive_status", &client),
+            8192
+        );
+        assert_eq!(
+            local_assistant_payload_limit("local_bridge.hive_project_specialists_extra", &client),
+            8192
+        );
+        client.client_capabilities.clear();
+        assert_eq!(local_assistant_payload_limit(operation, &client), 8192);
+        client
+            .client_capabilities
+            .push("local-assistant-bridge-v1".into());
+        client.client_role = "shell".into();
+        client.owner_shell_verified = true;
+        assert_eq!(local_assistant_payload_limit(operation, &client), 8192);
+    }
+
+    #[test]
+    fn signed_specialist_receipt_hash_is_bound_to_exact_grant_revision_and_domain() {
+        let payload = r#"{"operation":"list","project_id":"project-a","limit":1}"#;
+        let digest = crate::sha256_hex(format!("list\0{payload}").as_bytes());
+        let hash = |grant, revision, project, operation, action| {
+            signed_specialist_request_hash(grant, revision, project, operation, action, &digest)
+                .unwrap()
+        };
+        let original = hash("grant-a", 1, "project-a", "op-a", "list");
+        assert_eq!(original, hash("grant-a", 1, "project-a", "op-a", "list"));
+        assert_ne!(original, hash("grant-b", 1, "project-a", "op-a", "list"));
+        assert_ne!(original, hash("grant-a", 2, "project-a", "op-a", "list"));
+        assert_ne!(original, hash("grant-a", 1, "project-b", "op-a", "list"));
+        assert_ne!(original, hash("grant-a", 1, "project-a", "op-b", "list"));
+        assert_ne!(original, hash("grant-a", 1, "project-a", "op-a", "create"));
+        assert_ne!(original, crate::sha256_hex(payload.as_bytes()));
+    }
+
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     fn key() -> Ed25519KeyPair {
@@ -4222,6 +4418,7 @@ mod tests {
             allow_chat_management: false,
             allow_chat_deletion: false,
             allow_project_create: false,
+            allow_project_specialists: false,
         }
     }
     fn db() -> rusqlite::Connection {
@@ -4235,14 +4432,17 @@ mod tests {
         assert!(!legacy.allow_ui_snapshot);
         let serialized = encode_scope(&legacy).unwrap();
         assert!(!serialized.contains("allow_ui_snapshot"));
+        assert!(!serialized.contains("allow_project_specialists"));
         let decoded: GrantScope = serde_json::from_str(&serialized).unwrap();
         assert!(!decoded.allow_ui_snapshot);
         let mut explicit = legacy;
         explicit.allow_ui_snapshot = true;
         explicit.allow_project_create = true;
+        explicit.allow_project_specialists = true;
         let encoded = encode_scope(&explicit).unwrap();
         let recovered: GrantScope = serde_json::from_str(&encoded).unwrap();
         assert!(recovered.allow_ui_snapshot);
+        assert!(recovered.allow_project_specialists);
         let approved: ApproveRequest = serde_json::from_value(json!({
             "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
         }))
@@ -6114,6 +6314,124 @@ mod tests {
         assert_eq!(full["scope_kind"], "full_control");
         let version = full["version"].as_u64().unwrap();
         let other_project = &settings.projects()[1].project_id;
+        let specialist_operation = "local_bridge.hive_project_specialists";
+        let specialist_id = uuid::Uuid::new_v4().to_string();
+        // Valid JSON whitespace forces the signed wire request past the old
+        // global 8 KiB outer limit, without introducing any specialist effects.
+        let specialist_payload = format!(
+            "{}{}",
+            json!({"operation":"list","project_id":other_project,"limit":1}),
+            "\n".repeat(12 * 1024)
+        );
+        let specialist_digest = crate::sha256_hex(format!("list\0{specialist_payload}").as_bytes());
+        let signed_specialist = |revision, request: &str, nonce: &Value, payload: &str| {
+            let message = evohime_desktop_ipc::session::local_assistant_project_challenge_message(
+                id,
+                &cli.client_id,
+                revision,
+                request,
+                nonce["nonce"].as_str().unwrap(),
+                specialist_operation,
+                other_project,
+                &specialist_id,
+                &specialist_digest,
+            );
+            command(
+                specialist_operation, id, revision,
+                serde_json::to_vec(&json!({
+                    "project_id":other_project,
+                    "operation_id":specialist_id,
+                    "action":"list",
+                    "payload":payload,
+                    "signature":hex::encode(kp.sign(&message).as_ref())
+                })).unwrap(),
+            )
+        };
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let request = envelope();
+        assert_eq!(
+            bridge.local_assistant_bridge_inner(
+                &request,
+                &signed_specialist(version, &request, &nonce, &specialist_payload),
+                Some(&cli)
+            ).await,
+            Err("permission_denied")
+        );
+        let explicit = command(
+            "local_bridge.owner_update_scope", id, version,
+            serde_json::to_vec(&json!({
+                "fingerprint":pending["fingerprint"],"scope_kind":"full_control",
+                "allow_proposals":true,"allow_ordinary_tasks":true,
+                "allow_project_specialists":true
+            })).unwrap(),
+        );
+        let updated = bridge.local_assistant_bridge_inner(&envelope(), &explicit, Some(&owner))
+            .await.unwrap();
+        assert_eq!(updated["allow_project_specialists"], true);
+        let version = updated["version"].as_u64().unwrap();
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let request = envelope();
+        let altered_payload = json!({
+            "operation":"list","project_id":other_project,"limit":2
+        }).to_string();
+        assert_eq!(
+            bridge.local_assistant_bridge_inner(
+                &request,
+                &signed_specialist(version, &request, &nonce, &altered_payload),
+                Some(&cli)
+            ).await,
+            Err("proof_rejected")
+        );
+        let nonce = bridge
+            .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
+            .await
+            .unwrap();
+        let request = envelope();
+        tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+        let signed_long = signed_specialist(version, &request, &nonce, &specialist_payload);
+        let mut oversized = signed_long.clone();
+        oversized.payload = vec![b' '; 72 * 1024 + 1];
+        assert_eq!(
+            bridge.local_assistant_bridge_inner(&request, &oversized, Some(&cli)).await,
+            Err("invalid_request")
+        );
+        let oversized_inner = format!("{specialist_payload}{}", " ".repeat(32 * 1024));
+        let oversized_inner =
+            signed_specialist(version, &request, &nonce, &oversized_inner);
+        assert!(oversized_inner.payload.len() < 72 * 1024);
+        assert_eq!(
+            bridge.local_assistant_bridge_inner(&request, &oversized_inner, Some(&cli)).await,
+            Err("invalid_request")
+        );
+        let mut other_operation = signed_long.clone();
+        other_operation.operation = "local_bridge.status".into();
+        assert_eq!(
+            bridge.local_assistant_bridge_inner(&request, &other_operation, Some(&cli)).await,
+            Err("invalid_request")
+        );
+        assert_eq!(
+            bridge.local_assistant_bridge_inner(&request, &signed_long, Some(&owner)).await,
+            Err("invalid_request")
+        );
+        assert!(signed_long.payload.len() > 8192);
+        assert!(specialist_payload.len() <= 32 * 1024);
+        let listed = bridge
+            .local_assistant_bridge_inner(&request, &signed_long, Some(&cli))
+            .await
+            .unwrap();
+        assert_eq!(listed["accepted"], true);
+        assert_eq!(listed["request_id"], request);
+        assert_eq!(listed["project_id"].as_str(), Some(other_project.as_str()));
+        assert_eq!(listed["operation_id"], specialist_id);
+        assert_eq!(listed["result"]["kind"], "list");
+        assert_eq!(listed["result"]["page"]["rows"], json!([]));
+        assert!(listed["result"]["page"].get("configured_routes").is_none());
         let nonce = bridge
             .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
             .await
@@ -6176,6 +6494,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result["project_id"].as_str(), Some(other_project.as_str()));
+        assert!(result["capabilities"].as_array().unwrap().contains(&json!("project_specialists")));
 
         let nonce = bridge
             .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))

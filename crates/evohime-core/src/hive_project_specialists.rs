@@ -57,6 +57,15 @@ enum Request {
         expected: Option<Expected>,
         draft: Box<Draft>,
     },
+    SetState {
+        project_id: String,
+        expected_binding_digest: String,
+        operation_id: String,
+        requested_at_ms: i64,
+        specialist_id: String,
+        expected: Expected,
+        state: MembershipState,
+    },
 }
 
 #[derive(Deserialize)]
@@ -881,7 +890,8 @@ fn operate(
     let project_id = match &request {
         Request::List { project_id, .. }
         | Request::Get { project_id, .. }
-        | Request::Save { project_id, .. } => project_id,
+        | Request::Save { project_id, .. }
+        | Request::SetState { project_id, .. } => project_id,
     };
     let project = settings
         .project_by_id(project_id)
@@ -1009,6 +1019,132 @@ fn operate(
             )?;
             Ok(ResultView::Save { receipt })
         }
+        Request::SetState {
+            expected_binding_digest,
+            operation_id,
+            requested_at_ms,
+            specialist_id,
+            expected,
+            state,
+            ..
+        } => {
+            if expected_binding_digest != digest
+                || !valid_operation_id(&operation_id)
+                || !matches!(state, MembershipState::Paused | MembershipState::Archived)
+            {
+                return Err("invalid_specialist_request");
+            }
+            let pinned = store::load_historical(
+                connection,
+                project_id,
+                &digest,
+                &specialist_id,
+                expected.binding_revision,
+            )
+            .map_err(storage_error)?
+            .ok_or("specialist_revision_conflict")?;
+            if pinned.membership.agent != expected.agent || pinned.membership.profile != expected.profile {
+                return Err("specialist_revision_conflict");
+            }
+            let (metadata, agent, profile) = decoded(&pinned)?;
+            let model_policy = serde_json::from_str(&pinned.membership.model_policy_json)
+                .map_err(|_| "specialist_integrity_mismatch")?;
+            let draft = Draft {
+                display_name: agent.display_name,
+                role_slug: metadata.membership.role_slug,
+                priority: metadata.membership.priority,
+                state,
+                instruction: profile.objective,
+                model_policy,
+            };
+            let request = SaveDraft {
+                operation_id,
+                requested_at_ms,
+                specialist_id: Some(specialist_id),
+                expected: Some(expected),
+                draft,
+            };
+            if let Some((receipt, pinned)) = store::lookup_owner_receipt(
+                connection,
+                project_id,
+                &digest,
+                &request.operation_id,
+                owner_request_hash,
+            )
+            .map_err(storage_error)? {
+                verify_replayed_owner_receipt(connection, &request, &receipt, &pinned)?;
+                return Ok(ResultView::Save { receipt });
+            }
+            let receipt = save(
+                connection,
+                SaveContext { project, digest: &digest, routes: &routes, now_ms, owner_request_hash },
+                request,
+            )?;
+            Ok(ResultView::Save { receipt })
+        }
+    }
+}
+
+/// Executes one already authenticated owner operation against the held Core
+/// database lock, preserving the grant's serialization with revoke/update.
+pub(crate) fn execute_signed(
+    connection: &mut rusqlite::Connection,
+    settings: &HiveSettings,
+    gateway: Option<&ModelGatewayConfig>,
+    payload: &str,
+    now_ms: i64,
+    authenticated_request_hash: &str,
+) -> serde_json::Value {
+    if payload.len() > MAX_REQUEST_BYTES {
+        return serde_json::json!({"accepted":false,"error_code":"invalid_specialist_request"});
+    }
+    let request = match serde_json::from_str::<Request>(payload) {
+        Ok(request) => request,
+        Err(_) => return serde_json::json!({"accepted":false,"error_code":"invalid_specialist_request"}),
+    };
+    if matches!(&request, Request::Get { .. }) {
+        return serde_json::json!({"accepted":false,"error_code":"permission_denied"});
+    }
+    // The signed caller authenticates a distinct grant/revision/target/intent
+    // domain. Never reuse the native owner's raw payload hash for replay.
+    match operate(connection, settings, gateway, request, now_ms, authenticated_request_hash) {
+        Ok(ResultView::List { page }) => {
+            let rows: Vec<_> = page.rows.into_iter().map(|row| {
+                let member = row.membership;
+                serde_json::json!({
+                    "specialist_id":member.specialist_id,
+                    "binding_revision":member.binding_revision,
+                    "agent":{"revision":member.agent_revision,"hash":member.agent_hash},
+                    "profile_id":member.profile_id,
+                    "profile":{"revision":member.profile_revision,"hash":member.profile_hash},
+                    "display_name":row.display_name,
+                    "role_slug":member.role_slug,
+                    "priority":member.priority,
+                    "state":member.state,
+                    "assignment_state":row.assignment_state,
+                })
+            }).collect();
+            // The owner page also contains provider profiles, configured routes
+            // and existing model policies. None are exported by this bridge.
+            serde_json::json!({"accepted":true,"result":{"kind":"list","page":{
+                "project_binding_digest":page.project_binding_digest,
+                "rows":rows,"next_after":page.next_after,
+            }}})
+        }
+        Ok(ResultView::Save { receipt }) => serde_json::json!({"accepted":true,"result":{
+            "kind":"save","receipt":{
+                "operation_id":receipt.operation_id,"project_id":receipt.project_id,
+                "project_binding_digest":receipt.project_binding_digest,
+                "specialist_id":receipt.specialist_id,
+                "binding_revision":receipt.binding_revision,
+                "agent":{"revision":receipt.agent.revision,"hash":receipt.agent.hash},
+                "profile_id":receipt.profile_id,
+                "profile":{"revision":receipt.profile.revision,"hash":receipt.profile.hash},
+                "state":receipt.state,"committed_at_ms":receipt.committed_at_ms,
+            }
+        }}),
+        Ok(ResultView::Get { .. }) => serde_json::json!({"accepted":false,"error_code":"permission_denied"}),
+        Err(code) => serde_json::json!({"accepted":false,"error_code":code}),
     }
 }
 
@@ -1095,6 +1231,60 @@ mod tests {
 
     fn expected(receipt: &Value) -> Value {
         json!({"binding_revision":receipt["binding_revision"],"agent":receipt["agent"],"profile":receipt["profile"]})
+    }
+
+    #[tokio::test]
+    async fn signed_specialist_metadata_and_receipt_replay_remain_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let journal = EventJournal::open(dir.path().join("journal.db")).unwrap();
+        let mut settings = HiveSettings::default();
+        let project_id = settings
+            .register_project(&root.to_string_lossy(), Some("A"), Default::default())
+            .unwrap()
+            .project_id
+            .clone();
+        journal.save_hive_settings(&settings).await.unwrap();
+        let digest = project_binding_digest(settings.project_by_id(&project_id).unwrap()).unwrap();
+        let now = crate::task_memory::now_millis() as i64;
+        let op = uuid::Uuid::new_v4().to_string();
+        let create = json!({
+            "operation":"save","project_id":project_id,"expected_binding_digest":digest,
+            "operation_id":op,"requested_at_ms":now,
+            "draft":draft("Private instruction fixture", "active")
+        });
+        let payload = create.to_string();
+        let grant_a = crate::sha256_hex(b"grant-a:revision-1");
+        let grant_b = crate::sha256_hex(b"grant-b:revision-1");
+        let revised_grant = crate::sha256_hex(b"grant-a:revision-2");
+        {
+            let mut db = journal.database().lock().await;
+            let first = execute_signed(db.connection_mut(), &settings, None, &payload, now, &grant_a);
+            assert_eq!(first["accepted"], true);
+            assert_eq!(
+                execute_signed(db.connection_mut(), &settings, None, &payload, now, &grant_a),
+                first
+            );
+            for hash in [&grant_b, &revised_grant, &crate::sha256_hex(payload.as_bytes())] {
+                assert_eq!(
+                    execute_signed(db.connection_mut(), &settings, None, &payload, now, hash)["accepted"],
+                    false
+                );
+            }
+            let list = json!({"operation":"list","project_id":project_id,"limit":1}).to_string();
+            let result = execute_signed(db.connection_mut(), &settings, None, &list, now, &grant_a);
+            assert_eq!(result["accepted"], true);
+            let page = &result["result"]["page"];
+            assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+            assert!(page.get("configured_routes").is_none());
+            assert!(page["rows"][0].get("model_policy").is_none());
+            assert!(page["rows"][0].get("membership").is_none());
+            assert!(!result.to_string().contains("Private instruction fixture"));
+        }
+        // Native owner path must not recover a signed receipt by sharing the
+        // exact payload and operation identifier.
+        assert_eq!(call(&journal, &create, true).await["accepted"], false);
     }
 
     #[tokio::test]

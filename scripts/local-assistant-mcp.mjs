@@ -36,6 +36,7 @@ export async function runMcpAdapter({ executable, profileId, credentialStore, in
   let selectedSeedAvailable = false
   let ordinaryProjectCreateAvailable = false
   let ordinaryCreateStatusAvailable = false
+  let projectSpecialistsAvailable = false
   const appliedSnapshotViews=new Map()
   const snapshotOperations=new Map()
   const rememberBounded=(map,key,value)=>{ if(map.size>=64&&!map.has(key))map.delete(map.keys().next().value);map.set(key,value) }
@@ -147,6 +148,78 @@ const submitArgsSchema = {type:'object',properties:{proposal_id:proposalIdSchema
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain proposal text, at most 2000 UTF-8 bytes. The local owner reviews it; no execution is triggered.'}},required:['proposal_id','goal'],additionalProperties:false}
 const lifecycleArgsSchema = {type:'object',properties:{project_id:projectIdSchema,operation_id:proposalIdSchema,
   action:{type:'string',enum:['pause','resume'],description:'Pause or resume the existing Hive project only.'}},required:['project_id','operation_id','action'],additionalProperties:false}
+const specialistIdSchema={type:'string',pattern:'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'}
+const specialistRoleSchema={type:'string',pattern:'^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$'}
+const specialistDigestSchema={type:'string',pattern:'^[0-9a-f]{64}$'}
+const specialistRevisionSchema={type:'integer',minimum:1,maximum:Number.MAX_SAFE_INTEGER}
+const specialistStateSchema={type:'string',enum:['active','paused','archived']}
+const specialistClosed=(properties,required=Object.keys(properties))=>({type:'object',properties,required,additionalProperties:false})
+const specialistPinSchema=specialistClosed({revision:specialistRevisionSchema,hash:specialistDigestSchema})
+const specialistExpectedSchema=specialistClosed({binding_revision:specialistRevisionSchema,agent:specialistPinSchema,profile:specialistPinSchema})
+const specialistInheritSchema=specialistClosed({kind:{type:'string',enum:['inherit']}})
+const specialistModelSchema={oneOf:[specialistInheritSchema,specialistClosed({kind:{type:'string',enum:['pinned']},model:{type:'string',minLength:1,maxLength:256}})]}
+const specialistEffortSchema={oneOf:[specialistInheritSchema,specialistClosed({kind:{type:'string',enum:['pinned']},effort:{type:'string',minLength:1,maxLength:64}})]}
+const specialistRouteSchema=specialistClosed({backend:{type:'string',enum:['model_gateway']},route_ref:{type:'string',enum:['hive']},
+  provider:{type:'string',enum:['literouter','openai_compatible','openai_responses']},provider_profile:{oneOf:[specialistIdSchema,{type:'null'}]}})
+const specialistPolicySchema={oneOf:[specialistInheritSchema,specialistClosed({kind:{type:'string',enum:['pinned']},
+  route:specialistRouteSchema,model:specialistModelSchema,reasoning_effort:specialistEffortSchema})],
+  description:'Use inherit for the current authorized Hive route. Pinned policy requires an independently known exact configured owner route, model and reasoning; this API does not expose a route catalog.'}
+const specialistDraftSchema=specialistClosed({display_name:{type:'string',minLength:1,maxLength:128},role_slug:specialistRoleSchema,
+  priority:{type:'integer',minimum:1,maximum:100},state:specialistStateSchema,
+  instruction:{type:'string',minLength:1,maxLength:8192},model_policy:specialistPolicySchema})
+const specialistMutationFields={project_id:projectIdSchema,expected_binding_digest:specialistDigestSchema,
+  operation_id:proposalIdSchema,requested_at_ms:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER}}
+const specialistListSchema=specialistClosed({project_id:projectIdSchema,operation:{type:'string',enum:['list']},
+  limit:{type:'integer',minimum:1,maximum:32},after:{oneOf:[specialistIdSchema,{type:'null'}]}},['project_id','operation','limit'])
+const specialistSaveFields={...specialistMutationFields,operation:{type:'string',enum:['save']},draft:specialistDraftSchema}
+const specialistCreateSchema=specialistClosed({...specialistSaveFields,specialist_id:{type:'null'},expected:{type:'null'}},Object.keys(specialistSaveFields))
+const specialistReviseSchema=specialistClosed({...specialistSaveFields,specialist_id:specialistIdSchema,expected:specialistExpectedSchema})
+const specialistSetStateSchema=specialistClosed({...specialistMutationFields,operation:{type:'string',enum:['set_state']},
+  specialist_id:specialistIdSchema,expected:specialistExpectedSchema,state:{type:'string',enum:['paused','archived']}})
+const specialistRequestSchema={oneOf:[specialistListSchema,specialistCreateSchema,specialistReviseSchema,specialistSetStateSchema]}
+const specialistSchema=specialistClosed({project_id:projectIdSchema,operation_id:proposalIdSchema,
+  action:{type:'string',enum:['list','create','revise','pause','retire']},request:specialistRequestSchema})
+function specialistIntentValid(args) {
+  const request=args.request
+  if(!safeProjectId(args.project_id)||!objectValue(request)||request.project_id!==args.project_id||
+    Buffer.byteLength(JSON.stringify(request),'utf8')>32*1024)return false
+  const id=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v)
+  const role=v=>typeof v==='string'&&/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(v)
+  const revision=v=>safeCount(v)&&v>0
+  const pin=v=>exactKeys(v,['revision','hash'])&&revision(v.revision)&&validDigest(v.hash)
+  const expected=v=>exactKeys(v,['binding_revision','agent','profile'])&&revision(v.binding_revision)&&pin(v.agent)&&pin(v.profile)
+  const inherit=v=>exactKeys(v,['kind'])&&v.kind==='inherit'
+  const model=v=>typeof v==='string'&&v.length<=256&&/^[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*$/.test(v)&&
+    !v.includes('://')&&!/^[A-Za-z]:\//.test(v)&&v.split('/').every(part=>part&&part!=='.'&&part!=='..')
+  const effort=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(v)
+  const choice=(v,key,valid)=>inherit(v)||(exactKeys(v,['kind',key])&&v.kind==='pinned'&&valid(v[key]))
+  const route=v=>exactKeys(v,['backend','route_ref','provider','provider_profile'])&&v.backend==='model_gateway'&&v.route_ref==='hive'&&
+    ['literouter','openai_compatible','openai_responses'].includes(v.provider)&&
+    (v.provider_profile===null||id(v.provider_profile))&&v.provider_profile!=='cloudflare_workers_ai'
+  const policy=v=>inherit(v)||(exactKeys(v,['kind','route','model','reasoning_effort'])&&v.kind==='pinned'&&route(v.route)&&
+    choice(v.model,'model',model)&&choice(v.reasoning_effort,'effort',effort))
+  const boundedText=(v,limit,multiline)=>typeof v==='string'&&v.trim().length>0&&Buffer.byteLength(v,'utf8')<=limit&&
+    !/[\p{Cc}\p{Cs}]/u.test(multiline?v.replace(/[\n\r\t]/g,''):v)
+  const draft=v=>exactKeys(v,['display_name','role_slug','priority','state','instruction','model_policy'])&&
+    boundedText(v.display_name,128,false)&&role(v.role_slug)&&Number.isInteger(v.priority)&&v.priority>=1&&v.priority<=100&&
+    ['active','paused','archived'].includes(v.state)&&boundedText(v.instruction,8192,true)&&policy(v.model_policy)
+  if(args.action==='list') {
+    const keys=['project_id','operation','limit',...(Object.hasOwn(request,'after')?['after']:[])]
+    return exactKeys(request,keys)&&request.operation==='list'&&Number.isInteger(request.limit)&&request.limit>=1&&request.limit<=32&&
+      (!Object.hasOwn(request,'after')||request.after===null||id(request.after))
+  }
+  const common=['project_id','operation','expected_binding_digest','operation_id','requested_at_ms']
+  if(request.operation_id!==args.operation_id||!validDigest(request.expected_binding_digest)||!safeCount(request.requested_at_ms))return false
+  if(args.action==='create') {
+    const keys=[...common,'draft',...['specialist_id','expected'].filter(key=>Object.hasOwn(request,key))]
+    return exactKeys(request,keys)&&request.operation==='save'&&(!Object.hasOwn(request,'specialist_id')||request.specialist_id===null)&&
+      (!Object.hasOwn(request,'expected')||request.expected===null)&&draft(request.draft)&&request.draft.state==='active'
+  }
+  if(args.action==='revise')return exactKeys(request,[...common,'draft','specialist_id','expected'])&&request.operation==='save'&&
+    id(request.specialist_id)&&expected(request.expected)&&draft(request.draft)
+  return ['pause','retire'].includes(args.action)&&exactKeys(request,[...common,'specialist_id','expected','state'])&&request.operation==='set_state'&&
+    id(request.specialist_id)&&expected(request.expected)&&request.state===(args.action==='pause'?'paused':'archived')
+}
 const globalAutonomySchema={type:'object',properties:{operation_id:proposalIdSchema,
   action:{type:'string',enum:['status','run','drain','stop'],description:'Read or change global Hive autonomy. stop is refused until durable idle evidence is available.'},
   expected_settings_revision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER,
@@ -234,7 +307,13 @@ const write = value => output.write(JSON.stringify(value)+'\n')
 // Back-pressure avoids queuing unbounded output if the MCP host stops reading.
 const flushOutput = async () => { if (output.writableNeedDrain) await once(output,'drain') }
 const reply = (id,result) => write({jsonrpc:'2.0',id,result})
-const exposedTools=()=>[...toolList,...(ordinaryProjectCreateAvailable?[ordinaryProjectCreateTool]:[]),...(ordinaryCreateStatusAvailable?[ordinaryCreateStatusTool]:[]),...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+const projectSpecialistsTool={name:'project_specialists',description:'List or manage manual specialists in one exact registered Hive project. This tool appears only after Core verifies the separately owner-approved project-specialist grant. Supports metadata list, create, revise, pause and retire with exact project binding and expected revisions; no model is started. Reuse an operation_id only with the identical exact mutation after uncertainty. Instructions are sent only in the signed request and never returned by list.',inputSchema:specialistSchema}
+const exposedTools=()=>[...toolList,...(projectSpecialistsAvailable?[projectSpecialistsTool]:[]),...(ordinaryProjectCreateAvailable?[ordinaryProjectCreateTool]:[]),...(ordinaryCreateStatusAvailable?[ordinaryCreateStatusTool]:[]),...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+function setProjectSpecialistsAvailable(available) {
+  if(projectSpecialistsAvailable===available)return
+  projectSpecialistsAvailable=available
+  write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
+}
 function setOrdinaryCreateCapabilities(inventory) {
   const status=inventory.ordinary_project_create_status_scope_allowed===true
   const project=inventory.ordinary_project_create_scope_allowed===true&&status
@@ -384,11 +463,60 @@ const safeProjectId = value => typeof value === 'string' && value.length>0 && Bu
 const exactKeys = (value,keys) => objectValue(value) && Object.keys(value).length === keys.length && keys.every(k=>Object.hasOwn(value,k))
 const validGoal = goal => typeof goal === 'string' && goal.trim().length>0 && Buffer.byteLength(goal,'utf8')<=MAX_GOAL_BYTES && !/[\p{Cc}\p{Cs}]/u.test(goal.replace(/[\n\r\t]/g,''))
 const proposalCapabilities = ['submit_proposal','get_proposal_status','cancel_proposal']
+function specialistProjection(value,args) {
+  const invalid=()=>{throw new Error('local_bridge_invalid_response')}
+  const safeId=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v)
+  const pin=v=>exactKeys(v,['revision','hash'])&&safeCount(v.revision)&&v.revision>0&&validDigest(v.hash)
+  const state=v=>['active','paused','archived'].includes(v)
+  const label=v=>typeof v==='string'&&v.trim().length>0&&Buffer.byteLength(v,'utf8')<=1024&&!/[\p{Cc}\p{Cs}]/u.test(v.replace(/[\n\r\t]/g,''))
+  if(!exactKeys(value,['request_id','accepted','project_id','operation_id','result'])||
+      typeof value.request_id!=='string'||value.request_id.length<1||value.request_id.length>128||
+      value.accepted!==true||value.project_id!==args.project_id||value.operation_id!==args.operation_id)invalid()
+  const result=value.result
+  if(args.action==='list') {
+    if(!exactKeys(result,['kind','page'])||result.kind!=='list')invalid()
+    const page=result.page
+    if(!exactKeys(page,['project_binding_digest','rows','next_after'])||!validDigest(page.project_binding_digest)||
+      !Number.isInteger(args.request.limit)||args.request.limit<1||args.request.limit>32||
+      !Array.isArray(page.rows)||page.rows.length>args.request.limit)invalid()
+    let last=args.request.after??''
+    for(const row of page.rows) {
+      if(!exactKeys(row,['specialist_id','binding_revision','agent','profile_id','profile','display_name','role_slug','priority','state','assignment_state'])||
+        !safeId(row.specialist_id)||row.specialist_id<=last||!safeId(row.profile_id)||!safeId(row.role_slug)||
+        !safeCount(row.binding_revision)||row.binding_revision===0||!pin(row.agent)||!pin(row.profile)||!label(row.display_name)||
+        !Number.isInteger(row.priority)||row.priority<1||row.priority>100||!state(row.state)||
+        !(row.assignment_state===null||['reserved','running','unknown','completed','failed','cancelled'].includes(row.assignment_state)))invalid()
+      last=row.specialist_id
+    }
+    if(page.next_after!==null&&(page.rows.length!==args.request.limit||page.next_after!==last))invalid()
+  } else {
+    if(!exactKeys(result,['kind','receipt'])||result.kind!=='save')invalid()
+    const row=result.receipt
+    const expectedState=args.action==='create'?'active':args.action==='pause'?'paused':args.action==='retire'?'archived':args.request.draft?.state
+    if(!exactKeys(row,['operation_id','project_id','project_binding_digest','specialist_id','binding_revision','agent','profile_id','profile','state','committed_at_ms'])||
+        row.operation_id!==args.operation_id||row.project_id!==args.project_id||
+        !validDigest(row.project_binding_digest)||row.project_binding_digest!==args.request.expected_binding_digest||
+        !safeId(row.specialist_id)||!safeId(row.profile_id)||!pin(row.agent)||!pin(row.profile)||
+        !safeCount(row.binding_revision)||row.binding_revision===0||!safeCount(row.committed_at_ms)||!state(row.state)||
+        row.state!==expectedState||
+        (args.action==='create'?(row.specialist_id!==`specialist-${args.operation_id}`||
+          row.profile_id!==`specialist-profile-${args.operation_id}`||row.binding_revision!==1||
+          row.agent.revision!==1||row.profile.revision!==1):row.specialist_id!==args.request.specialist_id||
+          !safeCount(args.request.expected?.binding_revision)||row.binding_revision!==args.request.expected.binding_revision+1||
+          row.agent.revision!==args.request.expected.agent.revision+1||
+          !(row.profile.revision===args.request.expected.profile.revision&&row.profile.hash===args.request.expected.profile.hash||
+            row.profile.revision===args.request.expected.profile.revision+1)))invalid()
+  }
+  // The Core produced an explicit fixed metadata DTO. Reject extra fields
+  // rather than forwarding a raw owner response or attempting to sanitize it.
+  return value
+}
 function projectProjection(result,requestedProject) {
   const caps = result.capabilities
   const allCaps = ['project_status', ...proposalCapabilities]
   if (!Array.isArray(caps) || !caps.includes('project_status') ||
-      !(caps.length===1 || (caps.length===4 && allCaps.every(name=>caps.includes(name)))) ||
+      !(caps.length===1 || (caps.length===4 && allCaps.every(name=>caps.includes(name))) ||
+        (caps.length===5 && allCaps.every(name=>caps.includes(name)) && caps.includes('project_specialists'))) ||
       result.schema_version !== 1 || !safeProjectId(result.project_id) || (requestedProject!==undefined && requestedProject!==result.project_id) ||
       typeof result.label !== 'string' || [...result.label].length>160 || /\p{Cc}/u.test(result.label) ||
       typeof result.paused !== 'boolean' || !safeCode(result.queen_status) || !safeCode(result.reason_code) ||
@@ -402,7 +530,7 @@ function projectProjection(result,requestedProject) {
     queen_status:result.queen_status,reason_code:result.reason_code,
     active_agents:result.active_agents,attention_count:result.attention_count,
     survey_stale:result.survey_stale,last_scan_ms:result.last_scan_ms,
-    capabilities:caps.length===4?allCaps:['project_status']}
+    capabilities:caps}
 }
 function inventoryProjection(result) {
   const {projects,total_projects,truncated,capabilities}=result
@@ -674,7 +802,7 @@ async function handle(request) {
     const version=supported.includes(params?.protocolVersion) ? params.protocolVersion : supported[0]
     sawInitialize=true
     reply(id,{protocolVersion:version,capabilities:{tools:{listChanged:true}},serverInfo:{name:'eva-local-assistant',version:'0.4.0'},
-      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Proposal tools submit owner-reviewable text only, not tasks. Full control currently permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. The local owner Shell may separately reserve and admit a read-only ordinary task request under full control; pending is not started. It does not expose live chat membership, writable ordinary tasks or private history. Typed UI view navigation requires full control and is acknowledged by the owner renderer; exact chat target only in the already selected project. No raw commands or approval bypass.'})
+      instructions:'Request pairing, compare the public fingerprint in Eva, approve one project and optional proposal scope, Hive inventory, or full control. For full-control project calls provide the exact registered project_id; omit it for the old fixed-project grant. The granted scope is authoritative. Project specialist list/create/revise/pause/retire is a separate explicit permission and always targets one exact registered project. Specialist list is metadata-only; configuration never starts a model. Proposal tools submit owner-reviewable text only, not tasks. Full control also permits typed direct pause/resume of a selected Hive project, existing schedule future-firing changes, and Core-registered ordinary project metadata only. The local owner Shell may separately reserve and admit a read-only ordinary task request under full control; pending is not started. It does not expose live chat membership, writable ordinary tasks or private history. Typed UI view navigation requires full control and is acknowledged by the owner renderer; exact chat target only in the already selected project. No raw commands or approval bypass.'})
     return
   }
   if (method === 'ping') { reply(id,{}); return }
@@ -694,6 +822,7 @@ async function handle(request) {
   const ordinarySubmit=name==='control_task_submit'||selectedSubmit
   const ordinaryTask=ordinarySubmit||name==='control_task_status'
   const lifecycle=name==='hive_lifecycle'
+  const projectSpecialists=name==='project_specialists'
   const globalAutonomy=name==='global_hive_autonomy'
   const updateRequest=name==='update_request'
   const updateControl=updateRequest||name==='update_receipt'
@@ -707,7 +836,7 @@ async function handle(request) {
   const scheduleControl=scheduleSet||name==='schedule_inventory'
   const snapshotHasNav=snapshotRequest&&objectValue(args)&&(Object.hasOwn(args,'navigation_operation_id')||Object.hasOwn(args,'view_generation'))
   const snapshotHasRegion=snapshotRequest&&objectValue(args)&&Object.hasOwn(args,'region')
-  const expected=ordinaryProjectCreate?['operation_id','project_path_intent','project_name']:ordinaryCreateStatus?['operation_id']:followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:globalAutonomy?['operation_id','action','expected_settings_revision']:
+  const expected=ordinaryProjectCreate?['operation_id','project_path_intent','project_name']:ordinaryCreateStatus?['operation_id']:followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:projectSpecialists?['project_id','operation_id','action','request']:globalAutonomy?['operation_id','action','expected_settings_revision']:
     scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id',...(snapshotHasNav?['navigation_operation_id','view_generation']:[]),...(snapshotHasRegion?['region']:[])]:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted) expected.push('project_id')
@@ -716,8 +845,9 @@ async function handle(request) {
   if(uiViewRequest&&objectValue(args)&&Object.hasOwn(args,'chat_id'))expected.push('chat_id')
   if (!exactKeys(args,expected) || (targeted && !safeProjectId(args.project_id)) ||
       ((scheduleControl||lifecycle||ordinaryTask) && !targeted) ||
-      ((scheduleSet||lifecycle||ordinaryTask||ordinaryProjectCreate||ordinaryCreateStatus||globalAutonomy||updateControl||snapshotControl||uiViewControl||chatLifecycleControl||followupControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
+      ((scheduleSet||lifecycle||projectSpecialists||ordinaryTask||ordinaryProjectCreate||ordinaryCreateStatus||globalAutonomy||updateControl||snapshotControl||uiViewControl||chatLifecycleControl||followupControl) && (typeof args.operation_id!=='string'||args.operation_id.length!==36||!proposalIdPattern.test(args.operation_id))) ||
       (lifecycle&&!['pause','resume'].includes(args.action)) ||
+      (projectSpecialists&&!specialistIntentValid(args)) ||
       (globalAutonomy&&(!['status','run','drain','stop'].includes(args.action)||!safeCount(args.expected_settings_revision))) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
@@ -753,6 +883,7 @@ async function handle(request) {
       if(grantId!==result.connection_id){appliedSnapshotViews.clear();snapshotOperations.clear()}
       setFollowupAvailable(false,false)
       setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({})
+      setProjectSpecialistsAvailable(false)
       grantId=result.connection_id
       reply(id,resultText({connection_id:grantId,fingerprint:result.fingerprint,state:result.state,version:result.version,expires_at_ms:result.expires_at_ms}))
       return
@@ -761,6 +892,12 @@ async function handle(request) {
     if(globalAutonomy) {
       const result=await usingKey(['bridge','hive-autonomy',grantId,args.operation_id,args.action,String(args.expected_settings_revision)])
       reply(id,resultText(autonomyProjection(result,args)))
+      return
+    }
+    if(projectSpecialists) {
+      const payload=JSON.stringify(args.request)
+      const result=await usingKey(['bridge','hive-specialists',grantId,args.operation_id,args.action,'--project',args.project_id],undefined,undefined,{payload})
+      reply(id,resultText(specialistProjection(result,args)))
       return
     }
     if (name==='hive_inventory') {
@@ -878,7 +1015,9 @@ async function handle(request) {
       return
     }
     if (name==='project_status') {
-      reply(id,resultText(projectProjection(await usingKey(['bridge','status',grantId,...targetArg]),args.project_id)))
+      const projection=projectProjection(await usingKey(['bridge','status',grantId,...targetArg]),args.project_id)
+      setProjectSpecialistsAvailable(projection.capabilities.includes('project_specialists'))
+      reply(id,resultText(projection))
       return
     }
     // Owner-bound Core is authoritative for scope. No local optimistic state
@@ -890,6 +1029,7 @@ async function handle(request) {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
     if(name==='project_inventory'){setFollowupAvailable(false,false);setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({})}
+    if(name==='project_status')setProjectSpecialistsAvailable(false)
     if(ordinaryProjectCreate&&ordinaryProjectMutationDispatched) {
       if(failure?.message===ordinaryProjectCreateIdempotencyMarker) {
         reply(id,resultText({error:'idempotency_conflict',outcome:'request_rejected',operation_id:args.operation_id},true))
@@ -934,6 +1074,9 @@ async function handle(request) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,next:'schedule_inventory'},true))
     } else if (lifecycle) {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,project_id:args.project_id,action:args.action,next:'project_status'},true))
+    } else if (projectSpecialists) {
+      reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:args.action==='list'?'request_rejected':'unconfirmed',
+        operation_id:args.operation_id,project_id:args.project_id,action:args.action,next:'project_specialists'},true))
     } else if (name==='submit_proposal' || name==='cancel_proposal') {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',proposal_id:args.proposal_id,...(targeted?{project_id:args.project_id}:{}),next:'get_proposal_status'},true))
     } else {

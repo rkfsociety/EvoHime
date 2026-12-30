@@ -110,6 +110,7 @@ const pubFile=path.join(__dirname,'public.txt')
 const ownerFlag=path.join(__dirname,'owner-proposals')
 const inventoryFlag=path.join(__dirname,'owner-inventory')
 const fullFlag=path.join(__dirname,'owner-full')
+const specialistsFlag=path.join(__dirname,'owner-specialists')
 const autonomyFlag=path.join(__dirname,'owner-autonomy')
 const autonomyRejectFlag=path.join(__dirname,'owner-autonomy-reject')
 const autonomyRunIdleFlag=path.join(__dirname,'owner-autonomy-run-idle')
@@ -299,11 +300,36 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   validateKey(input);admit();log()
   if(!fs.existsSync(fullFlag)||!['pause','resume'].includes(argv[4])||argv[6]!=='other-project')process.exit(7)
   console.log(JSON.stringify({schema_version:1,project_id:argv[6],operation_id:argv[3],action:argv[4],paused:argv[4]==='pause',settings_revision:5,observed_at_ms:100,secret:'PRIVATE_SECRET_FIXTURE'}))
+}else if(argv.length===7&&argv[0]==='bridge'&&argv[1]==='hive-specialists'&&argv[2]==='${id}'&&argv[5]==='--project'){
+  const data=JSON.parse(input);if(Object.keys(data).sort().join(',')!=='payload,private_key_pkcs8_hex')process.exit(5)
+  validateKey(data.private_key_pkcs8_hex);admit();log()
+  if(!fs.existsSync(specialistsFlag)||argv[6]!==JSON.parse(data.payload).project_id)process.exit(7)
+  const request=JSON.parse(data.payload);if(!['list','save','set_state'].includes(request.operation))process.exit(7)
+  const mode=fs.readFileSync(specialistsFlag,'utf8')
+  const page={project_binding_digest:'a'.repeat(64),rows:[],next_after:null}
+  const response={request_id:'fixture',accepted:true,project_id:argv[6],operation_id:argv[3],result:{kind:'list',page}}
+  if(request.operation!=='list'){
+    const create=argv[4]==='create'
+    const specialistId=create?'specialist-'+argv[3]:request.specialist_id
+    const receipt={operation_id:argv[3],project_id:argv[6],project_binding_digest:request.expected_binding_digest,
+      specialist_id:specialistId,binding_revision:create?1:request.expected.binding_revision+1,
+      agent:{revision:create?1:request.expected.agent.revision+1,hash:'b'.repeat(64)},
+      profile_id:'specialist-profile-'+specialistId.slice('specialist-'.length),profile:create?{revision:1,hash:'c'.repeat(64)}:request.expected.profile,
+      state:request.operation==='save'?request.draft.state:request.state,committed_at_ms:100}
+    if(mode==='wrong-receipt-id')receipt.specialist_id='specialist-wrong'
+    response.result={kind:'save',receipt}
+  }
+  if(mode==='legacy-owner-page')page.configured_routes=[{provider_profile:'PRIVATE_SECRET_FIXTURE'}]
+  if(mode==='wrong-kind')response.result={kind:'get',specialist:{instruction:'PRIVATE_SECRET_FIXTURE'}}
+  if(mode==='wrong-project')response.project_id='wrong-project'
+  console.log(JSON.stringify(response))
 }else if(argv.length===5&&argv[0]==='bridge'&&argv[1]==='status'&&argv[2]==='${id}'&&argv[3]==='--project'){
   validateKey(input);admit();log()
   if(!fs.existsSync(fullFlag)||!['safe-project','other-project','wrong-projection'].includes(argv[4]))process.exit(7)
   const target=argv[4]==='wrong-projection'?'other-project':argv[4]
-  console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:target,label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:${JSON.stringify(caps)}}))
+  const specialistMode=fs.existsSync(specialistsFlag)?fs.readFileSync(specialistsFlag,'utf8'):''
+  const projectCaps=specialistMode==='forged-scope'?['project_status','project_specialists']:[...${JSON.stringify(caps)},...(specialistMode?['project_specialists']:[])]
+  console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:target,label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:projectCaps}))
 }else if(argv.length===6&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&['${proposal}','${lostProposal}'].includes(argv[3])){
   const target=argv[5], proposalId=argv[3], records=rows()
   if(!fs.existsSync(fullFlag)||!['safe-project','other-project'].includes(target))process.exit(7)
@@ -323,7 +349,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='status'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
   if(fs.existsSync(inventoryFlag)||fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:'safe-project',label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:permitted()?${JSON.stringify(caps)}:['project_status'],path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
+  console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:'safe-project',label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:permitted()?[...${JSON.stringify(caps)},...(fs.existsSync(specialistsFlag)?['project_specialists']:[])]:['project_status'],path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
   if(!fs.existsSync(inventoryFlag))process.exit(7)
@@ -458,6 +484,64 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('ui_view_receipt',{operation_id:proposal})).isError,true)
     await writeFile(join(root,'owner-full'),'explicit full scope')
     await writeFile(join(root,'owner-autonomy'),'explicit global autonomy capability')
+    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'delete',request:{project_id:'other-project',operation:'list'}})).rpcError,-32602)
+    assert.equal((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'),false)
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    const specialistStatus=(await tool('project_status',{project_id:'other-project'})).value
+    assert(specialistStatus.capabilities.includes('project_specialists'))
+    assert((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'))
+    const specialists=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+    assert.equal(specialists.isError,false)
+    assert.equal(specialists.value.accepted,true)
+    assert.equal(specialists.value.project_id,'other-project')
+    assert.equal(JSON.stringify(specialists.value).includes('PRIVATE_SECRET_FIXTURE'),false)
+    const specialistTool=(await rpc('tools/list')).result.tools.find(row=>row.name==='project_specialists')
+    assert.equal(specialistTool.inputSchema.properties.request.oneOf.length,4)
+    for(const shape of specialistTool.inputSchema.properties.request.oneOf)assert.equal(shape.additionalProperties,false)
+    const mutation={project_id:'other-project',operation_id:proposal,expected_binding_digest:'a'.repeat(64),requested_at_ms:100}
+    const draft={display_name:'Reviewer',role_slug:'reviewer',priority:1,state:'active',instruction:'Inspect the project.',model_policy:{kind:'inherit'}}
+    const create={...mutation,operation:'save',draft}
+    const callSpecialist=(action,request)=>tool('project_specialists',{project_id:'other-project',operation_id:request.operation_id??proposal,action,request})
+    assert.equal((await callSpecialist('create',{...create,unexpected:true})).rpcError,-32602)
+    assert.equal((await callSpecialist('create',{...create,draft:{...draft,model_policy:{kind:'inherit',unknown:true}}})).rpcError,-32602)
+    assert.equal((await callSpecialist('create',{...create,draft:{...draft,state:'paused'}})).rpcError,-32602)
+    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'create',request:{...create,operation_id:lostProposal}})).rpcError,-32602)
+    assert.equal((await callSpecialist('list',{project_id:'other-project',operation:'list',limit:33})).rpcError,-32602)
+    const created=await callSpecialist('create',create)
+    assert.equal(created.isError,false)
+    const receipt=created.value.result.receipt
+    assert.equal(receipt.specialist_id,'specialist-'+proposal)
+    assert.equal(receipt.profile_id,'specialist-profile-'+proposal)
+    await writeFile(join(root,'owner-specialists'),'wrong-receipt-id')
+    assert.equal((await callSpecialist('create',create)).isError,true)
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    const expected={binding_revision:receipt.binding_revision,agent:receipt.agent,profile:receipt.profile}
+    const revise={...mutation,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',operation:'save',specialist_id:receipt.specialist_id,expected,draft:{...draft,priority:2}}
+    const revised=await callSpecialist('revise',revise)
+    assert.equal(revised.isError,false)
+    const revisedReceipt=revised.value.result.receipt
+    const stateRequest={...mutation,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff',operation:'set_state',specialist_id:receipt.specialist_id,
+      expected:{binding_revision:revisedReceipt.binding_revision,agent:revisedReceipt.agent,profile:revisedReceipt.profile},state:'paused'}
+    assert.equal((await callSpecialist('retire',stateRequest)).rpcError,-32602)
+    const pausedSpecialist=await callSpecialist('pause',stateRequest)
+    assert.equal(pausedSpecialist.value.result.receipt.state,'paused')
+    const pausedReceipt=pausedSpecialist.value.result.receipt
+    assert.equal((await callSpecialist('retire',{...stateRequest,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+      expected:{binding_revision:pausedReceipt.binding_revision,agent:pausedReceipt.agent,profile:pausedReceipt.profile},state:'archived'})).value.result.receipt.state,'archived')
+    await writeFile(join(root,'owner-specialists'),'forged-scope')
+    assert.equal((await tool('project_status',{project_id:'other-project'})).isError,true)
+    assert.equal((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'),false)
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    assert.equal((await tool('project_status',{project_id:'other-project'})).isError,false)
+
+    for(const mode of ['legacy-owner-page','wrong-kind','wrong-project']) {
+      await writeFile(join(root,'owner-specialists'),mode)
+      const rejected=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+      assert.equal(rejected.isError,true)
+      assert.equal(JSON.stringify(rejected.value).includes('PRIVATE_SECRET_FIXTURE'),false)
+    }
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    assert.equal((await tool('project_specialists',{project_id:'safe-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})).rpcError,-32602)
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('project_status',{project_id:'other-project'})).value.project_id,'other-project')
     assert.equal((await tool('project_status',{project_id:'wrong-projection'})).isError,true)

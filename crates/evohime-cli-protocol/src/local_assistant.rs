@@ -93,6 +93,130 @@ fn safe_pairing(value: &Value, expected_fingerprint: &str) -> Result<Value, Stri
     }
 }
 
+fn specialist_response_valid(
+    value: &Value,
+    request_id: &str,
+    project_id: &str,
+    operation_id: &str,
+    action: &str,
+    intent: &Value,
+) -> bool {
+    fn keys(value: &Value, expected: &[&str]) -> bool {
+        value.as_object().is_some_and(|fields| {
+            fields.len() == expected.len() && expected.iter().all(|key| fields.contains_key(*key))
+        })
+    }
+    fn digest(value: &Value) -> bool {
+        value.as_str().is_some_and(|hash| valid_hex(hash, 32))
+    }
+    fn revision(value: &Value) -> bool {
+        value.as_u64().is_some_and(|revision| (1..=9_007_199_254_740_991).contains(&revision))
+    }
+    fn pin(value: &Value) -> bool {
+        keys(value, &["revision", "hash"]) && revision(&value["revision"]) && digest(&value["hash"])
+    }
+    fn id(value: &Value) -> bool {
+        value.as_str().is_some_and(|id| {
+            !id.is_empty() && id.len() <= 128 && id.as_bytes()[0].is_ascii_alphanumeric()
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        })
+    }
+    fn state(value: &Value) -> bool {
+        matches!(value.as_str(), Some("active" | "paused" | "archived"))
+    }
+    if !keys(value, &["request_id", "accepted", "project_id", "operation_id", "result"])
+        || value["request_id"].as_str() != Some(request_id)
+        || value["accepted"].as_bool() != Some(true)
+        || value["project_id"].as_str() != Some(project_id)
+        || value["operation_id"].as_str() != Some(operation_id)
+    {
+        return false;
+    }
+    let result = &value["result"];
+    if action == "list" {
+        if !keys(result, &["kind", "page"]) || result["kind"] != "list" {
+            return false;
+        }
+        let page = &result["page"];
+        if !keys(page, &["project_binding_digest", "rows", "next_after"])
+            || !digest(&page["project_binding_digest"])
+        {
+            return false;
+        }
+        let Some(limit) = intent["limit"].as_u64().filter(|n| (1..=32).contains(n)) else {
+            return false;
+        };
+        let Some(rows) = page["rows"].as_array().filter(|rows| rows.len() as u64 <= limit) else {
+            return false;
+        };
+        let mut last = intent["after"].as_str().unwrap_or("");
+        for row in rows {
+            if !keys(row, &["specialist_id", "binding_revision", "agent", "profile_id", "profile",
+                "display_name", "role_slug", "priority", "state", "assignment_state"])
+                || !id(&row["specialist_id"]) || !id(&row["profile_id"]) || !id(&row["role_slug"])
+                || !revision(&row["binding_revision"]) || !pin(&row["agent"]) || !pin(&row["profile"])
+                || !row["display_name"].as_str().is_some_and(|name| !name.trim().is_empty()
+                    && name.len() <= 1024 && !name.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')))
+                || !row["priority"].as_u64().is_some_and(|n| (1..=100).contains(&n))
+                || !state(&row["state"])
+                || !(row["assignment_state"].is_null() || matches!(row["assignment_state"].as_str(),
+                    Some("reserved" | "running" | "unknown" | "completed" | "failed" | "cancelled")))
+            {
+                return false;
+            }
+            let Some(current) = row["specialist_id"].as_str() else { return false; };
+            if current <= last { return false; }
+            last = current;
+        }
+        return page["next_after"].is_null()
+            || (rows.len() as u64 == limit && page["next_after"].as_str() == Some(last));
+    }
+    if !keys(result, &["kind", "receipt"]) || result["kind"] != "save" {
+        return false;
+    }
+    let receipt = &result["receipt"];
+    let expected_state = match action {
+        "create" => Some("active"),
+        "pause" => Some("paused"),
+        "retire" => Some("archived"),
+        "revise" => intent["draft"]["state"].as_str(),
+        _ => return false,
+    };
+    keys(receipt, &["operation_id", "project_id", "project_binding_digest", "specialist_id",
+        "binding_revision", "agent", "profile_id", "profile", "state", "committed_at_ms"])
+        && receipt["operation_id"].as_str() == Some(operation_id)
+        && receipt["project_id"].as_str() == Some(project_id)
+        && digest(&receipt["project_binding_digest"])
+        && receipt["project_binding_digest"] == intent["expected_binding_digest"]
+        && id(&receipt["specialist_id"]) && id(&receipt["profile_id"])
+        && revision(&receipt["binding_revision"]) && pin(&receipt["agent"]) && pin(&receipt["profile"])
+        && receipt["committed_at_ms"].as_u64().is_some()
+        && state(&receipt["state"]) && receipt["state"].as_str() == expected_state
+        && if action == "create" {
+            receipt["specialist_id"].as_str() == Some(format!("specialist-{operation_id}").as_str())
+                && receipt["profile_id"].as_str()
+                    == Some(format!("specialist-profile-{operation_id}").as_str())
+                && receipt["binding_revision"].as_u64() == Some(1)
+                && receipt["agent"]["revision"].as_u64() == Some(1)
+                && receipt["profile"]["revision"].as_u64() == Some(1)
+        } else {
+            receipt["specialist_id"] == intent["specialist_id"]
+                && intent["expected"]["binding_revision"]
+                    .as_u64()
+                    .and_then(|n| n.checked_add(1))
+                    == receipt["binding_revision"].as_u64()
+                && intent["expected"]["agent"]["revision"]
+                    .as_u64()
+                    .and_then(|n| n.checked_add(1))
+                    == receipt["agent"]["revision"].as_u64()
+                && (receipt["profile"] == intent["expected"]["profile"]
+                    || intent["expected"]["profile"]["revision"]
+                        .as_u64()
+                        .and_then(|n| n.checked_add(1))
+                        == receipt["profile"]["revision"].as_u64())
+        }
+}
+
 fn valid_project_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control)
 }
@@ -147,8 +271,14 @@ fn safe_project_status(value: &Value) -> Result<Value, String> {
                 .iter()
                 .any(|actual| actual.as_str() == Some(*expected))
         });
+    let specialist_cap = capabilities
+        .iter()
+        .any(|entry| entry.as_str() == Some("project_specialists"));
     if !status_cap
-        || (capabilities.len() != 1 && (!proposal_cap || capabilities.len() != 4))
+        || !matches!(
+            (capabilities.len(), proposal_cap, specialist_cap),
+            (1, false, false) | (4, true, false) | (5, true, true)
+        )
         || value["schema_version"].as_u64() != Some(1)
         || !safe_project_id(&value["project_id"])
         || !value["label"].as_str().is_some_and(|label| {
@@ -167,16 +297,13 @@ fn safe_project_status(value: &Value) -> Result<Value, String> {
     {
         return Err("local_bridge_invalid_response".into());
     }
-    let capabilities = if proposal_cap {
-        json!([
-            "project_status",
-            "submit_proposal",
-            "get_proposal_status",
-            "cancel_proposal"
-        ])
-    } else {
-        json!(["project_status"])
-    };
+    let mut capabilities = vec!["project_status"];
+    if proposal_cap {
+        capabilities.extend(["submit_proposal", "get_proposal_status", "cancel_proposal"]);
+    }
+    if specialist_cap {
+        capabilities.push("project_specialists");
+    }
     Ok(
         json!({"schema_version":1,"observed_at_ms":value["observed_at_ms"],
         "project_id":value["project_id"],"label":value["label"],"paused":value["paused"],
@@ -2184,6 +2311,55 @@ where
         }))
     }
 
+    /// Performs one exact-project signed specialist API operation using the
+    /// separately approved specialist grant category.
+    pub async fn local_bridge_hive_project_specialists(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        operation_id: &str,
+        action: &str,
+        payload: &str,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_project_id(project_id)
+            || !valid_uuid(operation_id)
+            || !matches!(action, "list" | "create" | "revise" | "pause" | "retire")
+            || payload.is_empty()
+            || payload.len() > 32 * 1024
+        {
+            return Err("invalid_local_bridge_specialists".into());
+        }
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.hive_project_specialists";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let digest = hex::encode(ring::digest::digest(
+            &ring::digest::SHA256,
+            format!("{}\0{}", action, payload).as_bytes(),
+        ).as_ref());
+        let message = session::local_assistant_project_challenge_message(
+            id, &self.client_id, challenge.version, &envelope.request_id,
+            &challenge.nonce, operation, project_id, operation_id, &digest,
+        );
+        Self::set_bridge_payload(&mut envelope, json!({
+            "project_id":project_id,"operation_id":operation_id,"action":action,
+            "payload":payload,"signature":hex::encode(keypair.sign(&message).as_ref())
+        }))?;
+        let expected_request_id = envelope.request_id.clone();
+        let value = self.bridge_exchange(envelope).await?;
+        if value["accepted"].as_bool() != Some(true) {
+            return Err("local_bridge_specialists_rejected".into());
+        }
+        let intent: Value = serde_json::from_str(payload)
+            .map_err(|_| "invalid_local_bridge_specialists".to_owned())?;
+        if !specialist_response_valid(&value, &expected_request_id, project_id, operation_id, action, &intent) {
+            return Err("local_bridge_invalid_response".into());
+        }
+        Ok(value)
+    }
+
     /// Requests or reads the explicitly granted global Hive autonomy lifecycle.
     /// Every mutation is signed with both its action and expected settings revision.
     pub async fn local_bridge_hive_autonomy(
@@ -2999,6 +3175,26 @@ mod projection_tests {
             safe_project_status(&value).unwrap()["capabilities"],
             value["capabilities"]
         );
+        value["capabilities"] = json!([
+            "project_status",
+            "submit_proposal",
+            "get_proposal_status",
+            "cancel_proposal",
+            "project_specialists"
+        ]);
+        assert_eq!(
+            safe_project_status(&value).unwrap()["capabilities"],
+            value["capabilities"]
+        );
+        for malformed in [
+            json!(["project_status", "project_specialists"]),
+            json!(["project_status", "submit_proposal", "get_proposal_status", "project_specialists"]),
+            json!(["project_status", "submit_proposal", "get_proposal_status", "cancel_proposal", "project_specialists", "shell"]),
+            json!(["project_status", "submit_proposal", "get_proposal_status", "cancel_proposal", "project_status"]),
+        ] {
+            value["capabilities"] = malformed;
+            assert!(safe_project_status(&value).is_err());
+        }
         value["capabilities"] = json!([
             "project_status",
             "submit_proposal",

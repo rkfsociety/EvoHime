@@ -644,7 +644,7 @@ describe('local assistant owner consent',()=>{
 
   it('includes every supported optional capability with one Full access choice and keeps the separate fingerprint check',()=>{
     const supported={...grant,allow_global_autonomy:false,allow_ordinary_task_selected:false,
-      allow_ui_snapshot:false,allow_ui_window_snapshot:false,allow_chat_management:false,allow_chat_deletion:false,allow_project_create:false}
+      allow_ui_snapshot:false,allow_ui_window_snapshot:false,allow_chat_management:false,allow_chat_deletion:false,allow_project_create:false,allow_project_specialists:false}
     const {rerender}=render(surface([],false,true,'connected',false))
     rerender(surface([response({grants:[supported],projects})],false,true,'connected',false))
     const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
@@ -652,6 +652,7 @@ describe('local assistant owner consent',()=>{
     expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('run и drain глобальной автономности')
     expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('выбор проверенного бесплатного маршрута')
     expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('создание обычных проектов в выбранных владельцем папках')
+    expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('управление ручными специалистами в точных зарегистрированных проектах')
     expect(within(modal).getAllByRole('checkbox')).toHaveLength(1)
     const verify=within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}) as HTMLInputElement
     const allow=within(modal).getByRole('button',{name:'Разрешить полный доступ'}) as HTMLButtonElement
@@ -662,7 +663,7 @@ describe('local assistant owner consent',()=>{
       operation:'local_bridge.approve',connectionId,expectedVersion:1,
       payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,
         allow_global_autonomy:true,allow_ordinary_tasks:true,allow_ordinary_task_selected:true,allow_ui_snapshot:true,
-        allow_ui_window_snapshot:true,allow_chat_management:true,allow_chat_deletion:true,allow_project_create:true})
+        allow_ui_window_snapshot:true,allow_chat_management:true,allow_chat_deletion:true,allow_project_create:true,allow_project_specialists:true})
     }))
   })
 
@@ -670,7 +671,7 @@ describe('local assistant owner consent',()=>{
   it('does not broaden an existing full grant; project creation is independently editable with fresh verification',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,
-      allow_app_updates:false,allow_ordinary_tasks:false,allow_ordinary_task_selected:false,allow_project_create:false}
+      allow_app_updates:false,allow_ordinary_tasks:false,allow_ordinary_task_selected:false,allow_project_create:false,allow_project_specialists:false}
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[active],projects})]))
     rerender(surface([response({proposals:[]})]))
@@ -694,7 +695,7 @@ describe('local assistant owner consent',()=>{
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
       payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:false,
-        allow_ordinary_tasks:false,allow_ordinary_task_selected:false,allow_project_create:true})
+        allow_ordinary_tasks:false,allow_ordinary_task_selected:false,allow_project_create:true,allow_project_specialists:false})
     }))
     rerender(surface([response({...active,version:3})]))
     expect(within(modal).getByText('Invalid local assistant response.')).toBeTruthy()
@@ -704,7 +705,7 @@ describe('local assistant owner consent',()=>{
   it('independently revokes project creation while preserving existing full-scope rights',()=>{
     locale.value='en'
     const active={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,
-      allow_app_updates:true,allow_ordinary_tasks:true,allow_project_create:true}
+      allow_app_updates:true,allow_ordinary_tasks:true,allow_project_create:true,allow_project_specialists:true}
     const {rerender}=render(surface([]))
     rerender(surface([response({grants:[active],projects})]))
     rerender(surface([response({proposals:[]})]))
@@ -725,7 +726,7 @@ describe('local assistant owner consent',()=>{
     expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
       operation:'local_bridge.owner_update_scope',connectionId,expectedVersion:2,
       payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,
-        allow_ordinary_tasks:true,allow_project_create:false})
+        allow_ordinary_tasks:true,allow_project_create:false,allow_project_specialists:true})
     }))
     rerender(surface([response({...active,version:3,allow_project_create:false})]))
     expect(screen.getByText('Ordinary project creation not granted')).toBeTruthy()

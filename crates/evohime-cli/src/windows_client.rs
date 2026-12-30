@@ -145,6 +145,35 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeHiveProjectSpecialists {
+            connection_id,
+            project_id,
+            operation_id,
+            action,
+        } => match read_bridge_stdin(72 * 1024) {
+            Ok(input) => {
+                let parsed = serde_json::from_str::<SpecialistInput>(&input);
+                input.into_bytes().fill(0);
+                match parsed {
+                    Ok(mut value) if value.payload.len() <= 32 * 1024 => {
+                        let result = client.local_bridge_hive_project_specialists(
+                            &connection_id,
+                            &value.private_key_pkcs8_hex,
+                            &project_id,
+                            &operation_id,
+                            &action,
+                            &value.payload,
+                        )
+                        .await;
+                        value.private_key_pkcs8_hex.into_bytes().fill(0);
+                        value.payload.into_bytes().fill(0);
+                        bridge_result(result)
+                    }
+                    _ => ExitCode::InvalidInvocation,
+                }
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeHiveAutonomy {
             connection_id,
             operation_id,
@@ -555,6 +584,13 @@ pub async fn run(command: Command) -> ExitCode {
 struct SubmitInput {
     private_key_pkcs8_hex: String,
     goal: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpecialistInput {
+    private_key_pkcs8_hex: String,
+    payload: String,
 }
 
 #[derive(serde::Deserialize)]
