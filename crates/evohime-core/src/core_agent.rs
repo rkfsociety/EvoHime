@@ -2008,6 +2008,22 @@ mod hive_specialist_pin_tests {
             estimated_input_tokens: 0,
             quality_delta: 0.05,
         };
+        let mut specialist_payload = "registered project rules".to_owned();
+        core_agent_execution::append_manual_specialist_handoff(
+            &mut specialist_payload,
+            core_agent_execution::ManualSpecialistHandoff {
+                role: "reviewer",
+                assignment_id: "assignment-test",
+                specialist_id: "specialist-test",
+                binding_revision: 1,
+                profile_revision: 1,
+                backend: evohime_hive_contract::settings::HiveExecutionBackend::ModelGateway,
+                route: &pin.route,
+                model: &pin.model,
+                effort: None,
+                instruction: "Synthetic assignment instruction for the outbound request.",
+            },
+        );
         let response = pin
             .gateway_if_current(captured)
             .unwrap()
@@ -2015,10 +2031,7 @@ mod hive_specialist_pin_tests {
                 RoutingMode::Balanced,
                 &request,
                 Some(&pin.model),
-                &[ChatMessage::text(
-                    ChatRole::System,
-                    "Owner specialist instruction",
-                )],
+                &[ChatMessage::text(ChatRole::System, specialist_payload)],
                 &[],
                 None,
                 ChatRequestOptions::default(),

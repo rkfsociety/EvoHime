@@ -12,7 +12,7 @@ pub const HIVE_REGISTER_ROLE_NAME: &str = "hive_register_role";
 /// Input contract and fan-out guidance shown in tool catalogs.
 pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Choose max_steps from the task scope: 8 for a focused lookup, 16-32 for a broad audit across several modules, and more only when the task truly needs it; there is no fixed upper cap. One step may batch several tool calls. If the answer is partial, narrow the prompt or raise the budget and retry. Fan-out by scheduling multiple run_agent steps without depends_on.";
 /// Description for Hive role-based agent delegation.
-pub const HIVE_DELEGATE_DESCRIPTION: &str = "Delegate a step to a specialized Hive worker role (researcher, planner, implementer, tester, reviewer, releaser, architect, or a registered custom role). Input: { role, prompt, agent_name?, department?, plan_summary?, scope?, acceptance_criteria?, max_steps?, timeout_ms?, model_route? }. Always set agent_name to a unique short Russian name of 2–4 words and at most 28 characters that states the role and specific responsibility. Never use a personal name. Give parallel agents of the same role different names for their separate scopes, and reuse the same name for the same agent. For each scoped implementer, scope is exactly one confirmed workspace-relative file or existing directory, without a trailing slash (example: crates/core/src). Never pass a list, semicolon-separated paths, a glob, or an imagined module name. Split independent disjoint scopes into separate assignments. A missing path is one new file, not a directory. Only write the assigned file or descendants of the assigned directory. If a scope error occurs, correct the specific assignment; never drop scope to bypass a rejection. Core enforces each scope and removes shell and Git tools. Otherwise delegate sequentially. Follow the project's current rules and its explicit permissions configured in the Hive. When the project permits autonomous actions, do not request per-action user approval; Core still enforces each configured capability.";
+pub const HIVE_DELEGATE_DESCRIPTION: &str = "Delegate a step to a specialized Hive worker role (researcher, planner, implementer, tester, reviewer, releaser, architect, or a registered custom role). Input: { role, prompt, specialist_id?, specialist_binding_revision?, agent_name?, department?, plan_summary?, scope?, acceptance_criteria?, max_steps?, timeout_ms?, model_route? }. When the Queen catalog lists a matching owner-configured specialist, pass its exact specialist_id and specialist_binding_revision together; Core rejects a stale or mismatched pin and uses only that specialist's configured instructions and model route. Do not rename the role or omit the pin to bypass a listed specialist. Always set agent_name to a unique short Russian name of 2–4 words and at most 28 characters that states the role and specific responsibility. Never use a personal name. Give parallel agents of the same role different names for their separate scopes, and reuse the same name for the same agent. For each scoped implementer, scope is exactly one confirmed workspace-relative file or existing directory, without a trailing slash (example: crates/core/src). Never pass a list, semicolon-separated paths, a glob, or an imagined module name. Split independent disjoint scopes into separate assignments. A missing path is one new file, not a directory. Only write the assigned file or descendants of the assigned directory. If a scope error occurs, correct the specific assignment; never drop scope to bypass a rejection. Core enforces each scope and removes shell and Git tools. Otherwise delegate sequentially. Follow the project's current rules and its explicit permissions configured in the Hive. When the project permits autonomous actions, do not request per-action user approval; Core still enforces each configured capability.";
 /// Description for registering a new Hive agent role and sector.
 pub const HIVE_REGISTER_ROLE_DESCRIPTION: &str = "Register a new specialized Hive agent role and department/sector for the city map. Input: { role, display_name, department, objective, capabilities?, strategy? }.";
 /// No additional tool permission is checked by this registry adapter.
@@ -93,6 +93,10 @@ pub struct HiveDelegateInput {
     pub role: String,
     /// Nonempty task prompt for the delegated worker.
     pub prompt: String,
+    /// Optional exact owner-configured specialist identity from the project catalog.
+    pub specialist_id: Option<String>,
+    /// Required with `specialist_id`; exact current project membership revision.
+    pub specialist_binding_revision: Option<u64>,
     /// Optional human-readable Russian name for this worker.
     pub agent_name: Option<String>,
     /// Optional department / sector name.
@@ -137,6 +141,40 @@ pub fn parse_hive_delegate_input(input: &Value) -> Result<HiveDelegateInput, Too
         tool: HIVE_DELEGATE_NAME.to_string(),
         message: "prompt is required".into(),
     })?;
+    let specialist_id = match input.get("specialist_id") {
+        None => None,
+        Some(value) => {
+            let id = value
+                .as_str()
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id.as_bytes()[0].is_ascii_alphanumeric()
+                        && id.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(byte, b'-' | b'_' | b'.' | b':')
+                        })
+                })
+                .ok_or_else(|| ToolError::InvalidInput {
+                    tool: HIVE_DELEGATE_NAME.into(),
+                    message: "specialist_id is invalid".into(),
+                })?;
+            Some(id.to_owned())
+        }
+    };
+    let specialist_binding_revision = input
+        .get("specialist_binding_revision")
+        .and_then(Value::as_u64)
+        .filter(|revision| (1..=i64::MAX as u64).contains(revision));
+    if specialist_id.is_some() != specialist_binding_revision.is_some()
+        || (input.get("specialist_binding_revision").is_some()
+            && specialist_binding_revision.is_none())
+    {
+        return Err(ToolError::InvalidInput {
+            tool: HIVE_DELEGATE_NAME.into(),
+            message: "specialist_id and positive specialist_binding_revision must be supplied together".into(),
+        });
+    }
     // An explicitly malformed scope must never silently become an unscoped
     // implementer with access to a broader mutation session.
     let scope = opt_str("scope");
@@ -178,6 +216,8 @@ pub fn parse_hive_delegate_input(input: &Value) -> Result<HiveDelegateInput, Too
     Ok(HiveDelegateInput {
         role,
         prompt,
+        specialist_id,
+        specialist_binding_revision,
         agent_name: opt_str("agent_name"),
         department: opt_str("department"),
         plan_summary: opt_str("plan_summary"),
@@ -318,6 +358,36 @@ mod tests {
         }))
         .unwrap();
         assert!(unscoped.scope.is_none());
+    }
+
+    #[test]
+    fn specialist_identity_requires_the_exact_revision_pair() {
+        let valid = parse_hive_delegate_input(&json!({
+            "role": "reviewer",
+            "prompt": "Inspect the change",
+            "specialist_id": "reviewer-a",
+            "specialist_binding_revision": 7,
+        }))
+        .expect("complete exact specialist pin");
+        assert_eq!(valid.specialist_id.as_deref(), Some("reviewer-a"));
+        assert_eq!(valid.specialist_binding_revision, Some(7));
+
+        for invalid in [
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":"reviewer-a"}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_binding_revision":7}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":null}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":""}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":"reviewer-a","specialist_binding_revision":0}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":"reviewer-a","specialist_binding_revision":"7"}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":" reviewer-a","specialist_binding_revision":7}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":"reviewer/a","specialist_binding_revision":7}),
+            json!({"role":"reviewer","prompt":"inspect","specialist_id":"reviewer-a","specialist_binding_revision":u64::MAX}),
+        ] {
+            assert!(matches!(
+                parse_hive_delegate_input(&invalid),
+                Err(ToolError::InvalidInput { .. })
+            ));
+        }
     }
 
     #[test]

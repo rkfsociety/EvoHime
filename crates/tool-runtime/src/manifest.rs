@@ -337,6 +337,8 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({
                 "role": string("Worker role (researcher, planner, implementer, tester, reviewer, releaser, architect, or custom role)"),
                 "prompt": string("Clear task instructions for the worker"),
+                "specialist_id": string("Exact owner-configured specialist ID from the Queen's project catalog; supply with specialist_binding_revision"),
+                "specialist_binding_revision": {"type": "integer", "minimum": 1, "description": "Exact current membership revision from the Queen's project specialist catalog; supply with specialist_id"},
                 "agent_name": string("Unique short Russian name of 2-4 words, at most 28 characters, stating this agent's role and responsibility (e.g. 'Исследователь зависимостей')"),
                 "department": string("Optional sector/department identifier"),
                 "plan_summary": string("User-facing summary of the plan required before mutating/test steps"),

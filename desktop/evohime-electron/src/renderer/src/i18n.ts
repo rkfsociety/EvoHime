@@ -3,8 +3,13 @@ import { useSyncExternalStore } from 'react'
 import type { AppLocale } from './appearance'
 
 const ENGLISH: Readonly<Record<string, string>> = {
-  "Исполнение пока недоступно": "Execution is not yet available",
-  "Это список идентификаторов CLI. Возможности ACP и уровни размышлений отдельно не проверены; текущая модель чата не изменится.": "This is a list of CLI identifiers. ACP capabilities and reasoning levels have not been independently verified; the active chat model will not change.",
+  "Предпросмотр каталога: выбор ID ничего не запускает, не отправляет prompt и не меняет модель чата.": "Catalog preview: choosing an ID does not launch anything, send a prompt, or change the chat model.",
+  "Статус нативного исполнения": "Native execution status",
+  "Нативное исполнение (разовое подтверждение)": "Native execution (one-shot authority)",
+  "Core сообщил: исполнение недоступно.": "Core reports execution is unavailable.",
+  "Причина Core": "Core reason",
+  "Разовое native-authority подтверждение не запрашивается, пока Core не подтвердит готовность исполнителя.": "One-shot native authority is not requested until Core confirms executor readiness.",
+  "Полный точный ID CLI": "Full exact CLI ID",
   "Проверяем Antigravity…": "Checking Antigravity…",
   "Проверить и показать модели": "Check and show models",
   "Core не подтвердил проверку Antigravity.": "Core did not confirm the Antigravity check.",

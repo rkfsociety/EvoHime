@@ -932,6 +932,8 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "local_assistant_ordinary_tasks".into(),
             "ordinary_chat_turn_queue".into(),
             "ordinary_project_create_queue".into(),
+            #[cfg(windows)]
+            "ordinary_project_create_owner_root_v1".into(),
             "antigravity_metadata_probe_v1".into(),
             "ordinary_chat_signed_followup".into(),
             "ordinary_chat_selected_seed".into(),
@@ -961,5 +963,12 @@ mod project_create_capability_tests {
             .capabilities
             .iter()
             .any(|capability| capability == "ordinary_project_create_queue"));
+        assert_eq!(
+            super::core_info()
+                .capabilities
+                .iter()
+                .any(|capability| capability == "ordinary_project_create_owner_root_v1"),
+            cfg!(windows)
+        );
     }
 }

@@ -517,12 +517,28 @@ describe.runIf(process.platform === 'win32')('core pipe client', () => {
     target.start()
     const state = await connected
 
-    expect(offeredCapabilities).toEqual(expect.arrayContaining(['local_assistant_ui_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_selected_seed', 'antigravity_metadata_probe_v1']))
+    expect(offeredCapabilities).toEqual(expect.arrayContaining(['local_assistant_ui_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_selected_seed', 'ordinary_project_create_owner_root_v1', 'antigravity_metadata_probe_v1']))
     expect(state.protocol).toEqual({ major: 1, minor: 0 })
     expect(state.coreVersion).toBe('0.1.0-test')
     expect(state.capabilities).toEqual(['conversation_event_log', 'conversation_workbench', 'goals', 'replay', 'resync', 'skills', 'task_checkpoint', 'workflow_builder'])
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(requestedResync).toBe(true)
+  })
+
+  it('negotiates trusted-root project creation only when Core advertises it', async () => {
+    const pipeName = uniquePipeName()
+    server = await startStubCore(pipeName, {
+      onCommand: (command) => {
+        if (command.handshake) return [readyFrame(0, CORE_INSTANCE, SESSION_EPOCH, false, ['resync', 'ordinary_project_create_queue', 'ordinary_project_create_owner_root_v1'])]
+        if (command.resyncRequest) return [resyncEndFrame(0, false)]
+        return []
+      }
+    })
+    const target = createClient(pipeName)
+    const connected = waitForState(target, (state) => state.connection === 'connected')
+    target.start()
+    const state = await connected
+    expect(state.capabilities).toEqual(['ordinary_project_create_owner_root_v1', 'ordinary_project_create_queue', 'resync'])
   })
 
   it('enables Antigravity metadata only when Core advertises it', async () => {

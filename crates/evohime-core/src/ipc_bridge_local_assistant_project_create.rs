@@ -18,8 +18,8 @@ pub(super) use approved_root::{
     owner_approve, owner_revoke, owner_status, RootApprove, RootRevoke, RootStatus,
 };
 
-// Keep disabled until the identical, reviewed Shell and Core feature are released together.
-pub(super) const OWNER_ROOT_CAPABILITY_ENABLED: bool = false;
+// The native directory guard is implemented only on Windows.
+pub(super) const OWNER_ROOT_CAPABILITY_ENABLED: bool = cfg!(windows);
 pub(super) const OWNER_ROOT_CAPABILITY: &str = "ordinary_project_create_owner_root_v1";
 
 const REQUEST_TTL_MS: i64 = 120_000;

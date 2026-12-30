@@ -83,7 +83,7 @@ type ICommandEnvelope = evohime.desktop.v1.ICommandEnvelope
  * (plan 0, stage 1).
  */
 
-export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_ui_window_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup', 'ordinary_chat_selected_seed', 'ordinary_project_create_queue', 'antigravity_metadata_probe_v1'] as const
+export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity', 'local_assistant_ordinary_tasks', 'local_assistant_ui_view', 'local_assistant_ui_snapshot', 'local_assistant_ui_window_snapshot', 'local_assistant_chat_lifecycle', 'ordinary_chat_turn_queue', 'ordinary_chat_signed_followup', 'ordinary_chat_selected_seed', 'ordinary_project_create_queue', 'ordinary_project_create_owner_root_v1', 'antigravity_metadata_probe_v1'] as const
 // Old Core versions do not advertise capabilities. Never infer new owner-only operations.
 const LEGACY_CORE_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder'] as const
 

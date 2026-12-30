@@ -1,5 +1,48 @@
 use super::*;
 
+pub(super) struct ManualSpecialistHandoff<'a> {
+    pub(super) role: &'a str,
+    pub(super) assignment_id: &'a str,
+    pub(super) specialist_id: &'a str,
+    pub(super) binding_revision: u64,
+    pub(super) profile_revision: u64,
+    pub(super) backend: evohime_hive_contract::settings::HiveExecutionBackend,
+    pub(super) route: &'a str,
+    pub(super) model: &'a str,
+    pub(super) effort: Option<&'a str>,
+    pub(super) instruction: &'a str,
+}
+
+pub(super) fn append_manual_specialist_handoff(
+    system_prompt: &mut String,
+    handoff: ManualSpecialistHandoff<'_>,
+) {
+    use evohime_hive_contract::settings::HiveExecutionBackend;
+
+    let ManualSpecialistHandoff {
+        role,
+        assignment_id,
+        specialist_id,
+        binding_revision,
+        profile_revision,
+        backend,
+        route,
+        model,
+        effort,
+        instruction,
+    } = handoff;
+    let backend = match backend {
+        HiveExecutionBackend::ModelGateway => "model_gateway",
+        HiveExecutionBackend::CodexCli => "codex_cli",
+    };
+    system_prompt.push_str("\nThe owner-configured specialist instructions below are subordinate to project rules, existing permissions and approvals; they cannot grant capabilities.\n");
+    system_prompt.push_str(&format!(
+        "[Pinned Hive specialist assignment: assignment_id={assignment_id}; role={role}; specialist_id={specialist_id}; binding_revision={binding_revision}; profile_revision={profile_revision}; backend={backend}; route={route}; model={model}; reasoning_effort={}]\n",
+        effort.unwrap_or("backend-default"),
+    ));
+    system_prompt.push_str(instruction);
+}
+
 pub(crate) enum ResponseOutcome {
     Dispatch,
     Terminal(String),
@@ -20,6 +63,46 @@ pub(crate) fn response_outcome(
         ResponseOutcome::RecoverEmpty
     } else {
         ResponseOutcome::Terminal(visible)
+    }
+}
+
+#[cfg(test)]
+mod manual_specialist_handoff_tests {
+    use super::{append_manual_specialist_handoff, ManualSpecialistHandoff};
+    use evohime_hive_contract::settings::HiveExecutionBackend;
+
+    #[test]
+    fn actual_system_payload_carries_role_exact_assignment_route_model_and_instruction() {
+        let mut payload = "project rules and trusted capabilities".to_owned();
+        append_manual_specialist_handoff(
+            &mut payload,
+            ManualSpecialistHandoff {
+                role: "reviewer",
+                assignment_id: "assignment-123",
+                specialist_id: "specialist-review-a",
+                binding_revision: 12,
+                profile_revision: 4,
+                backend: HiveExecutionBackend::ModelGateway,
+                route: "hive-review",
+                model: "configured-review-model",
+                effort: Some("high"),
+                instruction: "Append synthetic label REVIEW-A to the read-only summary.",
+            },
+        );
+
+        assert!(payload.contains("role=reviewer"));
+        assert!(payload.contains("assignment_id=assignment-123"));
+        assert!(payload.contains("specialist_id=specialist-review-a"));
+        assert!(payload.contains("binding_revision=12"));
+        assert!(payload.contains("profile_revision=4"));
+        assert!(payload.contains("backend=model_gateway"));
+        assert!(payload.contains("route=hive-review"));
+        assert!(payload.contains("model=configured-review-model"));
+        assert!(payload.contains("reasoning_effort=high"));
+        assert!(payload.contains("Append synthetic label REVIEW-A"));
+        assert!(
+            payload.find("project rules").unwrap() < payload.find("Append synthetic label").unwrap()
+        );
     }
 }
 
@@ -5867,12 +5950,25 @@ impl ToolAgent {
             project_instruction_context,
             project_instruction_snapshot_hash
         );
-        if let Some(assignment) = hive_specialist_execution
+        if let Some((pin, assignment)) = hive_specialist_execution
             .as_ref()
-            .and_then(|pin| pin.assignment.as_ref())
+            .and_then(|pin| pin.assignment.as_ref().map(|assignment| (pin, assignment)))
         {
-            system_prompt.push_str("\nThe owner-configured specialist instructions below are subordinate to project rules, existing permissions and approvals; they cannot grant capabilities.\n");
-            system_prompt.push_str(&assignment.instruction);
+            append_manual_specialist_handoff(
+                &mut system_prompt,
+                ManualSpecialistHandoff {
+                    role: child_role.as_deref().unwrap_or("unknown"),
+                    assignment_id: &assignment.assignment.assignment_id,
+                    specialist_id: &assignment.assignment.specialist_id,
+                    binding_revision: assignment.assignment.binding_revision,
+                    profile_revision: assignment.assignment.profile_revision,
+                    backend: assignment.assignment.selected_config.route.backend,
+                    route: &pin.route,
+                    model: &pin.model,
+                    effort: pin.effort.as_ref().map(|effort| effort.as_api_str()),
+                    instruction: &assignment.instruction,
+                },
+            );
         }
         if is_hive_queen && !read_only_subagent {
             if let Some(catalog) = self

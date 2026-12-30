@@ -1780,8 +1780,19 @@ impl ToolAgent {
                 project_id,
                 project_root.unwrap_or(&context.workspace_root),
                 &role,
+                parsed.specialist_id.as_deref(),
+                parsed.specialist_binding_revision,
             )
             .await?;
+        if specialist.as_ref().is_some_and(|manual| {
+            input
+                .get("model_route")
+                .is_some_and(|route| route.as_str() != Some(manual.selected.route.route_ref.as_str()))
+        }) {
+            return Err(ToolError::Execution(
+                "hive_specialist_route_override_forbidden".into(),
+            ));
+        }
         let manual_project_id = specialist
             .as_ref()
             .map(|manual| manual.project_id().to_owned());
