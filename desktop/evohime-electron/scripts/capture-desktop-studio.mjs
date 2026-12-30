@@ -146,6 +146,27 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
       layout.canvas.height < (width >= 1200 ? 410 : 220)) {
     throw new Error('Hive overview should avoid horizontal text overflow and keep map controls visible: ' + JSON.stringify(layout))
   }
+  // At short/narrow sizes a vertical workspace scroll is preferable to a
+  // clipped canvas or text. Prove the existing Fit control is reachable,
+  // and restore the original scroll without changing the map selection.
+  if (width <= 980) {
+    const workspace = page.locator('.hive-stage--dashboard')
+    const originalScroll = await workspace.evaluate(element => element.scrollTop)
+    const fit = page.getByRole('button', { name: 'Вписать карту' })
+    try {
+      await fit.scrollIntoViewIfNeeded()
+      const reached = await fit.evaluate(button => {
+        const stage = button.closest('.hive-stage--dashboard')
+        const outer = stage?.getBoundingClientRect()
+        const bounds = button.getBoundingClientRect()
+        return !!outer && bounds.top >= Math.max(0, outer.top) - 1 &&
+          bounds.bottom <= Math.min(innerHeight, outer.bottom) + 1
+      })
+      if (!reached) throw new Error('Hive Fit control cannot be reached by vertical workspace scroll')
+    } finally {
+      await workspace.evaluate((element, top) => { element.scrollTop = top }, originalScroll)
+    }
+  }
   console.info('Hive overview layout: ' + JSON.stringify(layout))
 }
 

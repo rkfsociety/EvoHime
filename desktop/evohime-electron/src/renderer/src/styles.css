@@ -12752,6 +12752,23 @@ body {
   .hive-work-panel__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container hive-dashboard (max-width: 980px) {
+  /* Short compact workspaces must scroll as a whole rather than crush the
+     canvas or clip a wrapping status. Reserve the actual scene content,
+     including a 220px canvas and intrinsic goal, heading and footer rows. */
+  .hive-stage--dashboard:not(.hive-stage--cinema) {
+    grid-template-rows: auto auto auto auto minmax(min-content, 1fr) auto;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+  .hive-stage--dashboard:not(.hive-stage--cinema) .hive-stage__departments {
+    min-block-size: 460px;
+    grid-template-rows: auto auto minmax(min-content, 1fr);
+  }
+  .hive-stage--dashboard:not(.hive-stage--cinema) .hive-city-scene {
+    height: auto;
+    min-block-size: min-content;
+    grid-template-rows: minmax(220px, 1fr) auto;
+  }
   /* Keep the work rail alongside the map at 900px; no hidden activity details. */
   .hive-stage--dashboard .hive-hud-agents {
     --hive-agent-card-height: 52px;
@@ -12823,11 +12840,14 @@ body {
   .hive-map-legend { flex: 1 1 0; min-width: 0; flex-wrap: wrap; overflow: visible; }
 }
 @container hive-dashboard (max-width: 760px) {
-  .hive-stage--dashboard {
+  .hive-stage--dashboard:not(.hive-stage--cinema) {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content max-content max-content max-content minmax(clamp(390px, 64vh, 560px), 1fr) clamp(350px, 60vh, 460px) max-content;
+    grid-template-rows: max-content max-content max-content max-content minmax(min-content, 1fr) clamp(350px, 60vh, 460px) max-content;
     grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
     overflow-y: auto;
+  }
+  .hive-stage--dashboard:not(.hive-stage--cinema) .hive-stage__departments {
+    min-block-size: clamp(390px, 64vh, 560px);
   }
   .hive-work-panel {
     margin-top: 8px;
