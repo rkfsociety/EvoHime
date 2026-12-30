@@ -147,6 +147,7 @@ try {
       'crates/evohime-core/src/core_agent.rs',
       'crates/evohime-core/src/hive_delegation/manual_specialists.rs',
       'crates/evohime-hive/src/settings.rs',
+      'crates/evohime-hive-contract/src/settings.rs',
       'crates/evohime-model-router/src/local_inference_scheduler.rs'
     )) {
       $before = @(git show "${baseRef}:${file}" 2>$null) -join "`n"

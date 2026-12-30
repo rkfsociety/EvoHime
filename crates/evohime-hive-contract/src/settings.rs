@@ -2158,9 +2158,11 @@ mod tests {
 
     #[test]
     fn hive_codex_backend_is_additive_and_never_replaces_api_profiles() {
-        let mut settings = HiveSettings::default();
-        settings.hive_provider_profile = Some("rout".into());
-        settings.hive_model = Some("api-model".into());
+        let mut settings = HiveSettings {
+            hive_provider_profile: Some("rout".into()),
+            hive_model: Some("api-model".into()),
+            ..HiveSettings::default()
+        };
         let legacy = settings.to_json().unwrap();
         let value: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
         assert!(value.get("hive_execution_backend").is_none());
@@ -2239,12 +2241,14 @@ mod tests {
 
     #[test]
     fn automatic_parallel_capacity_uses_active_provider_windows() {
-        let mut settings = HiveSettings::default();
-        settings.hive_provider_limits = ProviderLimits {
-            rpm: 28,
-            rph: 600,
-            rp4h: 2_400,
-            rpd: 20_000,
+        let mut settings = HiveSettings {
+            hive_provider_limits: ProviderLimits {
+                rpm: 28,
+                rph: 600,
+                rp4h: 2_400,
+                rpd: 20_000,
+            },
+            ..HiveSettings::default()
         };
         assert_eq!(settings.effective_parallel_limit(), 10);
         settings.max_parallel_subagents = 7;
@@ -2366,9 +2370,11 @@ mod tests {
 
     #[test]
     fn model_switch_restores_provider_defaults_and_model_overrides() {
-        let mut settings = HiveSettings::default();
-        settings.hive_provider_profile = Some("rout".into());
-        settings.hive_model = Some("model-a".into());
+        let mut settings = HiveSettings {
+            hive_provider_profile: Some("rout".into()),
+            hive_model: Some("model-a".into()),
+            ..HiveSettings::default()
+        };
         settings.hive_provider_configs.insert(
             "rout".into(),
             HiveProviderRouteSettings {
@@ -2416,9 +2422,11 @@ mod tests {
 
     #[test]
     fn explicit_model_values_equal_to_provider_defaults_are_still_saved_as_override() {
-        let mut settings = HiveSettings::default();
-        settings.hive_provider_profile = Some("rout".into());
-        settings.hive_model = Some("model-a".into());
+        let mut settings = HiveSettings {
+            hive_provider_profile: Some("rout".into()),
+            hive_model: Some("model-a".into()),
+            ..HiveSettings::default()
+        };
         let defaults = HiveProviderRouteSettings {
             model: Some("model-a".into()),
             limits: ProviderLimits {
@@ -2452,11 +2460,13 @@ mod tests {
 
     #[test]
     fn model_limits_are_independent_for_primary_and_fallback_routes() {
-        let mut settings = HiveSettings::default();
-        settings.hive_provider_profile = Some("rout".into());
-        settings.hive_model = Some("shared-model".into());
-        settings.hive_fallback_provider_profile = Some("deepseek".into());
-        settings.hive_fallback_model = Some("shared-model".into());
+        let mut settings = HiveSettings {
+            hive_provider_profile: Some("rout".into()),
+            hive_model: Some("shared-model".into()),
+            hive_fallback_provider_profile: Some("deepseek".into()),
+            hive_fallback_model: Some("shared-model".into()),
+            ..HiveSettings::default()
+        };
         settings.hive_provider_limits.rpm = 12;
         settings.hive_fallback_provider_limits.rpm = 3;
 
