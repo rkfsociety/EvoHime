@@ -578,7 +578,7 @@ describe('native Core project registration', () => {
     expect(await service.registerOwnerConfirmedProject(lease,commit,()=>current)).toBeNull()
     expect(service.registeredProject(primary)).toBeUndefined()
     const commitRequest=commit.mock.calls[0]?.[0]
-    if (!commitRequest) throw new Error('missing Core commit request')
+    if (!commitRequest?.canonicalPath||!commitRequest.directoryIdentity) throw new Error('missing Core commit request identity')
     current=true
     const reconcile={...lease,generation:'generation-2',lease:'44444444-4444-4444-8444-444444444444',
       state:'core_registered' as const,workspacePath:primary,canonicalPath:commitRequest.canonicalPath,

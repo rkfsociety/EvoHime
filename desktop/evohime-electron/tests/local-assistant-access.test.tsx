@@ -807,7 +807,12 @@ describe('local assistant owner consent',()=>{
       return {ok:true,value:{accepted:true}}
     })
     await act(async()=>{rerender(surface([ownerList],false,true,'connected',true,true))})
+    expect(screen.getByRole('button',{name:'Choose project root'})).toHaveProperty('disabled',true)
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({operation:'local_bridge.owner_proposals'}))
+    const proposals=response({proposals:[]})
+    await act(async()=>{rerender(surface([ownerList,proposals],false,true,'connected',true,true))})
     const choose=screen.getByRole('button',{name:'Choose project root'})
+    expect(choose).toHaveProperty('disabled',false)
     await act(async()=>{fireEvent.click(choose)})
     expect(invoke).toHaveBeenCalledWith('workspace.projectCreateRootPick',{connectionId,grantRevision:2,fingerprint,expectedRootRevision:0})
     expect(screen.getByText(root.canonical_root_path)).toBeTruthy()

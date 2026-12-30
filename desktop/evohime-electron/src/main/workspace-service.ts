@@ -389,7 +389,8 @@ export class WorkspaceService {
 
   private async registerApprovedRootProject(lease:OwnerProjectCreateLease,commit:OwnerProjectCreateCommit,isCurrent:()=>boolean):Promise<OwnerProjectCreateResult|null> {
     const path=this.approvedRootTarget(lease),name=lease.projectName
-    if(!path||!name.trim()||name.trim()!==name||name.length>120||name.includes('\0')
+    const {rootAuthorizationId,rootRevision}=lease
+    if(!path||!rootAuthorizationId||!rootRevision||!name.trim()||name.trim()!==name||name.length>120||name.includes('\0')
       ||this.editing||this.membershipReserved||this.draft||!isCurrent())return {outcome:'owner_path_unavailable'}
     this.membershipReserved=true
     try {
@@ -400,7 +401,7 @@ export class WorkspaceService {
       // Send only the signed intent and the exact durable root pin. Core owns all child path/native checks.
       const receipt=await commit({connectionId:lease.connectionId,grantRevision:lease.grantRevision,operationId:lease.operationId,
         requestDigest:lease.requestDigest,generation:lease.generation,lease:lease.lease,workspacePath:lease.pathIntent,
-        rootAuthorizationId:lease.rootAuthorizationId,rootRevision:lease.rootRevision})
+        rootAuthorizationId,rootRevision})
       if(!receipt||!isCurrent())return null
       return this.installApprovedRootReceipt(lease,receipt,isCurrent)
     } catch {return null}
