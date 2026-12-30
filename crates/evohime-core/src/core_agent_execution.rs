@@ -4080,6 +4080,7 @@ impl ToolAgent {
                 max_retries: Some(0),
                 reasoning_effort: None,
                 strict_single_attempt: false,
+                defer_known_request_cooldown: false,
                 max_output_bytes: Some(OUTPUT_LIMIT),
             };
             let mut response = tokio::select! {

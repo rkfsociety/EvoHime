@@ -155,6 +155,37 @@ fn specialist_instruction_present(messages: &[ChatMessage], required: &str) -> b
 
 /// Bounds repeated cooldown waits for provider rate/concurrency limits.
 const MAX_RATE_LIMIT_WAITS: u32 = 3;
+/// The request-frequency contract supports recovery through one RPD window.
+const MAX_DEFERRED_REQUEST_COOLDOWN: Duration = Duration::from_secs(86_400);
+
+fn can_defer_known_request_cooldown(
+    route_pin: Option<&str>,
+    selected_model: Option<&str>,
+    provider_kind: Option<evohime_model_gateway::providers::ProviderKind>,
+    max_output_tokens: Option<u32>,
+    specialist_budget: bool,
+) -> bool {
+    matches!(
+        provider_kind,
+        Some(
+            evohime_model_gateway::providers::ProviderKind::LiteRouter
+                | evohime_model_gateway::providers::ProviderKind::OpenAICompatible
+        )
+    ) && !specialist_budget
+        && max_output_tokens.is_none()
+        && route_pin.is_some_and(|route| !route.trim().is_empty())
+        && selected_model.is_some_and(|model| !model.trim().is_empty())
+}
+
+fn is_deferred_request_cooldown(error: &ProviderError) -> bool {
+    error.failure_code() == "provider_rate_limited"
+        && error.diagnostics().is_some_and(|diagnostics| {
+            matches!(
+                diagnostics.code.as_deref(),
+                Some("request_rate_limit_deferred" | "concurrency_limit_deferred")
+            )
+        })
+}
 
 /// Safe, bounded classification for a terminal configuration failure. The raw
 /// provider error can contain paths or credentials, so only stable reason codes
@@ -2153,6 +2184,16 @@ impl ToolAgent {
                 self.verify_specialist_dispatch(assignment, gateway, workspace_root, task_id)
                     .await?;
             }
+            // Only an explicitly pinned model/route without a zero-retry
+            // output or specialist budget may transfer an adapter cooldown
+            // to Core. All legacy/unpinned paths keep their prior behavior.
+            let defer_known_request_cooldown = can_defer_known_request_cooldown(
+                effective_route_pin,
+                selected_model,
+                effective_route_pin.and_then(|route| gateway.route_provider_kind(route).ok()),
+                max_output_tokens,
+                specialist_permit.is_some(),
+            );
             let model_request = gateway.chat_with_tools_with_policy_and_route_hook_options(
                 RoutingMode::Balanced,
                 &routing_request,
@@ -2167,6 +2208,7 @@ impl ToolAgent {
                         max_output_tokens,
                         max_retries: max_output_tokens.map(|_| 0),
                         reasoning_effort,
+                        defer_known_request_cooldown,
                         ..Default::default()
                     },
                     |permit| permit.options,
@@ -2271,8 +2313,12 @@ impl ToolAgent {
                         return Err(AgentRunError::Provider(error));
                     }
                     let error_code = provider_error_code(&error);
+                    let deferred_request_cooldown =
+                        defer_known_request_cooldown && is_deferred_request_cooldown(&error);
                     let quota_recovery = evohime_model_gateway::quota_recovery();
-                    if quota_error_can_wait(error_code, quota_recovery) {
+                    if !deferred_request_cooldown
+                        && quota_error_can_wait(error_code, quota_recovery)
+                    {
                         if quota_recovery_waits >= MAX_QUOTA_RECOVERY_WAITS {
                             write_model_trace(
                                 "provider.quota_recovery_exhausted",
@@ -2346,7 +2392,22 @@ impl ToolAgent {
                     if error.failure_code() == "provider_rate_limited"
                         || error.failure_code() == "all_models_exhausted"
                     {
-                        let cooldown = evohime_model_gateway::request_cooldown_wait_duration();
+                        let global_cooldown =
+                            evohime_model_gateway::request_cooldown_wait_duration();
+                        let cooldown = if deferred_request_cooldown {
+                            // A marker or unrelated global signal is not proof
+                            // of recovery for this exact provider/model.
+                            let Some(exact) = error.deferred_request_cooldown_wait() else {
+                                return Err(AgentRunError::Provider(error));
+                            };
+                            let wait = exact.max(global_cooldown);
+                            if exact.is_zero() || wait > MAX_DEFERRED_REQUEST_COOLDOWN {
+                                return Err(AgentRunError::Provider(error));
+                            }
+                            wait
+                        } else {
+                            global_cooldown
+                        };
                         if !cooldown.is_zero() {
                             if rate_limit_attempt >= MAX_RATE_LIMIT_WAITS {
                                 write_model_trace(
@@ -2468,6 +2529,85 @@ fn model_timeout_duration(timeout_secs: u64) -> Option<Duration> {
 #[cfg(test)]
 mod hive_model_request_gate_tests {
     use super::*;
+
+    #[test]
+    fn core_cooldown_deferral_requires_an_explicit_ordinary_pin() {
+        use evohime_model_gateway::providers::ProviderKind;
+        assert!(can_defer_known_request_cooldown(
+            Some("hive"),
+            Some("model-a"),
+            Some(ProviderKind::LiteRouter),
+            None,
+            false
+        ));
+        assert!(can_defer_known_request_cooldown(
+            Some("rout"),
+            Some("model-a"),
+            Some(ProviderKind::OpenAICompatible),
+            None,
+            false
+        ));
+        assert!(!can_defer_known_request_cooldown(
+            None,
+            Some("model-a"),
+            Some(ProviderKind::LiteRouter),
+            None,
+            false
+        ));
+        assert!(!can_defer_known_request_cooldown(
+            Some("hive"),
+            None,
+            Some(ProviderKind::LiteRouter),
+            None,
+            false
+        ));
+        assert!(!can_defer_known_request_cooldown(
+            Some("hive"),
+            Some("model-a"),
+            Some(ProviderKind::LiteRouter),
+            Some(64),
+            false
+        ));
+        assert!(!can_defer_known_request_cooldown(
+            Some("hive"),
+            Some("model-a"),
+            Some(ProviderKind::LiteRouter),
+            None,
+            true
+        ));
+        assert!(!can_defer_known_request_cooldown(
+            Some("hive"),
+            Some("model-a"),
+            Some(ProviderKind::OpenAIResponses),
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn only_the_adapter_deferred_receipt_selects_the_new_cooldown_path() {
+        let mut diagnostic = evohime_model_gateway::providers::ProviderErrorDiagnostic {
+            error_type: Some("rate_limit_error".into()),
+            code: Some("request_rate_limit_deferred".into()),
+            param: None,
+            message: Some("rate limit exceeded".into()),
+            request_id: None,
+            response_body_bytes: 32,
+            response_body_truncated: false,
+            response_body_is_json: true,
+            provider_attempts: 1,
+        };
+        let marker_only = ProviderError::api_with_diagnostics(429, &diagnostic);
+        assert!(is_deferred_request_cooldown(&marker_only));
+        assert!(marker_only.deferred_request_cooldown_wait().is_none());
+        assert!(!is_deferred_request_cooldown(
+            &ProviderError::api_with_diagnostics(401, &diagnostic)
+        ));
+        diagnostic.code = Some("rate_limit_exceeded".into());
+        assert!(!is_deferred_request_cooldown(
+            &ProviderError::api_with_diagnostics(429, &diagnostic)
+        ));
+    }
 
     #[test]
     fn only_known_quota_recovery_waits_for_quota_errors() {

@@ -301,6 +301,10 @@ pub struct ChatRequestOptions {
     pub max_output_tokens: Option<u32>,
     /// Maximum retries after the first attempt; `Some(0)` disables retries.
     pub max_retries: Option<u32>,
+    /// Let the Core owner wait and replay an explicitly identified request
+    /// cooldown outside its model-call timeout. Default false; this is never
+    /// an authority to exceed zero-retry or strict single-attempt bounds.
+    pub defer_known_request_cooldown: bool,
     /// Optional thinking / reasoning effort override for this request.
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Opt-in hard local accounting: no adapter retries or compatibility resend.
@@ -334,6 +338,8 @@ pub enum ProviderError {
         status: u16,
         /// Bounded provider metadata retained for Core's redacted trace projection.
         diagnostics: Box<ProviderErrorDiagnostic>,
+        /// Opaque internal witness from the exact provider cooldown registry.
+        deferred_cooldown: Option<crate::rate_limit_signal::VerifiedRequestCooldown>,
     },
     /// Provider output stream failed or was malformed.
     #[error("streaming error: {0}")]
@@ -497,6 +503,34 @@ impl ProviderError {
             error_code: code,
             status,
             diagnostics: Box::new(diagnostics.clone()),
+            deferred_cooldown: None,
+        }
+    }
+
+    pub(crate) fn api_with_deferred_cooldown(
+        status: u16,
+        diagnostics: &ProviderErrorDiagnostic,
+        witness: Option<crate::rate_limit_signal::VerifiedRequestCooldown>,
+    ) -> Self {
+        let mut error = Self::api_with_diagnostics(status, diagnostics);
+        if let Self::ApiWithDiagnostics {
+            deferred_cooldown, ..
+        } = &mut error
+        {
+            *deferred_cooldown = witness;
+        }
+        error
+    }
+
+    /// The exact provider/model recovery floor, if its opaque witness is
+    /// still supported by the process-local registry. No key is exposed.
+    pub fn deferred_request_cooldown_wait(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::ApiWithDiagnostics {
+                deferred_cooldown: Some(witness),
+                ..
+            } => witness.remaining(),
+            _ => None,
         }
     }
 

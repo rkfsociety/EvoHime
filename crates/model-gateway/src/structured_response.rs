@@ -745,6 +745,7 @@ mod tests {
             max_output_bytes: Some(128),
             max_retries: Some(0),
             strict_single_attempt: true,
+            defer_known_request_cooldown: false,
         };
         let response = gateway
             .structured_response_observed_with_options(

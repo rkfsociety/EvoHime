@@ -233,6 +233,7 @@ impl SpecialistModelBudget {
                 max_retries: Some(0),
                 reasoning_effort: effort,
                 strict_single_attempt: true,
+                defer_known_request_cooldown: false,
             },
         })
     }

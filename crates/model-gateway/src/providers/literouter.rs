@@ -461,6 +461,7 @@ impl LiteRouterProvider {
         let max_retries = options.max_retries.unwrap_or(self.retry.max_retries);
 
         let mut attempt: u32 = 0;
+        let mut provider_attempts: u32 = 0;
         let mut stripped_reasoning_param = false;
         let mut retry_not_before = None;
         loop {
@@ -521,6 +522,7 @@ impl LiteRouterProvider {
                 fence.check_send(&current_model)?;
             }
             let request_started = Instant::now();
+            provider_attempts = provider_attempts.saturating_add(1);
             let send_result = request.json(&body).send().await;
 
             if let Ok(response) = &send_result {
@@ -554,7 +556,7 @@ impl LiteRouterProvider {
                     // This also covers compatibility retries.
                     retry_not_before = self.hive_retry_deadline(&current_model);
                     let mut diagnostics = error_body.diagnostics;
-                    diagnostics.provider_attempts = attempt.saturating_add(1);
+                    diagnostics.provider_attempts = provider_attempts;
                     let text = error_body.text;
                     if !options.strict_single_attempt
                         && matches!(status.as_u16(), 400 | 422)
@@ -627,8 +629,14 @@ impl LiteRouterProvider {
                             &diagnostics,
                         ));
                     }
+                    let defer_to_core = options.defer_known_request_cooldown
+                        && !options.strict_single_attempt
+                        && max_retries > 0
+                        && !diagnostics.response_body_truncated
+                        && crate::retry::known_request_cooldown(status, &text);
                     let adaptive_delay = self.adaptive_limit_delay(attempt);
                     let mut model_cooldown = None;
+                    let mut deferred_witness = None;
                     if let Some(class) = rate_limit {
                         // Publish the cooldown before returning: background
                         // work must sleep instead of repeating the failed
@@ -640,7 +648,10 @@ impl LiteRouterProvider {
                                     .filter(|delay| request_window.is_none() || !delay.is_zero()),
                             )
                             .chain(crate::retry::request_window_recovery(&text))
-                            .chain(reported_recovery.filter(|_| request_window.is_some()))
+                            .chain(
+                                reported_recovery
+                                    .filter(|_| request_window.is_some() || defer_to_core),
+                            )
                             .max();
                         let mut cooldown = hinted_delay.unwrap_or(match class {
                             RateLimitClass::Exhausted => Duration::from_secs(86_400),
@@ -648,6 +659,17 @@ impl LiteRouterProvider {
                             | RateLimitClass::Transient
                             | RateLimitClass::Unknown => request_window.unwrap_or(adaptive_delay),
                         });
+                        // A zero recovery hint cannot create a busy Core replay.
+                        if defer_to_core {
+                            if cooldown.is_zero() {
+                                cooldown = adaptive_delay.max(Duration::from_millis(1));
+                            }
+                            if let Some(deadline) = retry_not_before {
+                                cooldown = cooldown.max(
+                                    deadline.saturating_duration_since(tokio::time::Instant::now()),
+                                );
+                            }
+                        }
                         if matches!(class, RateLimitClass::Exhausted) {
                             if definitive_quota {
                                 // A provider reset header is not evidence that billing
@@ -681,11 +703,51 @@ impl LiteRouterProvider {
                                     cooldown,
                                 );
                             }
-                            record_request_cooldown_for(&self.config, &current_model, cooldown);
+                            if defer_to_core {
+                                deferred_witness =
+                                    crate::rate_limit_signal::record_verified_request_cooldown_for(
+                                        &self.config,
+                                        &current_model,
+                                        cooldown,
+                                    );
+                                if deferred_witness.is_none() {
+                                    // Preserve the legacy observation, but no
+                                    // witness means Core cannot safely replay.
+                                    record_request_cooldown_for(
+                                        &self.config,
+                                        &current_model,
+                                        cooldown,
+                                    );
+                                }
+                            } else {
+                                record_request_cooldown_for(&self.config, &current_model, cooldown);
+                            }
                         }
                         model_cooldown = Some(cooldown);
                     }
                     drop(concurrency_lease);
+                    if defer_to_core {
+                        if let Some(hint) = pacing_hint {
+                            self.learn_request_interval(hint).await;
+                        }
+                        // This request has already published its cooldown and
+                        // released its provider lease. A pinned Core caller
+                        // owns the bounded wait, cancellation and next attempt.
+                        // Do not sleep or resend inside the model timeout.
+                        diagnostics.code = Some(
+                            if matches!(rate_limit, Some(RateLimitClass::Concurrency)) {
+                                "concurrency_limit_deferred"
+                            } else {
+                                "request_rate_limit_deferred"
+                            }
+                            .into(),
+                        );
+                        return Err(ProviderError::api_with_deferred_cooldown(
+                            status.as_u16(),
+                            &diagnostics,
+                            deferred_witness,
+                        ));
+                    }
                     if !definitive_quota
                         && request_window.is_none()
                         && status.as_u16() == 429
@@ -2223,6 +2285,121 @@ mod tests {
                 .await
                 .expect("fallback");
             assert_eq!(result.content, "ok");
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_core_cooldown_is_returned_before_adapter_resend() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "4")
+                    .set_body_json(json!({"error":{"message":"RPM limit exceeded"}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let model = "pinned-core-cooldown-fixture";
+        let provider = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test_core_cooldown".into(),
+                base_url: server.uri(),
+                model: model.into(),
+            },
+            RetryPolicy::default(),
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider");
+        let before_request_ms = super::super::current_unix_ms();
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            provider.chat_with_tools_with_options(
+                Some(model),
+                &[],
+                &[],
+                ChatRequestOptions {
+                    defer_known_request_cooldown: true,
+                    ..Default::default()
+                },
+            ),
+        )
+        .await;
+        let cooldown = request_cooldown_until(model);
+        let exact_wait = result
+            .as_ref()
+            .ok()
+            .and_then(|response| response.as_ref().err())
+            .and_then(ProviderError::deferred_request_cooldown_wait);
+        // The global registry is shared by other provider tests.
+        clear_rate_limit(model);
+        let error = result
+            .expect("must not sleep inside the adapter")
+            .expect_err("rate limit");
+        assert_eq!(error.failure_code(), "provider_rate_limited");
+        let diagnostics = error.diagnostics().expect("bounded diagnostics");
+        assert_eq!(
+            diagnostics.code.as_deref(),
+            Some("request_rate_limit_deferred")
+        );
+        assert_eq!(diagnostics.provider_attempts, 1);
+        assert!(cooldown.is_some_and(|deadline| deadline >= before_request_ms + 4_000));
+        assert!(exact_wait.is_some_and(|wait| !wait.is_zero()));
+        assert!(error.deferred_request_cooldown_wait().is_none());
+    }
+
+    #[tokio::test]
+    async fn zero_retry_and_strict_requests_do_not_transfer_cooldown_replay() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        for (model, strict) in [
+            ("zero-retry-cooldown-fixture", false),
+            ("strict-cooldown-fixture", true),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(429)
+                        .insert_header("Retry-After", "1")
+                        .set_body_json(json!({"error":{"message":"RPM limit exceeded"}})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let provider = LiteRouterProvider::with_pacing(
+                LiteRouterConfig {
+                    api_key: "lr_test_zero_cooldown".into(),
+                    base_url: server.uri(),
+                    model: model.into(),
+                },
+                RetryPolicy::default(),
+                RequestPacingConfig::disabled(),
+            )
+            .expect("provider");
+            let result = provider
+                .chat_with_tools_with_options(
+                    Some(model),
+                    &[],
+                    &[],
+                    ChatRequestOptions {
+                        max_retries: Some(0),
+                        max_output_tokens: strict.then_some(32),
+                        max_output_bytes: strict.then_some(128),
+                        strict_single_attempt: strict,
+                        defer_known_request_cooldown: true,
+                        ..Default::default()
+                    },
+                )
+                .await;
+            clear_rate_limit(model);
+            let error = result.expect_err("rate limit with no adapter retries");
+            assert_eq!(error.failure_code(), "provider_rate_limited");
+            let diagnostics = error.diagnostics().expect("bounded diagnostics");
+            assert_eq!(diagnostics.code.as_deref(), Some("request_rate_limit"));
+            assert_eq!(diagnostics.provider_attempts, 1);
+            assert!(error.deferred_request_cooldown_wait().is_none());
         }
     }
 

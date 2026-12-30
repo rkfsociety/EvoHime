@@ -1097,6 +1097,7 @@ mod tests {
             message: "provider request rejected".into(),
             error_code: "provider_quota_exhausted",
             status: 402,
+            deferred_cooldown: None,
             diagnostics: Box::new(ProviderErrorDiagnostic {
                 error_type: None,
                 code: None,

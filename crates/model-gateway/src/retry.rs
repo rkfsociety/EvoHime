@@ -367,6 +367,54 @@ pub fn classify_rate_limit(status: StatusCode, body: &str) -> Option<RateLimitCl
     }
 }
 
+/// A narrow subset of rate-limit classification eligible for Core-owned
+/// cooldown scheduling. Generic retry words and token/billing/auth failures
+/// are not evidence of a request-frequency or concurrency window.
+pub(crate) fn known_request_cooldown(status: StatusCode, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    if definitive_quota(&lower)
+        || token_rate_failure(&lower)
+        // Mixed token-window metadata is not evidence for this new deferral.
+        // Leave the previous classifier/recovery path in charge of it.
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "tpm" | "tpd"))
+        || contains_any(
+            &lower,
+            &[
+                "token limit",
+                "tokens limit",
+                "tokens per minute",
+                "tokens per day",
+                "invalid api key",
+                "invalid_api_key",
+                "invalid credential",
+                "invalid token",
+                "invalid_token",
+                "expired token",
+                "token expired",
+                "authentication",
+                "unauthorized",
+                "not authorized",
+                "authorization failed",
+                "permission denied",
+                "access denied",
+            ],
+        )
+    {
+        return false;
+    }
+    match classify_rate_limit(status, body) {
+        Some(RateLimitClass::Concurrency) => true,
+        Some(RateLimitClass::Transient) => {
+            request_window_seconds(&lower).is_some()
+                || (lower.contains("between messages")
+                    && parse_rate_limit_delay(body).is_some_and(|delay| !delay.is_zero()))
+        }
+        _ => false,
+    }
+}
+
 /// Extracts the provider's own pacing hint from a rate-limit body.
 ///
 /// LiteRouter answers an over-eager client with
@@ -435,6 +483,8 @@ pub(crate) async fn read_bounded_provider_error_body(
     let mut truncated = false;
     while let Some(chunk) = stream.next().await {
         let Ok(chunk) = chunk else {
+            // A partial body cannot establish a definite cooldown reason.
+            truncated = true;
             break;
         };
         let remaining = MAX_RATE_LIMIT_BODY_BYTES.saturating_sub(body.len());
@@ -673,6 +723,47 @@ mod tests {
         assert!(is_retryable_status(StatusCode::GATEWAY_TIMEOUT));
         assert!(!is_retryable_status(StatusCode::BAD_REQUEST));
         assert!(!is_retryable_status(StatusCode::UNAUTHORIZED));
+    }
+
+    #[test]
+    fn only_explicit_request_windows_or_concurrency_are_deferred_to_core() {
+        for body in [
+            "RPD quota exceeded; reset in 10 minutes",
+            "Too many requests; RPM limit reached",
+            "Request limit per hour reached",
+            "RP4H limit exceeded",
+            "Rate limit exceeded for your tier (7 seconds between messages)",
+        ] {
+            assert!(known_request_cooldown(StatusCode::TOO_MANY_REQUESTS, body));
+        }
+        assert!(known_request_cooldown(
+            StatusCode::FORBIDDEN,
+            "Too many concurrent requests"
+        ));
+        for body in [
+            "",
+            "Too many requests",
+            "Retry after 8 seconds",
+            "TPM limit exceeded; retry in 8 seconds",
+            "RPM limit exceeded (TPM metadata also present)",
+            "Token limit hit; RPM limit reached",
+            "Token quota exhausted; RPM limit exceeded",
+            "Billing limit; retry in 8 seconds",
+            "Unauthorized; retry after resetting API key",
+            "Invalid API key; RPM limit reached",
+            "Invalid credentials; RPM limit reached",
+            "Permission denied; too many concurrent requests",
+        ] {
+            assert!(!known_request_cooldown(
+                StatusCode::TOO_MANY_REQUESTS,
+                body
+            ));
+            assert!(!known_request_cooldown(StatusCode::FORBIDDEN, body));
+        }
+        assert!(!known_request_cooldown(
+            StatusCode::UNAUTHORIZED,
+            "RPM limit reached"
+        ));
     }
 
     #[test]

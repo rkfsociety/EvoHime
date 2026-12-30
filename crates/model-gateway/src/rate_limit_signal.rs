@@ -33,6 +33,41 @@ impl ProviderKey {
     }
 }
 
+/// Opaque proof of an observed cooldown recorded for one exact provider key.
+/// It is not serializable or constructible from provider-controlled metadata.
+pub struct VerifiedRequestCooldown {
+    key: ProviderKey,
+    minimum_until_ms: i64,
+    monotonic_until: Instant,
+}
+
+impl std::fmt::Debug for VerifiedRequestCooldown {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VerifiedRequestCooldown")
+    }
+}
+
+impl VerifiedRequestCooldown {
+    fn remaining_in(
+        &self,
+        signals: &SignalRegistry,
+        now: i64,
+        monotonic_now: Instant,
+    ) -> Option<Duration> {
+        let until = signals.providers.get(&self.key)?.cooldown_until;
+        if until <= now || until < self.minimum_until_ms {
+            return None;
+        }
+        let current = Duration::from_millis(until.saturating_sub(now) as u64);
+        Some(current.max(self.monotonic_until.saturating_duration_since(monotonic_now)))
+    }
+
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        let signals = registry().lock().ok()?;
+        self.remaining_in(&signals, now_ms(), Instant::now())
+    }
+}
+
 struct ProviderWindows {
     cooldown_until: i64,
     known_quota_until: i64,
@@ -386,6 +421,35 @@ pub(crate) fn record_request_cooldown_for(
     );
 }
 
+/// Record a positive exact-provider cooldown and obtain its independent
+/// monotonic floor while the registry lock still proves the same key.
+pub(crate) fn record_verified_request_cooldown_for(
+    config: &LiteRouterConfig,
+    model: &str,
+    duration: Duration,
+) -> Option<VerifiedRequestCooldown> {
+    let key = ProviderKey::new(config, model)?;
+    let delta = i64::try_from(duration.as_millis()).ok()?;
+    if delta <= 0 {
+        return None;
+    }
+    let mut signals = registry().lock().ok()?;
+    let now = now_ms();
+    let observed = Instant::now();
+    let requested = now.checked_add(delta)?;
+    signals.record_provider(key.clone(), WindowKind::Cooldown, requested, now, observed);
+    let minimum_until_ms = signals.providers.get(&key)?.cooldown_until;
+    if minimum_until_ms < requested {
+        return None;
+    }
+    let floor = Duration::from_millis(minimum_until_ms.saturating_sub(now) as u64);
+    Some(VerifiedRequestCooldown {
+        key,
+        minimum_until_ms,
+        monotonic_until: observed.checked_add(floor)?,
+    })
+}
+
 /// Clears only older observations from the exact successful provider request.
 pub(crate) fn clear_provider_rate_limit(config: &LiteRouterConfig, model: &str, started: Instant) {
     let Some(key) = ProviderKey::new(config, model) else {
@@ -535,6 +599,42 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_cooldown_witness_rejects_other_keys_and_preserves_floor() {
+        let now = Instant::now();
+        let wanted = ProviderKey {
+            scope: "scope-a".into(),
+            model: "same-model".into(),
+        };
+        let other = ProviderKey {
+            scope: "scope-b".into(),
+            model: "same-model".into(),
+        };
+        let witness = VerifiedRequestCooldown {
+            key: wanted.clone(),
+            minimum_until_ms: 500,
+            monotonic_until: now + Duration::from_millis(400),
+        };
+        let mut registry = SignalRegistry::default();
+        registry.record_provider(other, WindowKind::Cooldown, 900, 100, now);
+        assert!(witness.remaining_in(&registry, 100, now).is_none());
+        registry.record_provider(wanted.clone(), WindowKind::Cooldown, 300, 100, now);
+        assert!(witness.remaining_in(&registry, 100, now).is_none());
+        registry.record_provider(wanted.clone(), WindowKind::Cooldown, 500, 100, now);
+        // A wall-clock jump must not shorten the independent monotonic floor.
+        assert_eq!(
+            witness.remaining_in(&registry, 400, now),
+            Some(Duration::from_millis(400))
+        );
+        registry.record_provider(wanted.clone(), WindowKind::Cooldown, 800, 100, now);
+        assert_eq!(
+            witness.remaining_in(&registry, 400, now + Duration::from_millis(350)),
+            Some(Duration::from_millis(400))
+        );
+        registry.clear_provider_success(&wanted, now + Duration::from_millis(1));
+        assert!(witness.remaining_in(&registry, 100, now).is_none());
+    }
 
     #[test]
     fn typed_aggregate_preserves_unknown_quota_and_legacy_compatibility() {

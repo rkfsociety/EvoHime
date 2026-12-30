@@ -3277,7 +3277,9 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
     ) -> ObservationFuture<'_, Result<String, String>> {
         let candidates = roadmap_dispatch_context(items);
         let project_root_owned = project_root.map(str::to_owned);
-        let survey_summary_owned = survey_summary.map(str::to_owned);
+        // Compact from the same bounded candidate list before entering the future.
+        // The Queen has not yet selected a goal.
+        let survey = compact_work_survey(survey_summary, items);
         Box::pin(async move {
             let pending_work = match project_root_owned.as_deref() {
                 Some(root) => {
@@ -3285,7 +3287,6 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
                 }
                 None => None,
             };
-            let survey = compact_work_survey(survey_summary_owned.as_deref());
             let prompt =
                 proactive_evolution_prompt_with_pending(survey.as_deref(), pending_work.as_deref());
             let prompt = format!("{prompt}\n\n{candidates}");
@@ -3510,7 +3511,7 @@ const PROJECT_CONTEXT_PREAMBLE: &str = "\
 Только после получения обоих отчётов переходи к планированию и делегированию следующих шагов.\n\n";
 
 fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
-    let previous = compact_work_survey(previous_summary)
+    let previous = compact_work_survey(previous_summary, &[])
         .filter(|value| !value.trim().is_empty())
         .map(|value| {
             format!(
@@ -3553,84 +3554,144 @@ fn roadmap_dispatch_context(items: &[RoadmapItem]) -> String {
 }
 
 // Work needs role routing; visual sectors and edges remain in the Survey store.
-fn compact_work_survey(summary: Option<&str>) -> Option<String> {
+// This is a preselection aid only, not a selected goal or a new Survey.
+fn compact_work_survey(summary: Option<&str>, goals: &[RoadmapItem]) -> Option<String> {
     let summary = summary?.trim();
     let Some(blueprint) = crate::city_map::parse_hive_city_blueprint(summary) else {
-        return Some(summary.chars().take(3000).collect());
+        return Some(utf8_prefix(summary, 3000).to_owned());
     };
-    let provenance = summary
-        .split("<hive_city_blueprint>")
-        .next()
-        .unwrap_or_default();
-    let provenance: String = provenance.chars().take(500).collect();
+    let blueprint = evohime_hive_contract::city_blueprint::normalized_blueprint_paths(&blueprint)?;
+    let provenance = utf8_prefix(
+        summary
+            .split("<hive_city_blueprint>")
+            .next()
+            .unwrap_or_default(),
+        500,
+    );
     let encoded = serde_json::to_string(&blueprint).ok()?;
-    if encoded.len() <= MAX_SURVEY_SUMMARY_CHARS {
-        return Some(format!("{provenance}\nКарта (JSON): {encoded}"));
+    let full = format!("{provenance}\nКарта (JSON): {encoded}");
+    if full.len() <= MAX_SURVEY_SUMMARY_CHARS {
+        return Some(full);
     }
 
-    // Keep actual complete paths, edges and groups; omit complete records when
-    // the prompt budget would be exceeded rather than slicing paths or JSON.
+    // Only the same first three roadmap records and the same 400 description
+    // characters as roadmap_dispatch_context influence the ranking.
+    let mut goal_terms = HashSet::new();
+    for goal in goals.iter().take(MAX_DISPATCH_CANDIDATES) {
+        let path: String = goal.file_path.chars().take(512).collect();
+        let description: String = goal.text.chars().take(400).collect();
+        goal_terms.extend(survey_terms(&path));
+        goal_terms.extend(survey_terms(&description));
+    }
+    let relevant_group_paths: HashSet<_> = blueprint
+        .worker_groups
+        .iter()
+        .filter(|group| !survey_terms(&group.objective).is_disjoint(&goal_terms))
+        .flat_map(|group| group.module_paths.iter().map(String::as_str))
+        .collect();
+    let mut ranked_modules: Vec<_> = blueprint
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| {
+            let text = format!("{} {} {}", module.path, module.name, module.language);
+            let score = survey_terms(&text).intersection(&goal_terms).count()
+                + usize::from(relevant_group_paths.contains(module.path.as_str()));
+            (index, score)
+        })
+        .collect();
+    // Stable original order on ties, including the no-candidate Survey path.
+    ranked_modules.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+
     let mut compact = blueprint.clone();
     compact.modules.clear();
     compact.edges.clear();
     compact.worker_groups.clear();
     compact.sectors.clear();
+    let max_label = format!(
+        "\nИндекс Survey (модули {}/{}, группы {}/{}, связи {}/{}; список не полный, пропуски возможны): ",
+        blueprint.modules.len(),
+        blueprint.modules.len(),
+        blueprint.worker_groups.len(),
+        blueprint.worker_groups.len(),
+        blueprint.edges.len(),
+        blueprint.edges.len()
+    );
+    let json_budget = MAX_SURVEY_SUMMARY_CHARS.saturating_sub(provenance.len() + max_label.len());
     let within_budget = |value: &crate::city_map::HiveCityBlueprint| {
-        serde_json::to_string(value).is_ok_and(|text| text.len() <= MAX_SURVEY_SUMMARY_CHARS)
+        serde_json::to_string(value).is_ok_and(|text| text.len() <= json_budget)
     };
-    for sector in &blueprint.sectors {
-        compact.sectors.push(sector.clone());
-        if !within_budget(&compact) {
-            compact.sectors.pop();
-            break;
-        }
-    }
-    for module in &blueprint.modules {
-        if !compact
+    for (index, _) in ranked_modules {
+        let module = &blueprint.modules[index];
+        let Some(sector) = blueprint
             .sectors
             .iter()
-            .any(|sector| sector.id == module.sector_id)
-        {
+            .find(|sector| sector.id == module.sector_id)
+        else {
             continue;
+        };
+        let added_sector = !compact.sectors.iter().any(|current| current.id == sector.id);
+        if added_sector {
+            compact.sectors.push(sector.clone());
         }
         compact.modules.push(module.clone());
         if !within_budget(&compact) {
             compact.modules.pop();
-            break;
+            if added_sector {
+                compact.sectors.pop();
+            }
         }
+    }
+    if compact.modules.is_empty() {
+        return None;
     }
     let has_path = |path: &str| compact.modules.iter().any(|module| module.path == path);
-    let edges: Vec<_> = blueprint
-        .edges
-        .iter()
-        .filter(|edge| has_path(&edge.from) && has_path(&edge.to))
-        .cloned()
-        .collect();
-    let groups: Vec<_> = blueprint
-        .worker_groups
-        .iter()
-        .filter(|group| group.module_paths.iter().all(|path| has_path(path)))
-        .cloned()
-        .collect();
-    for group in groups {
-        compact.worker_groups.push(group);
-        if !within_budget(&compact) {
-            compact.worker_groups.pop();
-            break;
+    for group in &blueprint.worker_groups {
+        if group.module_paths.iter().all(|path| has_path(path)) {
+            compact.worker_groups.push(group.clone());
+            if !within_budget(&compact) {
+                compact.worker_groups.pop();
+            }
         }
     }
-    for edge in edges {
-        compact.edges.push(edge);
-        if !within_budget(&compact) {
-            compact.edges.pop();
-            break;
+    for edge in &blueprint.edges {
+        if has_path(&edge.from) && has_path(&edge.to) {
+            compact.edges.push(edge.clone());
+            if !within_budget(&compact) {
+                compact.edges.pop();
+            }
         }
     }
-    Some(format!(
-        "{provenance}\nСокращённая карта (модули {}/{}, рабочие группы {}/{}, связи {}/{}; остальные уточняй по файлам): {}",
-        compact.modules.len(), blueprint.modules.len(), compact.worker_groups.len(), blueprint.worker_groups.len(),
-        compact.edges.len(), blueprint.edges.len(), serde_json::to_string(&compact).ok()?
-    ))
+    let encoded = serde_json::to_string(&compact).ok()?;
+    let label = format!(
+        "\nИндекс Survey (модули {}/{}, группы {}/{}, связи {}/{}; список не полный, пропуски возможны): ",
+        compact.modules.len(),
+        blueprint.modules.len(),
+        compact.worker_groups.len(),
+        blueprint.worker_groups.len(),
+        compact.edges.len(),
+        blueprint.edges.len()
+    );
+    let result = format!("{provenance}{label}{encoded}");
+    (result.len() <= MAX_SURVEY_SUMMARY_CHARS).then_some(result)
+}
+
+fn survey_terms(value: &str) -> HashSet<String> {
+    value
+        .to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|term| term.chars().count() > 1)
+        .take(128)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn utf8_prefix(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
 }
 
 // The autonomous prompt is shared by the Gateway and Codex backends.
@@ -5637,10 +5698,116 @@ mod tests {
     }
 
     #[test]
+    fn work_survey_prioritizes_late_candidate_and_keeps_complete_references() {
+        use evohime_hive_contract::city_blueprint::{
+            checked_city_blueprint, HiveCityBlueprint, MAX_BUILDINGS_PER_ISLAND,
+        };
+
+        let modules: Vec<_> = (0..MAX_BUILDINGS_PER_ISLAND)
+            .map(|index| {
+                let target = index + 1 == MAX_BUILDINGS_PER_ISLAND;
+                let path = if target {
+                    "crates/targeted-final".to_owned()
+                } else {
+                    format!("crates/module-{index:03}")
+                };
+                let name = if target {
+                    "Targeted final subsystem".to_owned()
+                } else {
+                    format!("Module {index:03} {}", "metadata ".repeat(9))
+                };
+                serde_json::json!({
+                    "path": path,
+                    "name": name,
+                    "kind": "module",
+                    "sector_id": "all",
+                    "language": "rust"
+                })
+            })
+            .collect();
+        let blueprint = serde_json::json!({
+            "schema_version": 2,
+            "modules": modules,
+            "sectors": [{"id":"all","label":"All modules","accent_hue":210}],
+            "worker_groups": [
+                {"role_id":"targeted","label":"Targeted","objective":"targeted final recall","module_paths":["crates/targeted-final"],"capacity":1},
+                {"role_id":"unrelated","label":"Unrelated","objective":"unrelated scope maintenance","module_paths":["crates/module-000"],"capacity":1},
+                {"role_id":"far-away","label":"Far away","objective":"miscellaneous","module_paths":["crates/targeted-final","crates/module-126"],"capacity":1}
+            ],
+            "edges": [
+                {"from":"crates/targeted-final","to":"crates/module-000","kind":"depends"},
+                {"from":"crates/targeted-final","to":"crates/module-126","kind":"depends"}
+            ]
+        });
+        let summary =
+            format!("verified fixture\n<hive_city_blueprint>{blueprint}</hive_city_blueprint>");
+        let complete = checked_city_blueprint(&summary).expect("valid v2 source map");
+        assert_eq!(complete.modules.len(), MAX_BUILDINGS_PER_ISLAND);
+        assert!(serde_json::to_string(&complete).unwrap().len() > MAX_SURVEY_SUMMARY_CHARS);
+
+        let goals = vec![
+            RoadmapItem {
+                file_path: "docs/215.md".into(),
+                line: 1,
+                text: "Targeted final recall".into(),
+            },
+            RoadmapItem {
+                file_path: "docs/other.md".into(),
+                line: 2,
+                text: "Unrelated scope maintenance".into(),
+            },
+        ];
+        let compact = compact_work_survey(Some(&summary), &goals).unwrap();
+        assert!(compact.len() <= MAX_SURVEY_SUMMARY_CHARS);
+        assert!(compact.contains("список не полный"));
+        let encoded = compact.rsplit_once(": ").unwrap().1;
+        let selected: HiveCityBlueprint = serde_json::from_str(encoded).unwrap();
+        assert_eq!(selected.modules[0].path, "crates/targeted-final");
+        assert!(selected
+            .modules
+            .iter()
+            .any(|module| module.path == "crates/module-000"));
+        assert!(!selected
+            .modules
+            .iter()
+            .any(|module| module.path == "crates/module-126"));
+        assert!(!selected
+            .worker_groups
+            .iter()
+            .any(|group| group.role_id == "far-away"));
+        assert!(!selected
+            .edges
+            .iter()
+            .any(|edge| edge.to == "crates/module-126"));
+        let paths: HashSet<_> = selected
+            .modules
+            .iter()
+            .map(|module| module.path.as_str())
+            .collect();
+        assert!(selected.edges.iter().all(|edge| {
+            paths.contains(edge.from.as_str()) && paths.contains(edge.to.as_str())
+        }));
+        assert!(selected.worker_groups.iter().all(|group| {
+            group
+                .module_paths
+                .iter()
+                .all(|path| paths.contains(path.as_str()))
+        }));
+        assert!(selected.modules.len() < complete.modules.len());
+
+        let neutral = compact_work_survey(Some(&summary), &[]).unwrap();
+        let neutral: HiveCityBlueprint =
+            serde_json::from_str(neutral.rsplit_once(": ").unwrap().1).unwrap();
+        assert_eq!(neutral.modules[0].path, "crates/module-000");
+    }
+
+    #[test]
     fn work_survey_bounds_legacy_text() {
         let summary = "я".repeat(5000);
-        let compact = compact_work_survey(Some(&summary)).unwrap();
-        assert_eq!(compact.chars().count(), 3000);
+        let compact = compact_work_survey(Some(&summary), &[]).unwrap();
+        assert_eq!(compact.len(), 3000);
+        assert_eq!(compact.chars().count(), 1500);
+        assert_eq!(utf8_prefix("аb", 1), "");
     }
 
     #[test]
@@ -6085,7 +6252,7 @@ mod tests {
         assert!(verified_summary.contains(base));
         assert!(verified_summary.contains("partial"));
         assert!(is_valid_survey_summary(&verified_summary));
-        let compact = compact_work_survey(Some(&verified_summary)).unwrap();
+        let compact = compact_work_survey(Some(&verified_summary), &[]).unwrap();
         assert!(compact.contains(base));
         assert!(compact.contains("\"modules\""));
         assert!(compact.contains("\"edges\""));
