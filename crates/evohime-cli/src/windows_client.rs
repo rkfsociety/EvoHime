@@ -156,15 +156,16 @@ pub async fn run(command: Command) -> ExitCode {
                 input.into_bytes().fill(0);
                 match parsed {
                     Ok(mut value) if value.payload.len() <= 32 * 1024 => {
-                        let result = client.local_bridge_hive_project_specialists(
-                            &connection_id,
-                            &value.private_key_pkcs8_hex,
-                            &project_id,
-                            &operation_id,
-                            &action,
-                            &value.payload,
-                        )
-                        .await;
+                        let result = client
+                            .local_bridge_hive_project_specialists(
+                                &connection_id,
+                                &value.private_key_pkcs8_hex,
+                                &project_id,
+                                &operation_id,
+                                &action,
+                                &value.payload,
+                            )
+                            .await;
                         value.private_key_pkcs8_hex.into_bytes().fill(0);
                         value.payload.into_bytes().fill(0);
                         bridge_result(result)

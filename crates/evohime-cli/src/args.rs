@@ -208,7 +208,12 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
             Some("hive-specialists")
                 if args.get(2).is_some_and(|id| valid_bridge_connection(id))
                     && args.get(3).is_some_and(|id| valid_bridge_uuid(id))
-                    && args.get(4).is_some_and(|action| matches!(action.as_str(), "list" | "create" | "revise" | "pause" | "retire")) =>
+                    && args.get(4).is_some_and(|action| {
+                        matches!(
+                            action.as_str(),
+                            "list" | "create" | "revise" | "pause" | "retire"
+                        )
+                    }) =>
             {
                 Ok(Command::BridgeHiveProjectSpecialists {
                     connection_id: args[2].clone(),

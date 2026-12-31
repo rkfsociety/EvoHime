@@ -233,7 +233,12 @@ struct GrantScope {
         skip_serializing_if = "app_updates_disabled"
     )]
     allow_project_create: bool,
-    #[serde(default, rename = "y", alias = "allow_project_specialists", skip_serializing_if = "app_updates_disabled")]
+    #[serde(
+        default,
+        rename = "y",
+        alias = "allow_project_specialists",
+        skip_serializing_if = "app_updates_disabled"
+    )]
     allow_project_specialists: bool,
 }
 fn signed_specialist_request_hash(
@@ -3992,21 +3997,29 @@ impl IpcBridge {
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
                 if !valid_proposal_id(&input.operation_id)
                     || !valid_project_id(&input.project_id)
-                    || !matches!(input.action.as_str(), "list" | "create" | "revise" | "pause" | "retire")
+                    || !matches!(
+                        input.action.as_str(),
+                        "list" | "create" | "revise" | "pause" | "retire"
+                    )
                     || input.payload.is_empty()
                     || input.payload.len() > 32 * 1024
                 {
                     return Err("invalid_request");
                 }
-                let parsed: Value = serde_json::from_str(&input.payload).map_err(|_| "invalid_request")?;
-                if parsed["operation"].as_str() != Some(match input.action.as_str() {
-                    "list" => "list",
-                    "create" | "revise" => "save",
-                    "pause" | "retire" => "set_state",
-                    _ => return Err("invalid_request"),
-                }) || (input.action == "create" && (parsed["specialist_id"].is_string() || !parsed["expected"].is_null()))
+                let parsed: Value =
+                    serde_json::from_str(&input.payload).map_err(|_| "invalid_request")?;
+                if parsed["operation"].as_str()
+                    != Some(match input.action.as_str() {
+                        "list" => "list",
+                        "create" | "revise" => "save",
+                        "pause" | "retire" => "set_state",
+                        _ => return Err("invalid_request"),
+                    })
+                    || (input.action == "create"
+                        && (parsed["specialist_id"].is_string() || !parsed["expected"].is_null()))
                     || parsed["project_id"].as_str() != Some(input.project_id.as_str())
-                    || (input.action != "list" && parsed["operation_id"].as_str() != Some(input.operation_id.as_str()))
+                    || (input.action != "list"
+                        && parsed["operation_id"].as_str() != Some(input.operation_id.as_str()))
                     || (input.action == "create" && parsed["draft"]["state"] != "active")
                     || (matches!(input.action.as_str(), "revise" | "pause" | "retire")
                         && (!parsed["specialist_id"].is_string() || parsed["expected"].is_null()))
@@ -4028,14 +4041,20 @@ impl IpcBridge {
                 if request.expected_version != record.revision {
                     return Err("revision_conflict");
                 }
-                let digest = crate::sha256_hex(format!("{}\0{}", input.action, input.payload).as_bytes());
+                let digest =
+                    crate::sha256_hex(format!("{}\0{}", input.action, input.payload).as_bytes());
                 verify_project_signature(
                     &record,
                     &client.client_id,
                     request_id,
                     &nonce,
                     &input.project_id,
-                    &SignedProposal { operation: "local_bridge.hive_project_specialists", proposal_id: &input.operation_id, goal_sha256: &digest, signature: &input.signature },
+                    &SignedProposal {
+                        operation: "local_bridge.hive_project_specialists",
+                        proposal_id: &input.operation_id,
+                        goal_sha256: &digest,
+                        signature: &input.signature,
+                    },
                     now,
                 )?;
                 let project_scope = project_scope(&settings, &input.project_id, false)?;
@@ -4051,7 +4070,11 @@ impl IpcBridge {
                 let result = crate::hive_project_specialists::execute_signed(
                     db.connection_mut(),
                     &settings,
-                    self.gateway_config.read().ok().and_then(|value| value.clone()).as_ref(),
+                    self.gateway_config
+                        .read()
+                        .ok()
+                        .and_then(|value| value.clone())
+                        .as_ref(),
                     &input.payload,
                     now,
                     &authenticated_request_hash,
@@ -4297,16 +4320,25 @@ impl IpcBridge {
                 if current != record || active_scope(&current, observed_at_ms)? != scope {
                     return Err("grant_not_active");
                 }
+                let mut capabilities = if scope.allow_proposals {
+                    vec![
+                        "project_status",
+                        "submit_proposal",
+                        "get_proposal_status",
+                        "cancel_proposal",
+                    ]
+                } else {
+                    vec!["project_status"]
+                };
+                if scope.allow_project_specialists {
+                    capabilities.push("project_specialists");
+                }
                 Ok(json!({"schema_version":1,"observed_at_ms":observed_at_ms,
                     "project_id":target.project_id,"label":project.name.chars().take(80).collect::<String>(),
                     "paused":project.paused,"queen_status":safe_reason(&project.queen.status),
                     "reason_code":safe_reason(&project.queen.reason),"active_agents":project.active_agents_count,
                     "attention_count":project.attention_count,"survey_stale":project.survey_stale,
-                    "last_scan_ms":project.last_scanned_at_ms,"capabilities":{
-                        let mut capabilities = if scope.allow_proposals { vec!["project_status","submit_proposal","get_proposal_status","cancel_proposal"] } else { vec!["project_status"] };
-                        if scope.allow_project_specialists { capabilities.push("project_specialists"); }
-                        capabilities
-                    }}))
+                    "last_scan_ms":project.last_scanned_at_ms,"capabilities":capabilities}))
             }
             _ => Err("permission_denied"),
         }
@@ -6337,14 +6369,17 @@ mod tests {
                 &specialist_digest,
             );
             command(
-                specialist_operation, id, revision,
+                specialist_operation,
+                id,
+                revision,
                 serde_json::to_vec(&json!({
                     "project_id":other_project,
                     "operation_id":specialist_id,
                     "action":"list",
                     "payload":payload,
                     "signature":hex::encode(kp.sign(&message).as_ref())
-                })).unwrap(),
+                }))
+                .unwrap(),
             )
         };
         let nonce = bridge
@@ -6353,23 +6388,30 @@ mod tests {
             .unwrap();
         let request = envelope();
         assert_eq!(
-            bridge.local_assistant_bridge_inner(
-                &request,
-                &signed_specialist(version, &request, &nonce, &specialist_payload),
-                Some(&cli)
-            ).await,
+            bridge
+                .local_assistant_bridge_inner(
+                    &request,
+                    &signed_specialist(version, &request, &nonce, &specialist_payload),
+                    Some(&cli)
+                )
+                .await,
             Err("permission_denied")
         );
         let explicit = command(
-            "local_bridge.owner_update_scope", id, version,
+            "local_bridge.owner_update_scope",
+            id,
+            version,
             serde_json::to_vec(&json!({
                 "fingerprint":pending["fingerprint"],"scope_kind":"full_control",
                 "allow_proposals":true,"allow_ordinary_tasks":true,
                 "allow_project_specialists":true
-            })).unwrap(),
+            }))
+            .unwrap(),
         );
-        let updated = bridge.local_assistant_bridge_inner(&envelope(), &explicit, Some(&owner))
-            .await.unwrap();
+        let updated = bridge
+            .local_assistant_bridge_inner(&envelope(), &explicit, Some(&owner))
+            .await
+            .unwrap();
         assert_eq!(updated["allow_project_specialists"], true);
         let version = updated["version"].as_u64().unwrap();
         let nonce = bridge
@@ -6379,13 +6421,16 @@ mod tests {
         let request = envelope();
         let altered_payload = json!({
             "operation":"list","project_id":other_project,"limit":2
-        }).to_string();
+        })
+        .to_string();
         assert_eq!(
-            bridge.local_assistant_bridge_inner(
-                &request,
-                &signed_specialist(version, &request, &nonce, &altered_payload),
-                Some(&cli)
-            ).await,
+            bridge
+                .local_assistant_bridge_inner(
+                    &request,
+                    &signed_specialist(version, &request, &nonce, &altered_payload),
+                    Some(&cli)
+                )
+                .await,
             Err("proof_rejected")
         );
         let nonce = bridge
@@ -6398,25 +6443,32 @@ mod tests {
         let mut oversized = signed_long.clone();
         oversized.payload = vec![b' '; 72 * 1024 + 1];
         assert_eq!(
-            bridge.local_assistant_bridge_inner(&request, &oversized, Some(&cli)).await,
+            bridge
+                .local_assistant_bridge_inner(&request, &oversized, Some(&cli))
+                .await,
             Err("invalid_request")
         );
         let oversized_inner = format!("{specialist_payload}{}", " ".repeat(32 * 1024));
-        let oversized_inner =
-            signed_specialist(version, &request, &nonce, &oversized_inner);
+        let oversized_inner = signed_specialist(version, &request, &nonce, &oversized_inner);
         assert!(oversized_inner.payload.len() < 72 * 1024);
         assert_eq!(
-            bridge.local_assistant_bridge_inner(&request, &oversized_inner, Some(&cli)).await,
+            bridge
+                .local_assistant_bridge_inner(&request, &oversized_inner, Some(&cli))
+                .await,
             Err("invalid_request")
         );
         let mut other_operation = signed_long.clone();
         other_operation.operation = "local_bridge.status".into();
         assert_eq!(
-            bridge.local_assistant_bridge_inner(&request, &other_operation, Some(&cli)).await,
+            bridge
+                .local_assistant_bridge_inner(&request, &other_operation, Some(&cli))
+                .await,
             Err("invalid_request")
         );
         assert_eq!(
-            bridge.local_assistant_bridge_inner(&request, &signed_long, Some(&owner)).await,
+            bridge
+                .local_assistant_bridge_inner(&request, &signed_long, Some(&owner))
+                .await,
             Err("invalid_request")
         );
         assert!(signed_long.payload.len() > 8192);
@@ -6494,7 +6546,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result["project_id"].as_str(), Some(other_project.as_str()));
-        assert!(result["capabilities"].as_array().unwrap().contains(&json!("project_specialists")));
+        assert!(result["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("project_specialists")));
 
         let nonce = bridge
             .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))

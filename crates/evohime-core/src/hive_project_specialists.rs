@@ -1043,7 +1043,9 @@ fn operate(
             )
             .map_err(storage_error)?
             .ok_or("specialist_revision_conflict")?;
-            if pinned.membership.agent != expected.agent || pinned.membership.profile != expected.profile {
+            if pinned.membership.agent != expected.agent
+                || pinned.membership.profile != expected.profile
+            {
                 return Err("specialist_revision_conflict");
             }
             let (metadata, agent, profile) = decoded(&pinned)?;
@@ -1071,13 +1073,20 @@ fn operate(
                 &request.operation_id,
                 owner_request_hash,
             )
-            .map_err(storage_error)? {
+            .map_err(storage_error)?
+            {
                 verify_replayed_owner_receipt(connection, &request, &receipt, &pinned)?;
                 return Ok(ResultView::Save { receipt });
             }
             let receipt = save(
                 connection,
-                SaveContext { project, digest: &digest, routes: &routes, now_ms, owner_request_hash },
+                SaveContext {
+                    project,
+                    digest: &digest,
+                    routes: &routes,
+                    now_ms,
+                    owner_request_hash,
+                },
                 request,
             )?;
             Ok(ResultView::Save { receipt })
@@ -1100,30 +1109,43 @@ pub(crate) fn execute_signed(
     }
     let request = match serde_json::from_str::<Request>(payload) {
         Ok(request) => request,
-        Err(_) => return serde_json::json!({"accepted":false,"error_code":"invalid_specialist_request"}),
+        Err(_) => {
+            return serde_json::json!({"accepted":false,"error_code":"invalid_specialist_request"})
+        }
     };
     if matches!(&request, Request::Get { .. }) {
         return serde_json::json!({"accepted":false,"error_code":"permission_denied"});
     }
     // The signed caller authenticates a distinct grant/revision/target/intent
     // domain. Never reuse the native owner's raw payload hash for replay.
-    match operate(connection, settings, gateway, request, now_ms, authenticated_request_hash) {
+    match operate(
+        connection,
+        settings,
+        gateway,
+        request,
+        now_ms,
+        authenticated_request_hash,
+    ) {
         Ok(ResultView::List { page }) => {
-            let rows: Vec<_> = page.rows.into_iter().map(|row| {
-                let member = row.membership;
-                serde_json::json!({
-                    "specialist_id":member.specialist_id,
-                    "binding_revision":member.binding_revision,
-                    "agent":{"revision":member.agent_revision,"hash":member.agent_hash},
-                    "profile_id":member.profile_id,
-                    "profile":{"revision":member.profile_revision,"hash":member.profile_hash},
-                    "display_name":row.display_name,
-                    "role_slug":member.role_slug,
-                    "priority":member.priority,
-                    "state":member.state,
-                    "assignment_state":row.assignment_state,
+            let rows: Vec<_> = page
+                .rows
+                .into_iter()
+                .map(|row| {
+                    let member = row.membership;
+                    serde_json::json!({
+                        "specialist_id":member.specialist_id,
+                        "binding_revision":member.binding_revision,
+                        "agent":{"revision":member.agent_revision,"hash":member.agent_hash},
+                        "profile_id":member.profile_id,
+                        "profile":{"revision":member.profile_revision,"hash":member.profile_hash},
+                        "display_name":row.display_name,
+                        "role_slug":member.role_slug,
+                        "priority":member.priority,
+                        "state":member.state,
+                        "assignment_state":row.assignment_state,
+                    })
                 })
-            }).collect();
+                .collect();
             // The owner page also contains provider profiles, configured routes
             // and existing model policies. None are exported by this bridge.
             serde_json::json!({"accepted":true,"result":{"kind":"list","page":{
@@ -1143,7 +1165,9 @@ pub(crate) fn execute_signed(
                 "state":receipt.state,"committed_at_ms":receipt.committed_at_ms,
             }
         }}),
-        Ok(ResultView::Get { .. }) => serde_json::json!({"accepted":false,"error_code":"permission_denied"}),
+        Ok(ResultView::Get { .. }) => {
+            serde_json::json!({"accepted":false,"error_code":"permission_denied"})
+        }
         Err(code) => serde_json::json!({"accepted":false,"error_code":code}),
     }
 }
@@ -1260,15 +1284,34 @@ mod tests {
         let revised_grant = crate::sha256_hex(b"grant-a:revision-2");
         {
             let mut db = journal.database().lock().await;
-            let first = execute_signed(db.connection_mut(), &settings, None, &payload, now, &grant_a);
+            let first = execute_signed(
+                db.connection_mut(),
+                &settings,
+                None,
+                &payload,
+                now,
+                &grant_a,
+            );
             assert_eq!(first["accepted"], true);
             assert_eq!(
-                execute_signed(db.connection_mut(), &settings, None, &payload, now, &grant_a),
+                execute_signed(
+                    db.connection_mut(),
+                    &settings,
+                    None,
+                    &payload,
+                    now,
+                    &grant_a
+                ),
                 first
             );
-            for hash in [&grant_b, &revised_grant, &crate::sha256_hex(payload.as_bytes())] {
+            for hash in [
+                &grant_b,
+                &revised_grant,
+                &crate::sha256_hex(payload.as_bytes()),
+            ] {
                 assert_eq!(
-                    execute_signed(db.connection_mut(), &settings, None, &payload, now, hash)["accepted"],
+                    execute_signed(db.connection_mut(), &settings, None, &payload, now, hash)
+                        ["accepted"],
                     false
                 );
             }

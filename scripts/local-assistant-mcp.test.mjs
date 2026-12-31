@@ -375,7 +375,7 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
 }else process.exit(4)
 `
 
-test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {timeout:150_000},async()=>{
+async function withBridgeFixture(run) {
   const root=await mkdtemp(join(tmpdir(),'eva-local-bridge-fixture-'))
   const executable=join(root,'eva')
   await writeFile(executable,fake)
@@ -403,10 +403,22 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     if(response.error) return {rpcError:response.error.code}
     return {isError:response.result.isError,value:JSON.parse(response.result.content[0].text)}
   }
+  const notifyInitialized=()=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
   try{
+    await run({root,rpc,tool,notifyInitialized})
+    child.stdin.end()
+    assert.equal(await closed,0)
+  }finally{
+    if(child.exitCode===null){child.kill();await closed}
+    await rm(root,{recursive:true,force:true})
+  }
+}
+
+test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs and reports uncertain proposal outcomes', {timeout:150_000},async()=>{
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized})=>{
     assert.equal((await rpc('tools/list')).error.code,-32002)
     await rpc('initialize',{protocolVersion:'2025-03-26'})
-    child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
+    notifyInitialized()
     assert.deepEqual((await rpc('tools/list')).result.tools.map(tool=>tool.name),['request_pairing','hive_inventory',...caps.slice(0,3),'hive_lifecycle','global_hive_autonomy','control_task_submit','control_task_status','project_inventory','schedule_inventory','schedule_set_enabled','update_request','update_receipt','ui_view_request','ui_view_receipt','ui_snapshot_request','ui_snapshot_receipt','chat_lifecycle_request','chat_lifecycle_receipt',caps[3]])
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('submit_proposal',{proposal_id:proposal,goal:'test'})).value.error,'request_pairing_first')
@@ -484,64 +496,6 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('ui_view_receipt',{operation_id:proposal})).isError,true)
     await writeFile(join(root,'owner-full'),'explicit full scope')
     await writeFile(join(root,'owner-autonomy'),'explicit global autonomy capability')
-    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'delete',request:{project_id:'other-project',operation:'list'}})).rpcError,-32602)
-    assert.equal((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'),false)
-    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
-    const specialistStatus=(await tool('project_status',{project_id:'other-project'})).value
-    assert(specialistStatus.capabilities.includes('project_specialists'))
-    assert((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'))
-    const specialists=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
-    assert.equal(specialists.isError,false)
-    assert.equal(specialists.value.accepted,true)
-    assert.equal(specialists.value.project_id,'other-project')
-    assert.equal(JSON.stringify(specialists.value).includes('PRIVATE_SECRET_FIXTURE'),false)
-    const specialistTool=(await rpc('tools/list')).result.tools.find(row=>row.name==='project_specialists')
-    assert.equal(specialistTool.inputSchema.properties.request.oneOf.length,4)
-    for(const shape of specialistTool.inputSchema.properties.request.oneOf)assert.equal(shape.additionalProperties,false)
-    const mutation={project_id:'other-project',operation_id:proposal,expected_binding_digest:'a'.repeat(64),requested_at_ms:100}
-    const draft={display_name:'Reviewer',role_slug:'reviewer',priority:1,state:'active',instruction:'Inspect the project.',model_policy:{kind:'inherit'}}
-    const create={...mutation,operation:'save',draft}
-    const callSpecialist=(action,request)=>tool('project_specialists',{project_id:'other-project',operation_id:request.operation_id??proposal,action,request})
-    assert.equal((await callSpecialist('create',{...create,unexpected:true})).rpcError,-32602)
-    assert.equal((await callSpecialist('create',{...create,draft:{...draft,model_policy:{kind:'inherit',unknown:true}}})).rpcError,-32602)
-    assert.equal((await callSpecialist('create',{...create,draft:{...draft,state:'paused'}})).rpcError,-32602)
-    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'create',request:{...create,operation_id:lostProposal}})).rpcError,-32602)
-    assert.equal((await callSpecialist('list',{project_id:'other-project',operation:'list',limit:33})).rpcError,-32602)
-    const created=await callSpecialist('create',create)
-    assert.equal(created.isError,false)
-    const receipt=created.value.result.receipt
-    assert.equal(receipt.specialist_id,'specialist-'+proposal)
-    assert.equal(receipt.profile_id,'specialist-profile-'+proposal)
-    await writeFile(join(root,'owner-specialists'),'wrong-receipt-id')
-    assert.equal((await callSpecialist('create',create)).isError,true)
-    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
-    const expected={binding_revision:receipt.binding_revision,agent:receipt.agent,profile:receipt.profile}
-    const revise={...mutation,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',operation:'save',specialist_id:receipt.specialist_id,expected,draft:{...draft,priority:2}}
-    const revised=await callSpecialist('revise',revise)
-    assert.equal(revised.isError,false)
-    const revisedReceipt=revised.value.result.receipt
-    const stateRequest={...mutation,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff',operation:'set_state',specialist_id:receipt.specialist_id,
-      expected:{binding_revision:revisedReceipt.binding_revision,agent:revisedReceipt.agent,profile:revisedReceipt.profile},state:'paused'}
-    assert.equal((await callSpecialist('retire',stateRequest)).rpcError,-32602)
-    const pausedSpecialist=await callSpecialist('pause',stateRequest)
-    assert.equal(pausedSpecialist.value.result.receipt.state,'paused')
-    const pausedReceipt=pausedSpecialist.value.result.receipt
-    assert.equal((await callSpecialist('retire',{...stateRequest,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
-      expected:{binding_revision:pausedReceipt.binding_revision,agent:pausedReceipt.agent,profile:pausedReceipt.profile},state:'archived'})).value.result.receipt.state,'archived')
-    await writeFile(join(root,'owner-specialists'),'forged-scope')
-    assert.equal((await tool('project_status',{project_id:'other-project'})).isError,true)
-    assert.equal((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'),false)
-    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
-    assert.equal((await tool('project_status',{project_id:'other-project'})).isError,false)
-
-    for(const mode of ['legacy-owner-page','wrong-kind','wrong-project']) {
-      await writeFile(join(root,'owner-specialists'),mode)
-      const rejected=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
-      assert.equal(rejected.isError,true)
-      assert.equal(JSON.stringify(rejected.value).includes('PRIVATE_SECRET_FIXTURE'),false)
-    }
-    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
-    assert.equal((await tool('project_specialists',{project_id:'safe-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})).rpcError,-32602)
     assert.equal((await tool('project_status')).isError,true)
     assert.equal((await tool('project_status',{project_id:'other-project'})).value.project_id,'other-project')
     assert.equal((await tool('project_status',{project_id:'wrong-projection'})).isError,true)
@@ -902,12 +856,80 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const disabled=await tool('schedule_set_enabled',{project_id:'other-project',operation_id:proposal,schedule_id:'schedule-1',expected_revision:revision,enabled:false})
     assert.equal(disabled.value.schedule.enabled,false)
     assert.equal(disabled.value.affects_future_firings_only,true)
-    child.stdin.end()
-    assert.equal(await closed,0)
-  }finally{
-    if(child.exitCode===null){child.kill();await closed}
-    await rm(root,{recursive:true,force:true})
-  }
+  })
+})
+
+test('Hive specialist MCP scope and exact signed receipts', {timeout:60_000},async()=>{
+  // Use a separate fixture so the shared signed-call admission delay stays
+  // enabled without consuming the unrelated legacy contract test's budget.
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized})=>{
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    const pairing=await tool('request_pairing')
+    assert.equal(pairing.isError,false)
+    assert.equal(pairing.value.connection_id,id)
+    await writeFile(join(root,'owner-full'),'explicit full scope')
+    assert.deepEqual((await tool('project_status',{project_id:'other-project'})).value.capabilities,caps)
+    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})).rpcError,-32602)
+    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'delete',request:{project_id:'other-project',operation:'list'}})).rpcError,-32602)
+    assert.equal((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'),false)
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    const specialistStatus=(await tool('project_status',{project_id:'other-project'})).value
+    assert(specialistStatus.capabilities.includes('project_specialists'))
+    assert((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'))
+    const specialists=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+    assert.equal(specialists.isError,false)
+    assert.equal(specialists.value.accepted,true)
+    assert.equal(specialists.value.project_id,'other-project')
+    assert.equal(JSON.stringify(specialists.value).includes('PRIVATE_SECRET_FIXTURE'),false)
+    const specialistTool=(await rpc('tools/list')).result.tools.find(row=>row.name==='project_specialists')
+    assert.equal(specialistTool.inputSchema.properties.request.oneOf.length,4)
+    for(const shape of specialistTool.inputSchema.properties.request.oneOf)assert.equal(shape.additionalProperties,false)
+    const mutation={project_id:'other-project',operation_id:proposal,expected_binding_digest:'a'.repeat(64),requested_at_ms:100}
+    const draft={display_name:'Reviewer',role_slug:'reviewer',priority:1,state:'active',instruction:'Inspect the project.',model_policy:{kind:'inherit'}}
+    const create={...mutation,operation:'save',draft}
+    const callSpecialist=(action,request)=>tool('project_specialists',{project_id:'other-project',operation_id:request.operation_id??proposal,action,request})
+    assert.equal((await callSpecialist('create',{...create,unexpected:true})).rpcError,-32602)
+    assert.equal((await callSpecialist('create',{...create,draft:{...draft,model_policy:{kind:'inherit',unknown:true}}})).rpcError,-32602)
+    assert.equal((await callSpecialist('create',{...create,draft:{...draft,state:'paused'}})).rpcError,-32602)
+    assert.equal((await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'create',request:{...create,operation_id:lostProposal}})).rpcError,-32602)
+    assert.equal((await callSpecialist('list',{project_id:'other-project',operation:'list',limit:33})).rpcError,-32602)
+    const created=await callSpecialist('create',create)
+    assert.equal(created.isError,false)
+    const receipt=created.value.result.receipt
+    assert.equal(receipt.specialist_id,'specialist-'+proposal)
+    assert.equal(receipt.profile_id,'specialist-profile-'+proposal)
+    await writeFile(join(root,'owner-specialists'),'wrong-receipt-id')
+    assert.equal((await callSpecialist('create',create)).isError,true)
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    const expected={binding_revision:receipt.binding_revision,agent:receipt.agent,profile:receipt.profile}
+    const revise={...mutation,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',operation:'save',specialist_id:receipt.specialist_id,expected,draft:{...draft,priority:2}}
+    const revised=await callSpecialist('revise',revise)
+    assert.equal(revised.isError,false)
+    const revisedReceipt=revised.value.result.receipt
+    const stateRequest={...mutation,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff',operation:'set_state',specialist_id:receipt.specialist_id,
+      expected:{binding_revision:revisedReceipt.binding_revision,agent:revisedReceipt.agent,profile:revisedReceipt.profile},state:'paused'}
+    assert.equal((await callSpecialist('retire',stateRequest)).rpcError,-32602)
+    const pausedSpecialist=await callSpecialist('pause',stateRequest)
+    assert.equal(pausedSpecialist.value.result.receipt.state,'paused')
+    const pausedReceipt=pausedSpecialist.value.result.receipt
+    assert.equal((await callSpecialist('retire',{...stateRequest,operation_id:'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+      expected:{binding_revision:pausedReceipt.binding_revision,agent:pausedReceipt.agent,profile:pausedReceipt.profile},state:'archived'})).value.result.receipt.state,'archived')
+    await writeFile(join(root,'owner-specialists'),'forged-scope')
+    assert.equal((await tool('project_status',{project_id:'other-project'})).isError,true)
+    assert.equal((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'),false)
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    assert.equal((await tool('project_status',{project_id:'other-project'})).isError,false)
+
+    for(const mode of ['legacy-owner-page','wrong-kind','wrong-project']) {
+      await writeFile(join(root,'owner-specialists'),mode)
+      const rejected=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+      assert.equal(rejected.isError,true)
+      assert.equal(JSON.stringify(rejected.value).includes('PRIVATE_SECRET_FIXTURE'),false)
+    }
+    await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
+    assert.equal((await tool('project_specialists',{project_id:'safe-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})).rpcError,-32602)
+  })
 })
 
 test('snapshot PNG projection accepts one bounded exact RGB image, rejecting disguised chunks and trailing compressed bytes',()=>{

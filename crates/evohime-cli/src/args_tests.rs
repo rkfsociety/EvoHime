@@ -272,13 +272,40 @@ fn hive_project_specialists_cli_requires_exact_action_and_project() {
     let id = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     for action in ["list", "create", "revise", "pause", "retire"] {
-        let args = ["bridge", "hive-specialists", id, operation, action, "--project", "project-a"].map(str::to_owned);
-        assert!(matches!(parse_args(&args), Ok(Command::BridgeHiveProjectSpecialists { action: parsed, project_id, .. }) if parsed == action && project_id == "project-a"));
+        let args = [
+            "bridge",
+            "hive-specialists",
+            id,
+            operation,
+            action,
+            "--project",
+            "project-a",
+        ]
+        .map(str::to_owned);
+        assert!(
+            matches!(parse_args(&args), Ok(Command::BridgeHiveProjectSpecialists { action: parsed, project_id, .. }) if parsed == action && project_id == "project-a")
+        );
     }
     for args in [
-        vec!["bridge", "hive-specialists", id, operation, "delete", "--project", "project-a"],
+        vec![
+            "bridge",
+            "hive-specialists",
+            id,
+            operation,
+            "delete",
+            "--project",
+            "project-a",
+        ],
         vec!["bridge", "hive-specialists", id, operation, "list"],
-        vec!["bridge", "hive-specialists", id, "bad", "list", "--project", "project-a"],
+        vec![
+            "bridge",
+            "hive-specialists",
+            id,
+            "bad",
+            "list",
+            "--project",
+            "project-a",
+        ],
     ] {
         assert!(parse_args(&args.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err());
     }
