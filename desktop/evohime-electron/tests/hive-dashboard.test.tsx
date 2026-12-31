@@ -1325,6 +1325,41 @@ describe('hive dashboard', () => {
     expect(calls.filter(call => call.command === 'core.getHiveState').length).toBeGreaterThan(initial)
   })
 
+  it('refreshes Core-owned autonomy after an external change even when direct Hive data stays available', async () => {
+    vi.useFakeTimers()
+    const stopped = snapshot({ proactive_evolution_enabled: false, autonomous_admission_paused: false })
+    const running = snapshot({ proactive_evolution_enabled: true, autonomous_admission_paused: false })
+    const drained = snapshot({ proactive_evolution_enabled: true, autonomous_admission_paused: true })
+    directHiveSnapshot = stopped
+    const { rerender } = render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', stopped)]} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const toggle = screen.getByRole('switch', { name: 'Автономность Королевы' })
+    expect(toggle).toHaveProperty('checked', false)
+    let coreCount = calls.filter(call => call.command === 'core.getHiveState').length
+    expect(coreCount).toBeGreaterThan(0)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(calls.filter(call => call.command === 'core.getHiveState').length).toBeGreaterThan(coreCount)
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', running)]} />)
+    expect(toggle).toHaveProperty('checked', true)
+    expect(screen.getByRole('button', { name: 'Остановить после текущих задач' })).toBeTruthy()
+
+    coreCount = calls.filter(call => call.command === 'core.getHiveState').length
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(calls.filter(call => call.command === 'core.getHiveState').length).toBeGreaterThan(coreCount)
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', drained)]} />)
+    expect(toggle).toHaveProperty('checked', true)
+    expect(screen.getByRole('button', { name: 'Продолжить циклы' })).toBeTruthy()
+
+    coreCount = calls.filter(call => call.command === 'core.getHiveState').length
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(calls.filter(call => call.command === 'core.getHiveState').length).toBeGreaterThan(coreCount)
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', stopped)]} />)
+    expect(toggle).toHaveProperty('checked', false)
+    expect(screen.queryByRole('button', { name: 'Продолжить циклы' })).toBeNull()
+    expect(calls.some(call => call.command === 'core.setHiveSetting')).toBe(false)
+  })
+
   it('does not advertise admission drain on a legacy snapshot', () => {
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot({ proactive_evolution_enabled: true }))

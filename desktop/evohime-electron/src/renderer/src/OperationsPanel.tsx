@@ -2956,7 +2956,6 @@ export function HiveDashboard({
   // The daemon can advertise the capability before the Core event arrives.
   // Permit only an explicit drain in that window; never infer resume or success.
   const drainSupported = autonomyModeSupported || typeof hive?.autonomousAdmissionPaused === 'boolean'
-  const hasCoreHiveSnapshot = coreHiveState !== null
   // Backend settings are owned by Core; a daemon snapshot may lag a settings acknowledgement.
   const backendOwner = coreHiveState ?? hive
   const savedHiveBackend = {
@@ -3474,7 +3473,7 @@ export function HiveDashboard({
     })
   }, [events])
 
-  const requestSnapshot = useCallback((): void => {
+  const requestSnapshot = useCallback((coreRequested = false): void => {
     if (!api) return
     void api
       .invoke('hive.getState', {})
@@ -3485,9 +3484,11 @@ export function HiveDashboard({
           })
           return
         }
-        return api.invoke('core.getHiveState', {}).catch(() => undefined)
+        if (!coreRequested) return api.invoke('core.getHiveState', {}).catch(() => undefined)
       })
-      .catch(() => api.invoke('core.getHiveState', {}).catch(() => undefined))
+      .catch(() => {
+        if (!coreRequested) return api.invoke('core.getHiveState', {}).catch(() => undefined)
+      })
     void api
       .invoke('hive.getObservationStatus', {})
       .then((outcome) => {
@@ -3504,7 +3505,7 @@ export function HiveDashboard({
 
   const requestBackendSnapshot = useCallback((): void => {
     if (api) void api.invoke('core.getHiveState', {}).catch(() => undefined)
-    requestSnapshot()
+    requestSnapshot(true)
   }, [api, requestSnapshot])
 
   useEffect(() => {
@@ -3539,9 +3540,11 @@ export function HiveDashboard({
   useEffect(() => {
     if (!api || !connected) return
     requestBackendSnapshot()
-    const timer = window.setInterval(hasCoreHiveSnapshot ? requestSnapshot : requestBackendSnapshot, HIVE_REFRESH_INTERVAL_MS)
+    // The daemon projection can be available while an external signed client
+    // changes Core-owned autonomy. Refresh the authoritative snapshot as well.
+    const timer = window.setInterval(requestBackendSnapshot, HIVE_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [api, connected, hasCoreHiveSnapshot, requestSnapshot, requestBackendSnapshot])
+  }, [api, connected, requestBackendSnapshot])
 
   // Мир Улья (города/кластеры/dispatch-пульсы) синхронизируется дельтами
   // напрямую у evohime-hive-daemon: демонирующий клиент сам деградирует

@@ -2,6 +2,62 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "mcp-hive-specialist-crud-core1045-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.001045",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "modelRequests": 0
+      },
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
+      "note": {
+        "ru": "Подписанные создание, пауза, изменение и архивирование временного специалиста подтверждены повторным чтением; модель не запускалась.",
+        "en": "Signed create, pause, revise and retire of a temporary specialist were verified by readback; no model request was launched."
+      }
+    },
+    {
+      "id": "mcp-hive-live-dispatch-core1045-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.001045",
+      "model": null,
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
+      "note": {
+        "ru": "Подписанный запуск автономности подтверждён Core; работа Королевы и восстановление после лимита запросов наблюдались. Назначение конкретного специалиста не подтверждено.",
+        "en": "Signed autonomy start confirmed by Core; Queen activity and recovery after a request limit were observed. Assignment of the specific specialist was not yet confirmed."
+      }
+    },
+    {
+      "id": "mcp-hive-ui-606-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.0606",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
+      "note": {
+        "ru": "При внешнем запуске переключатель оставался выключенным; навигация и снимок отклонены. Состояние Core при этом подтверждено.",
+        "en": "The switch remained off after external start; navigation and screenshot were rejected. Core state was confirmed."
+      }
+    },
+    {
       "id": "signed-local-assistant-1391-restart-2026-12-30",
       "date": "2026-12-30",
       "platform": "Windows",
@@ -4839,6 +4895,26 @@
   ],
   "issues": [
     {
+      "id": "hive-external-autonomy-ui-stale-2026-12-31",
+      "area": "ui",
+      "status": "partial",
+      "title": {
+        "ru": "Переключатель автономности отстаёт от Core",
+        "en": "Autonomy switch lags behind Core"
+      },
+      "note": {
+        "ru": "В UI 606 после подтверждённого подписанного запуска состояние отставало; исправлен периодический опрос авторитетного снимка в исходниках, установленная проверка требуется.",
+        "en": "UI 606 lagged after a confirmed signed start; authoritative snapshot polling is corrected in source, installed acceptance pending."
+      },
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
+      "history": [
+        {
+          "date": "2026-12-31",
+          "status": "partial"
+        }
+      ]
+    },
+    {
       "id": "api-navigation-settings-snapshot-2026-12-29",
       "area": "ui",
       "status": "open",
@@ -4847,10 +4923,10 @@
         "en": "Leaving settings and API screenshot unconfirmed"
       },
       "note": {
-        "ru": "UI 576: открытие настроек подтверждено, штатный выход заблокирован, снимок недоступен; нельзя ослаблять защиту несохранённых данных. Комплект 1389: навигация в Улей заблокирована; причина не раскрыта.",
-        "en": "UI 576: settings opening confirmed, normal exit blocked, snapshot unavailable; unsaved-data protection must remain intact. Release 1389: Hive navigation blocked; exact reason not disclosed."
+        "ru": "UI 576: открытие настроек подтверждено, штатный выход заблокирован, снимок недоступен; нельзя ослаблять защиту несохранённых данных. Комплект 1389: навигация в Улей заблокирована; причина не раскрыта. Комплект 1407: снимок отклонён проверкой окна, затем проверкой renderer attestation.",
+        "en": "UI 576: settings opening confirmed, normal exit blocked, snapshot unavailable; unsaved-data protection must remain intact. Release 1389: Hive navigation blocked; exact reason not disclosed. Release 1407: screenshot rejected by the window precondition, then renderer attestation."
       },
-      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
       "history": [
         {
           "date": "2026-12-29",
@@ -4858,6 +4934,10 @@
         },
         {
           "date": "2026-12-30",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-31",
           "status": "open"
         }
       ]

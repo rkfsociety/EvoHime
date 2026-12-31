@@ -402,8 +402,8 @@
         "en": "Hive: persistent project specialists"
       },
       "summary": {
-        "ru": "Ручная настройка, приоритетный выбор и подписанное управление специалистами прошли CI и опубликованы. Ожидается живая проверка в Улье.",
-        "en": "Manual configuration, priority routing and signed specialist management passed CI and were released. Live Hive acceptance remains pending."
+        "ru": "Ручная настройка и подписанное управление опубликованы; создание, пауза, изменение и архивирование проверены на установленной Еве. Реальное назначение специалиста Королевой проверяется.",
+        "en": "Manual configuration and signed management are released; creation, pause, revision and retirement were verified on an installed Eve. Live Queen assignment is still being tested."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/220-0-hive-project-specialists.md"
     }
