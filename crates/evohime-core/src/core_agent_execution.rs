@@ -12368,7 +12368,11 @@ impl ToolAgent {
                             }),
                         );
                     }
-                    round_productive |= confirms || discovery;
+                    // Catalog discovery makes the schema available on the next
+                    // request, but is not task evidence until the discovered
+                    // operation returns a new observation. This keeps the
+                    // no-progress idle budget unchanged for catalog-only loops.
+                    round_productive |= confirms;
                     if round_productive {
                         evidence_redirect_sent = false;
                     }

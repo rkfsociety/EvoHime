@@ -511,12 +511,14 @@
 
 .composer__send-wrap { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: auto; }
 .composer__send-wrap .composer__tool.composer__tool--send {
-  width: auto;
-  min-width: 0;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 38px;
+  width: 38px;
+  min-width: 38px;
   min-height: 38px;
   height: 38px;
-  padding: 0 15px;
-  gap: 7px;
+  padding: 0;
   border: 1px solid color-mix(in srgb, #c4b5fd 42%, transparent);
   border-radius: 12px;
   background: linear-gradient(135deg, #b08cff 0%, #8b5cf6 46%, #6f7cff 100%);
@@ -527,7 +529,7 @@
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 32%), 0 8px 24px rgb(124 92 246 / 44%);
   transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease, background 160ms ease;
 }
-.composer__send-wrap .composer__tool.composer__tool--send .composer__icon { width: 17px; height: 17px; color: #fff; }
+.composer__send-wrap .composer__tool.composer__tool--send .composer__icon { width: 17px; height: 17px; color: currentColor; }
 .composer__send-wrap .composer__tool.composer__tool--send:hover:not(:disabled) {
   border-color: color-mix(in srgb, #ddd6fe 60%, transparent);
   background: linear-gradient(135deg, #c0a3ff 0%, #986dff 46%, #7f8cff 100%);
@@ -538,19 +540,14 @@
 }
 .composer__send-wrap .composer__tool.composer__tool--send:active:not(:disabled) { transform: translateY(1px) scale(.98); }
 .composer__send-wrap .composer__tool.composer__tool--send:disabled {
-  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
-  background: linear-gradient(135deg, color-mix(in srgb, #a78bfa 58%, var(--bg-raised)), color-mix(in srgb, #6d5cf6 58%, var(--bg-raised)));
-  color: rgb(255 255 255 / 82%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 4px 14px rgb(124 92 246 / 20%);
-  opacity: 1;
+  border-color: var(--border);
+  background: var(--bg-raised);
+  color: var(--fg-muted);
+  box-shadow: none;
+  opacity: .65;
   cursor: default;
-  filter: saturate(.86);
 }
-.composer__tools > .composer__tool--stop {
-  margin-left: auto;
-  min-height: 38px;
-  height: 38px;
-  padding: 0 14px;
+.composer__send-wrap .composer__tool.composer__tool--stop {
   border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
   border-radius: 12px;
   background: linear-gradient(135deg, #e45f8c, #c94b76);
@@ -559,12 +556,18 @@
   font-weight: 650;
   box-shadow: 0 8px 22px rgb(201 75 118 / 32%);
 }
-.composer__tools > .composer__tool--stop:hover:not(:disabled) {
+.composer__send-wrap .composer__tool.composer__tool--stop:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--danger) 68%, transparent);
   background: linear-gradient(135deg, #ef719c, #d75a85);
   color: #fff;
   box-shadow: 0 10px 26px rgb(201 75 118 / 42%);
   transform: translateY(-1px);
+}
+.composer__send-wrap .composer__tool.composer__tool--stop:disabled {
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  background: color-mix(in srgb, var(--danger) 46%, var(--bg-raised));
+  box-shadow: none;
+  opacity: .7;
 }
 
 .composer__footer {
@@ -722,8 +725,6 @@
   .composer__send-wrap { align-self: center; margin-left: auto; }
   .composer__tools > .composer__tool { width: 36px; justify-content: center; padding: 0; }
   .composer__tools > .composer__tool > span { display: none; }
-  .composer__tools > .composer__tool--stop { width: auto; padding: 0 12px; }
-  .composer__tools > .composer__tool--stop > span { display: inline; }
   .composer__footer { align-items: stretch; flex-direction: column; gap: 6px; }
   .composer__footer-start, .composer__footer-end { width: 100%; justify-content: flex-start; }
   .composer__footer-end { margin-left: 0; }
@@ -736,10 +737,6 @@
   .composer__box textarea { font-size: 14px; }
   .composer__control-group { flex: 1 1 calc(50% - 4px); min-width: 0; }
   .composer__control-group--security { flex-basis: 100%; }
-  .composer__send-wrap .composer__tool.composer__tool--send { width: 40px; min-height: 38px; padding: 0; justify-content: center; }
-  .composer__send-wrap .composer__tool > span { display: none; }
-  .composer__tools > .composer__tool--stop { width: 40px; padding: 0; justify-content: center; }
-  .composer__tools > .composer__tool--stop > span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .chat--empty > .composer,
@@ -799,7 +796,29 @@ button.eva-companion:focus-visible {
    Keep route and permission controls on one stable compact row before the
    narrow/mobile layout genuinely needs to wrap. */
 .composer__inner { container: composer-editor / inline-size; }
-@container composer-editor (min-width:500px) and (max-width:980px) {
+@container composer-editor (width < 640px) {
+  .composer__footer { flex-direction: column; align-items: stretch; gap: 6px; }
+  .composer__footer-start,
+  .composer__footer-end {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    margin-left: 0;
+  }
+  .composer__control-group { min-width: 0; height: auto; min-height: 32px; }
+  .composer__control-group .model-picker,
+  .composer__control-group .model-picker__button,
+  .composer__control-group .permission-picker__button,
+  .composer__control-group .thinking-effort-picker__button,
+  .composer__control-group select { max-width: 100%; min-width: 0; }
+  .composer__control-group .model-picker__value,
+  .composer__control-group > span:not(.composer__control-icon) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .composer__tools > .composer__tool { width: 36px; justify-content: center; padding: 0; }
+  .composer__tools > .composer__tool > span { display: none; }
+}
+@container composer-editor (min-width:640px) and (max-width:980px) {
   .composer__footer { flex-direction:row; flex-wrap:nowrap; gap:5px; align-items:center; }
   .composer__footer-start { flex:1 1 0; width:auto; min-width:0; flex-wrap:nowrap; gap:4px; }
   .composer__footer-end { flex:0 1 auto; width:auto; min-width:0; flex-wrap:nowrap; gap:4px; margin-left:auto; }
@@ -812,7 +831,7 @@ button.eva-companion:focus-visible {
   .composer__control-group--effort .thinking-effort-picker__value { max-width:74px; overflow:hidden; text-overflow:ellipsis; }
   .composer__control-group--security .permission-picker__button > span:nth-child(2) { max-width:86px; overflow:hidden; text-overflow:ellipsis; }
 }
-@container composer-editor (min-width:500px) and (max-width:680px) {
+@container composer-editor (min-width:640px) and (max-width:680px) {
   .composer__control-group--security .permission-picker__button > span:nth-child(2) { max-width:40px; }
   .composer__control-group--provider .composer__provider select { max-width:82px; }
   .composer__control-group--effort .thinking-effort-picker__value { max-width:58px; }

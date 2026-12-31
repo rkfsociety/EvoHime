@@ -3,6 +3,7 @@ export type UiIconName =
   | 'sparkles'
   | 'alert-triangle'
   | 'archive'
+  | 'arrow-up'
   | 'box'
   | 'chat'
   | 'check'
@@ -312,6 +313,12 @@ export function UiIcon({ name, size = 16, className = '' }: UiIconProps): React.
           <circle cx="12" cy="12" r="8.5" />
           <circle cx="12" cy="12" r="4.2" />
           <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+        </svg>
+      )
+    case 'arrow-up':
+      return (
+        <svg {...common}>
+          <path d="M12 20V4m-6 6 6-6 6 6" />
         </svg>
       )
     case 'send':

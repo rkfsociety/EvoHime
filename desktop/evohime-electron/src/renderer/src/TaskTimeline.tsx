@@ -1919,8 +1919,15 @@ export function TaskTimeline({
 
   const personalChat = chatId === PERSONAL_CHAT_ID
   const connected = CONNECTED_STATES.includes(connection)
-  const canQueue = queueMode && !assistantTaskLocked && !busy && !queueBusy && !stagingAttachments && !goalMode && !webSearchEnabled && attachments.length === 0 && prompt.trim().length > 0 && !parseGoalSlashCommand(prompt).isGoalCommand
+  const canQueue = queueMode && !assistantTaskLocked && !nativePilotSelected && !stopRequested && !busy && !queueBusy && !stagingAttachments && !goalMode && !webSearchEnabled && attachments.length === 0 && prompt.trim().length > 0 && !parseGoalSlashCommand(prompt).isGoalCommand
   const canStart = connected && !assistantTaskLocked && !busy && !queueBusy && !stagingAttachments && (canQueue || (!running && !hasPendingQueue && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)))
+  // Use real queue admission eligibility, not just draft text, to decide which
+  // action is safe. An inadmissible draft must never hide the active stop action.
+  const composerStops = running && !canQueue
+  const composerActionLabel = composerStops ? translate('Остановить задачу')
+    : queueMode ? (locale === 'en' ? 'Queue task' : 'Добавить задачу в очередь') : translate('Запустить задачу')
+  const composerActionHint = composerStops ? (stopRequested ? translate('Остановка задачи') : composerActionLabel)
+    : `${composerActionLabel} · Enter ${translate('— отправить ·')} Shift + Enter ${translate('— новая строка ·')} Ctrl + V ${translate('— вставить файлы')}`
   // Запрос разрешения может прийти раньше любой другой записи ленты.
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
@@ -2138,6 +2145,7 @@ export function TaskTimeline({
               className="composer__tool"
               disabled={!connected || busy || queueBusy || queueMode || assistantTaskLocked || !workspace}
               title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить любые файлы")}
+              aria-label={translate("Прикрепить файлы")}
               onClick={() => fileInputRef.current?.click()}
             >
               <ComposerIcon name="plus" />
@@ -2147,6 +2155,7 @@ export function TaskTimeline({
               type="button"
               className={`composer__tool${goalMode ? ' composer__tool--active' : ''}`}
               disabled={!connected || busy || queueBusy || (queueMode && !goalMode) || assistantTaskLocked || !workspace}
+              aria-label={translate("Режим цели")}
               aria-pressed={goalMode}
               title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить в чате и выполнять до полного завершения")}
               onClick={() => setGoalMode((value) => !value)}
@@ -2158,6 +2167,7 @@ export function TaskTimeline({
               type="button"
               className={`composer__tool${webSearchEnabled ? ' composer__tool--active' : ''}`}
               disabled={!connected || busy || queueBusy || (queueMode && !webSearchEnabled) || assistantTaskLocked}
+              aria-label={translate("Веб-поиск")}
               aria-pressed={webSearchEnabled}
               title={translate("Попросить Core использовать веб-поиск для этого запроса")}
               onClick={() => setWebSearchEnabled((value) => !value)}
@@ -2165,36 +2175,22 @@ export function TaskTimeline({
               <ComposerIcon name="globe" />
               <span>{translate("Веб-поиск")}</span>
             </button>
-            {running ? (
+            <span className="composer__send-wrap" title={composerActionHint}>
               <button
                 type="button"
-                className="composer__tool composer__tool--send composer__tool--stop"
-                aria-label={translate("Остановить задачу")}
-                title={translate("Остановить задачу")}
-                disabled={stopRequested || !connected}
-                onClick={() => void stop()}
+                className={`composer__tool composer__tool--send${composerStops ? ' composer__tool--stop' : ''}`}
+                aria-label={composerActionLabel}
+                title={composerActionHint}
+                disabled={composerStops ? stopRequested || !connected : !canStart}
+                onClick={() => {
+                  if (composerStops) {
+                    if (!stopRequested && connected) void stop()
+                  } else if (canStart) void start()
+                }}
               >
-                <UiIcon name="stop" size={15} />
-                <span>{stopRequested ? translate("Остановка задачи") : translate("Остановить")}</span>
+                <UiIcon name={composerStops ? 'stop' : 'arrow-up'} size={17} className="composer__icon" />
               </button>
-            ) : null}
-            {!running || queueMode ? (
-              <span
-                className="composer__send-wrap"
-                title={`Enter ${translate("— отправить ·")} Shift + Enter ${translate("— новая строка ·")} Ctrl + V ${translate("— вставить файлы")}`}
-              >
-                <button
-                  type="button"
-                  className="composer__tool composer__tool--send"
-                  aria-label={queueMode ? (locale === 'en' ? 'Queue task' : 'Добавить задачу в очередь') : translate("Запустить задачу")}
-                  onClick={() => { if (canStart) void start() }}
-                  disabled={!canStart}
-                >
-                  <ComposerIcon name="send" />
-                  <span>{queueMode ? (locale === 'en' ? 'Queue' : 'В очередь') : translate("Отправить")}</span>
-                </button>
-              </span>
-            ) : null}
+            </span>
           </div>
 
           {attachments.length > 0 ? (
@@ -2414,7 +2410,7 @@ function relativeWorkspacePath(workspace: string, filePath: string): string | nu
   return relative.length > 0 && !relative.split('/').includes('..') ? relative : null
 }
 
-type ComposerIconName = 'box' | 'folder' | 'git-branch' | 'globe' | 'link' | 'lock' | 'plus' | 'send' | 'sparkles' | 'target'
+type ComposerIconName = 'box' | 'folder' | 'git-branch' | 'globe' | 'link' | 'lock' | 'plus' | 'sparkles' | 'target'
 
 function ComposerIcon({ name, className = '' }: { readonly name: ComposerIconName; readonly className?: string }): React.JSX.Element {
   return <UiIcon name={name} size={16} className={`composer__icon${className.length > 0 ? ` ${className}` : ''}`} />

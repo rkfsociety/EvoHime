@@ -6887,10 +6887,23 @@ body {
   cursor: default;
 }
 .composer__tool--send {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
   margin-left: auto;
+  border-radius: 10px;
   border-color: color-mix(in srgb, var(--accent) 38%, transparent);
   background: color-mix(in srgb, var(--accent) 88%, transparent);
   color: var(--accent-fg);
+}
+.composer__tool--send > .composer__icon,
+.composer__tool--send > svg {
+  width: 17px;
+  height: 17px;
 }
 .composer__tool--send:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 58%, transparent);
@@ -6913,8 +6926,8 @@ body {
 .composer__footer {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 9px 0 0;
+  gap: 8px;
+  padding: 8px 0 0;
 }
 .composer__footer-start,
 .composer__footer-end {
@@ -6924,20 +6937,35 @@ body {
   gap: 4px;
   min-width: 0;
 }
+.composer__footer-start {
+  flex: 1 1 auto;
+}
 .composer__footer-end {
+  flex: 0 1 auto;
   margin-left: auto;
   justify-content: flex-end;
 }
 .composer__control-group {
-  height: 34px;
-  min-height: 34px;
+  height: auto;
+  min-height: 32px;
+  max-width: 100%;
   gap: 5px;
-  padding: 0 5px 0 7px;
+  padding: 0 6px;
   border: 0;
   border-radius: 9px;
   background: color-mix(in srgb, var(--bg-sunken) 42%, transparent);
   color: var(--fg);
   font-size: 12px;
+  white-space: normal;
+}
+.composer__control-group .model-picker__button,
+.composer__control-group .permission-picker__button,
+.composer__control-group .thinking-effort-picker__button {
+  max-width: 100%;
+}
+.composer__control-group .model-picker__value {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .composer__control-group:hover,
 .composer__control-group:focus-within {
@@ -7018,6 +7046,7 @@ body {
     flex-direction: column;
     gap: 5px;
   }
+  .composer__footer-start,
   .composer__footer-end {
     width: 100%;
     margin-left: 0;

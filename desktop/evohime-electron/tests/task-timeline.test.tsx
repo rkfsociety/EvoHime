@@ -115,6 +115,43 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('task timeline', () => {
+  it('uses one icon-only send action, keeps Shift+Enter as a newline and sends on Enter', async () => {
+    const view = render(<TaskTimeline connection="connected" events={[]} workspace={String.raw`C:\work\repo`} chatId="chat-1" onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+    const prompt = await screen.findByLabelText('Задача') as HTMLTextAreaElement
+    const send = screen.getByRole('button', { name: 'Запустить задачу' }) as HTMLButtonElement
+    expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+    expect(send.disabled).toBe(true)
+    expect(send.textContent).toBe('')
+    expect(send.querySelector('svg[aria-hidden="true"]')).toBeTruthy()
+    await userEvent.type(prompt, 'Первая строка')
+    await userEvent.keyboard('{Shift>}{Enter}{/Shift}')
+    await userEvent.type(prompt, 'Вторая строка')
+    expect(prompt.value).toBe('Первая строка\nВторая строка')
+    expect(send.disabled).toBe(false)
+    expect(calls.some(call => call.command === 'core.startTask')).toBe(false)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(calls.find(call => call.command === 'core.startTask')?.payload).toMatchObject({prompt:'Первая строка\nВторая строка'}))
+  })
+
+  it('keeps stop available in a personal chat even when another draft is present', async () => {
+    respond = command => command === 'chat.open'
+      ? ok({ id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, createdMs: 1, updatedMs: 1, taskIds: ['task-1'], messages: [] })
+      : ok({ accepted: true })
+    const view = render(<TaskTimeline connection="connected" events={[event('task.started', {prompt:'Первая задача'})]} workspace={null} chatId={PERSONAL_CHAT_ID} onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+    const stop = await screen.findByRole('button', { name: 'Остановить задачу' }) as HTMLButtonElement
+    expect(stop.disabled).toBe(false)
+    expect(stop.textContent).toBe('')
+    expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+    const prompt = screen.getByLabelText('Задача')
+    await userEvent.type(prompt, 'Черновик')
+    expect(screen.getByRole('button', { name: 'Остановить задачу' })).toBe(stop)
+    fireEvent.keyDown(prompt, { key: 'Enter' })
+    expect(calls.some(call => call.command === 'core.startTask' || call.command === 'core.stopTask')).toBe(false)
+    await userEvent.click(stop)
+    await waitFor(() => expect(calls).toContainEqual({ command: 'core.stopTask', payload: { taskId: 'task-1' } }))
+    expect(stop.disabled).toBe(true)
+  })
+
   describe('native ordinary-chat FIFO', () => {
     const chatId = '12345678-1234-4234-8234-123456789abc'
     const first = '12345678-1234-4234-8234-123456789abd'
@@ -150,6 +187,30 @@ describe('task timeline', () => {
       await userEvent.selectOptions(executor, 'antigravity_cli')
       expect((executor as HTMLSelectElement).value).toBe('antigravity_cli')
       expect(calls.some(call => call.command === 'provider.select' || call.command === 'core.startTask')).toBe(false)
+    })
+
+    it('keeps stop for a selected native one-shot route if activity arrives before submission', async () => {
+      const chat=record([])
+      respond=command=>command==='shell.getState'
+        ? ok({connection:'connected',capabilities:['ordinary_chat_turn_queue','ordinary_chat_native_owner_v2']})
+        : command==='chat.open' ? ok(chat) : command==='chat.list' ? ok([]) : ok({selected:workspace,permissionMode:'full',options:[]})
+      window.localStorage.removeItem(`evohime.chat-isolation-mode.${workspace.toLowerCase()}`)
+      const view=render(<TaskTimeline {...props} events={[]}/>)
+      const executor=await screen.findByRole('combobox',{name:'Исполнитель задачи'})
+      const option=await screen.findByRole('option',{name:'Antigravity CLI · Carbon / Medium'}) as HTMLOptionElement
+      await waitFor(()=>expect(option.disabled).toBe(false))
+      await userEvent.selectOptions(executor,'antigravity_cli')
+      view.rerender(<TaskTimeline {...props} events={[history([row(1,'user_message_accepted',first,{content:'Первая задача'}),row(2,'task_started',first,{})])]}/>)
+      const stop=await screen.findByRole('button',{name:'Остановить задачу'})
+      const prompt=screen.getByLabelText('Задача')
+      await userEvent.type(prompt,'Черновик для нового запуска')
+      expect(screen.getByRole('button',{name:'Остановить задачу'})).toBe(stop)
+      expect(screen.queryByRole('button',{name:'Добавить задачу в очередь'})).toBeNull()
+      expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+      fireEvent.keyDown(prompt,{key:'Enter'})
+      expect(calls.some(call=>call.command==='core.startTask'||call.command==='core.stopTask')).toBe(false)
+      await userEvent.click(stop)
+      await waitFor(()=>expect(calls).toContainEqual({command:'core.stopTask',payload:{taskId:first}}))
     })
 
     it('explains the required access mode for a registered project without changing it', async () => {
@@ -290,10 +351,19 @@ describe('task timeline', () => {
         return ok({accepted:true})
       }
       const events=[history([row(1,'user_message_accepted',first,{content:'Первая задача'}),row(2,'task_started',first,{})])]
-      render(<TaskTimeline {...props} events={events}/>)
-      await screen.findByRole('button',{name:'Добавить задачу в очередь'})
-      await userEvent.type(screen.getByLabelText('Задача'),'Вторая задача')
-      await userEvent.click(screen.getByRole('button',{name:'Добавить задачу в очередь'}))
+      const view=render(<TaskTimeline {...props} events={events}/>)
+      const stop=await screen.findByRole('button',{name:'Остановить задачу'})
+      expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+      expect(screen.queryByRole('button',{name:'Добавить задачу в очередь'})).toBeNull()
+      const prompt=screen.getByLabelText('Задача') as HTMLTextAreaElement
+      await userEvent.type(prompt,'Вторая задача')
+      const queue=await screen.findByRole('button',{name:'Добавить задачу в очередь'}) as HTMLButtonElement
+      expect(queue).toBe(stop)
+      expect(queue.disabled).toBe(false)
+      expect(queue.textContent).toBe('')
+      expect(screen.queryByRole('button',{name:'Остановить задачу'})).toBeNull()
+      expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+      await userEvent.click(queue)
       await waitFor(()=>expect(release).toBeDefined())
       const queued=calls.find(call=>call.command==='core.startTask')!.payload as {taskId:string;clientMessageId:string;prompt:string;conversationId:string}
       expect(queued).toMatchObject({conversationId:chatId,prompt:'Вторая задача'})
@@ -302,8 +372,13 @@ describe('task timeline', () => {
       await act(async()=>release?.(ok({accepted:true,queued:true,queueState:'queued'})))
       await waitFor(()=>expect(calls).toContainEqual({command:'chat.appendPrompt',payload:{chatId,taskId:queued.taskId,clientMessageId:queued.clientMessageId,prompt:'Вторая задача'}}))
       expect(await screen.findAllByText('В очереди')).not.toHaveLength(0)
-      await userEvent.click(screen.getByRole('button',{name:'Остановить задачу'}))
+      await waitFor(()=>expect(prompt.value).toBe(''))
+      const updatedStop=await screen.findByRole('button',{name:'Остановить задачу'}) as HTMLButtonElement
+      expect(updatedStop).toBe(stop)
+      expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+      await userEvent.click(updatedStop)
       expect(calls).toContainEqual({command:'core.stopTask',payload:{taskId:first}})
+      expect(updatedStop.disabled).toBe(true)
     })
 
     it('treats an idle initial goal as queued until Core confirms actual execution', async () => {
@@ -366,16 +441,22 @@ describe('task timeline', () => {
       respond=command=>command==='shell.getState'?ok({connection:'connected',capabilities:capability?['ordinary_chat_turn_queue']:[]}):command==='chat.open'?ok(chat):ok({accepted:true})
       const events=[history([row(1,'user_message_accepted',first,{content:'Первая задача'}),row(2,'task_started',first,{})])]
       const result=render(<TaskTimeline {...props} events={events}/>)
-      await screen.findByRole('button',{name:'Остановить задачу'})
+      const oldStop=await screen.findByRole('button',{name:'Остановить задачу'})
+      await userEvent.type(screen.getByLabelText('Задача'),'Черновик без поддержки очереди')
+      expect(screen.getByRole('button',{name:'Остановить задачу'})).toBe(oldStop)
       expect(screen.queryByRole('button',{name:'Добавить задачу в очередь'})).toBeNull()
       result.unmount();capability=true
-      render(<TaskTimeline {...props} events={events}/>)
-      const queue=await screen.findByRole('button',{name:'Добавить задачу в очередь'})
-      expect(screen.getByRole('button',{name:'Прикрепить файлы'}).hasAttribute('disabled')).toBe(true)
+      const view=render(<TaskTimeline {...props} events={events}/>)
+      const stop=await screen.findByRole('button',{name:'Остановить задачу'})
+      await waitFor(()=>expect(screen.getByRole('button',{name:'Прикрепить файлы'}).hasAttribute('disabled')).toBe(true))
       expect(screen.getByRole('button',{name:'Режим цели'}).hasAttribute('disabled')).toBe(true)
-      await userEvent.type(screen.getByLabelText('Задача'),'/goal обойти очередь')
-      expect(queue.hasAttribute('disabled')).toBe(true)
-      expect(calls.some(call=>call.command==='core.createGoal')).toBe(false)
+      const prompt=screen.getByLabelText('Задача')
+      await userEvent.type(prompt,'/goal обойти очередь')
+      expect(screen.getByRole('button',{name:'Остановить задачу'})).toBe(stop)
+      expect(screen.queryByRole('button',{name:'Добавить задачу в очередь'})).toBeNull()
+      expect(view.container.querySelectorAll('.composer__tool--send')).toHaveLength(1)
+      fireEvent.keyDown(prompt,{key:'Enter'})
+      expect(calls.some(call=>call.command==='core.createGoal'||call.command==='core.startTask'||call.command==='core.stopTask')).toBe(false)
     })
   })
 
