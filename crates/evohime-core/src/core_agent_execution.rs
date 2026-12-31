@@ -12366,9 +12366,9 @@ impl ToolAgent {
                         let novel = evidence_ledger.observe(&call.name, &data);
                         crate::agent_evidence::observation_confirms_progress(&call.name, novel)
                     };
-                    // Novel read ranges and bounded catalog navigation share
-                    // the existing capped idle credit pool, once per round.
-                    // Navigation does not establish confirmed workspace evidence.
+                    // Novel read ranges share the capped idle credit pool.
+                    // Catalog navigation can help only during a goal's initial
+                    // pre-mutation phase; it never confirms workspace evidence.
                     if confirms
                         && !mutation_done
                         && research_handoff_slot.is_some()
@@ -12383,7 +12383,10 @@ impl ToolAgent {
                             )
                             .await;
                     }
-                    if (discovery
+                    let goal_initial_discovery = discovery
+                        && (has_active_goal || created_goal_id_in_run.is_some())
+                        && !mutation_done;
+                    if (goal_initial_discovery
                         || crate::agent_evidence::observation_earns_research_credit(
                             &call.name, confirms,
                         ))

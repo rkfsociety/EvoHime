@@ -90,7 +90,19 @@ describe('responsive shell layout contract', () => {
   it('keeps the compact composer hierarchy and places empty-chat suggestions below it', () => {
     expect(taskTimeline).toContain('suggestionsPlacement="after-composer"')
     expect(taskTimeline).toContain('className="composer__tools"')
-    expect(taskTimeline).toContain('className="composer__tool composer__tool--send"')
+    // The primary action occupies one stable square slot, regardless of state.
+    const tools = taskTimeline.match(/<div className="composer__tools"[^>]*>([\s\S]*?)\n\s*<\/div>/)?.[1] ?? ''
+    expect(tools.match(/\bcomposer__tool--send\b/g)).toHaveLength(1)
+    const action = tools.match(/<span className="composer__send-wrap"[^>]*>\s*<button\b([\s\S]*?)<\/button>\s*<\/span>/)?.[1] ?? ''
+    expect(action).toContain("className={`composer__tool composer__tool--send${composerStops ? ' composer__tool--stop' : ''}`}")
+    expect(action).toContain('aria-label={composerActionLabel}')
+    expect(action).toContain('title={composerActionHint}')
+    expect(action).toContain("<UiIcon name={composerStops ? 'stop' : 'arrow-up'}")
+    expect(action).not.toContain('<span')
+    const actionStyle = interfaceFinish.match(/^\.composer__send-wrap \.composer__tool\.composer__tool--send \{([^}]*)\}/m)?.[1] ?? ''
+    for (const declaration of ['display: inline-grid;', 'place-items: center;', 'flex: 0 0 38px;', 'width: 38px;', 'height: 38px;', 'padding: 0;']) {
+      expect(actionStyle).toContain(declaration)
+    }
     expect(taskTimeline).toContain('composer__footer-start composer__settings-left')
     expect(taskTimeline).toContain('className="composer__footer-end"')
     expect(taskTimeline).not.toContain('className="composer__control-label"')
@@ -143,13 +155,24 @@ describe('responsive shell layout contract', () => {
 
   it('compacts all composer settings using the measured editor width when context is open', () => {
     expect(interfaceFinish).toContain('.composer__inner { container: composer-editor / inline-size; }')
-    expect(interfaceFinish).toContain('@container composer-editor (min-width:500px) and (max-width:980px)')
-    expect(interfaceFinish).toContain('.composer__footer { flex-direction:row; flex-wrap:nowrap;')
+    const compact = interfaceFinish.match(/^@container composer-editor \(min-width:640px\) and \(max-width:980px\) \{([\s\S]*?)^\}/m)?.[1] ?? ''
+    const narrow = interfaceFinish.match(/^@container composer-editor \(width < 640px\) \{([\s\S]*?)^\}/m)?.[1] ?? ''
+    expect(compact).toContain('.composer__footer { flex-direction:row; flex-wrap:nowrap;')
     for (const group of ['provider','model','effort','access','isolation']) {
       expect(taskTimeline).toContain(`composer__control-group--${group}`)
     }
-    expect(interfaceFinish).toContain('.composer__control-group--model { flex:1 1 0; min-width:64px; }')
-    expect(interfaceFinish).toContain('.composer__control-group--effort .thinking-effort-picker__button > span:first-child { display:none; }')
+    expect(compact).toContain('.composer__control-group--model { flex:1 1 0; min-width:64px; }')
+    expect(compact).toContain('.composer__control-group--effort .thinking-effort-picker__button > span:first-child { display:none; }')
+    // Below 640px of measured editor width both settings groups reflow;
+    // the desktop viewport is irrelevant when the context rail is open.
+    expect(narrow).toContain('.composer__footer { flex-direction: column; align-items: stretch;')
+    const settingsGrid = narrow.match(/\.composer__footer-start,\s*\.composer__footer-end \{([^}]*)\}/)?.[1] ?? ''
+    for (const declaration of ['display: grid;', 'grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));', 'width: 100%;', 'min-width: 0;']) {
+      expect(settingsGrid).toContain(declaration)
+    }
+    expect(narrow).toMatch(/\.composer__control-group \{[^}]*min-width: 0;[^}]*height: auto;/)
+    expect(narrow).toMatch(/\.composer__control-group select \{[^}]*max-width: 100%;[^}]*min-width: 0;/)
+    expect(narrow).toMatch(/\.composer__control-group \.model-picker__value,[\s\S]*?\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/)
   })
 
   it('gives the model catalogue an opaque fixed surface and confines scrolling to the list', () => {
