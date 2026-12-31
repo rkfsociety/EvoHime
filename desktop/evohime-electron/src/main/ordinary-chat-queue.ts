@@ -82,7 +82,7 @@ export function parseOrdinaryQueueLease(value:unknown,now=Date.now(),contextData
     if(createHash('sha256').update(JSON.stringify(Object.fromEntries(ordered.map(k=>[k,scope[k]]))),'utf8').digest('hex')!==x.native_scope_digest)return null
   }else if(scope||x.native_scope!==undefined||x.native_scope_digest!==undefined||x.native_confirmation_id!==undefined)return null
   if (privateContext && (typeof x.workspace_path!=='string'||!privateNativeChatContextMatches(x.chat_id,x.workspace_path,contextDataRoot))) return null
-  return { ...x, ...(privateContext?{authority_context_kind:'private_ordinary_chat' as const}:{authority_context_kind:'registered_project' as const}) } as unknown as Lease
+  return { ...x, ...(privateContext?{authority_context_kind:'private_ordinary_chat' as const}:{}) } as unknown as Lease
 }
 /** Compare only the exact frozen message bound by Core's private owner lease.
  * A local preview with different content cannot authorize dispatch. */

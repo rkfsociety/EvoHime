@@ -1024,6 +1024,14 @@ pub(super) async fn probe() -> AntigravityProbeStatus {
     status
 }
 
+// Keep the directory and its named ancestors pinned during private context
+// creation and identity capture. Reparse points are rejected by both opens.
+pub(super) fn pin_private_directory(path: &Path) -> Result<Vec<OwnedHandle>> {
+    let mut guards = pin_ancestor_names(path)?;
+    guards.push(pin_directory(path)?);
+    Ok(guards)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,12 +1122,4 @@ mod tests {
         assert_eq!(bounded_read_len(10_000, MAX_BYTES), Ok(1));
         assert_eq!(bounded_read_len(1, MAX_BYTES + 1), Err(Error::OutputLimit));
     }
-}
-
-// Keep the directory and its named ancestors pinned during private context
-// creation and identity capture. Reparse points are rejected by both opens.
-pub(super) fn pin_private_directory(path: &Path) -> Result<Vec<OwnedHandle>> {
-    let mut guards = pin_ancestor_names(path)?;
-    guards.push(pin_directory(path)?);
-    Ok(guards)
 }

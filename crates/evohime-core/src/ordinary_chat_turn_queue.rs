@@ -130,6 +130,16 @@ fn private_chat_directory(base: &Path, chat_id: &str, create: bool) -> Option<(P
         return None;
     }
     let canonical_base = base.canonicalize().ok()?;
+    // A trusted Windows data path can use an ordinary alias (case or 8.3
+    // spelling). All original names are pinned and reparse points rejected
+    // above; compare the pinned directory object, not textual spelling.
+    #[cfg(windows)]
+    if crate::hive_project_specialists::native_directory_identity(base).ok()?
+        != crate::hive_project_specialists::native_directory_identity(&canonical_base).ok()?
+    {
+        return None;
+    }
+    #[cfg(not(windows))]
     if private_path_spelling(base)? != private_path_spelling(&canonical_base)? {
         return None;
     }
@@ -146,7 +156,9 @@ fn private_chat_directory(base: &Path, chat_id: &str, create: bool) -> Option<(P
     if !plain_private_directory(parent) {
         return None;
     }
-    if parent.canonicalize().ok()? != canonical_base.join("ordinary-chat-contexts") {
+    if private_path_spelling(&parent.canonicalize().ok()?)?
+        != private_path_spelling(&canonical_base.join("ordinary-chat-contexts"))?
+    {
         return None;
     }
     if create {
@@ -169,7 +181,9 @@ fn private_chat_directory(base: &Path, chat_id: &str, create: bool) -> Option<(P
         return None;
     }
     let canonical = root.canonicalize().ok()?;
-    if canonical != canonical_base.join("ordinary-chat-contexts").join(chat_id) {
+    if private_path_spelling(&canonical)?
+        != private_path_spelling(&canonical_base.join("ordinary-chat-contexts").join(chat_id))?
+    {
         return None;
     }
     let identity = crate::hive_project_specialists::native_directory_identity(&root).ok()?;
@@ -2605,7 +2619,8 @@ mod tests {
     fn private_chat_context_expiry_is_durable_and_cannot_be_renewed_after_expiration() {
         let dir = tempfile::tempdir().unwrap();
         let db = Connection::open_in_memory().unwrap();
-        let base = dir.path();
+        let canonical_base = dir.path().canonicalize().unwrap();
+        let base = canonical_base.as_path();
         let chat_id = "11111111-1111-4111-8111-111111111111";
         let first = ensure_private_chat_context_under(&db, base, chat_id, 10).unwrap();
         let (expires_at, revision, digest): (i64, i64, String) = db
@@ -2669,9 +2684,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
         let chat_id = "11111111-1111-4111-8111-111111111111";
-        let context =
-            ensure_private_chat_context_under(db.connection(), dir.path(), chat_id, current_time())
-                .unwrap();
+        let canonical_base = dir.path().canonicalize().unwrap();
+        let context = ensure_private_chat_context_under(
+            db.connection(),
+            &canonical_base,
+            chat_id,
+            current_time(),
+        )
+        .unwrap();
         let AuthorityContext::PrivateOrdinaryChat {
             revision,
             context_digest,
@@ -2680,7 +2700,7 @@ mod tests {
         else {
             panic!("private context expected");
         };
-        let root = private_chat_context_path_under(dir.path(), chat_id).unwrap();
+        let root = private_chat_context_path_under(&canonical_base, chat_id).unwrap();
         let mut t = turn("replacement");
         t.conversation_id = chat_id.into();
         t.workspace_path = root.to_str().unwrap().into();
@@ -2689,13 +2709,13 @@ mod tests {
         t.project_version = *revision;
         t.identity_digest = context_digest.clone();
         t.authority_context = context.clone();
-        assert!(same_project_under(&db, &t, dir.path()));
+        assert!(same_project_under(&db, &t, &canonical_base));
         std::fs::rename(&root, root.with_extension("old")).unwrap();
         std::fs::create_dir(&root).unwrap();
-        assert!(!same_project_under(&db, &t, dir.path()));
+        assert!(!same_project_under(&db, &t, &canonical_base));
         assert!(ensure_private_chat_context_under(
             db.connection(),
-            dir.path(),
+            &canonical_base,
             chat_id,
             current_time()
         )
@@ -2721,7 +2741,7 @@ mod tests {
     fn private_chat_authority_recovers_only_for_its_exact_active_context() {
         let dir = tempfile::tempdir().unwrap();
         let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
-        let context_root = dir.path().join("private-contexts");
+        let context_root = dir.path().canonicalize().unwrap().join("private-contexts");
         std::fs::create_dir(&context_root).unwrap();
         let chat_id = "11111111-1111-4111-8111-111111111111";
         let context = ensure_private_chat_context_under(

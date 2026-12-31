@@ -231,6 +231,14 @@ pub(crate) async fn probe_antigravity() -> AntigravityProbeStatus {
     }
 }
 
+/// Pin a plain local directory and its ancestors while checking private context.
+#[cfg(windows)]
+pub(crate) fn pin_private_directory(
+    path: &std::path::Path,
+) -> Option<Vec<std::os::windows::io::OwnedHandle>> {
+    windows_owner::pin_private_directory(path).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,12 +335,4 @@ mod tests {
         assert!(!login_status_command_supported("2.0.0"));
         assert!(!login_status_command_supported("unknown"));
     }
-}
-
-/// Pin a plain local directory and its ancestors while checking private context.
-#[cfg(windows)]
-pub(crate) fn pin_private_directory(
-    path: &std::path::Path,
-) -> Option<Vec<std::os::windows::io::OwnedHandle>> {
-    windows_owner::pin_private_directory(path).ok()
 }

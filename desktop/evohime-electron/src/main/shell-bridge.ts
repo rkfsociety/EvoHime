@@ -772,7 +772,7 @@ function dispatch(
       if (privateChatContextId) {
         workspacePath = ensurePrivateNativeChatContext(privateChatContextId)
         if (!workspacePath) return failure('workspace-unavailable','Не удалось проверить приватный контекст чата.')
-        if (workspaces.permissionMode(null) !== 'full') return failure('permission-denied','Antigravity CLI требует режим доступа «Полный» для безпроектного чата.')
+        if (workspaces.permissionMode(null) !== 'full') return failure('invalid-payload','Antigravity CLI требует режим доступа «Полный» для безпроектного чата.')
       }
       const effectiveRouteHint = conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (preferredRouteHint ?? '')
       // Only a previously confirmed native project configuration is eligible.
