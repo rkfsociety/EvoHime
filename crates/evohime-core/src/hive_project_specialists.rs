@@ -396,7 +396,15 @@ fn route_support(route: &ResolvedModelConfig) -> Result<(), &'static str> {
         return Err("specialist_backend_or_route_unavailable");
     }
     if route.reasoning_effort.as_deref().is_some_and(|effort| {
-        route.route.provider.as_deref() != Some("openai_responses") || effort == "off"
+        let provider = route
+            .route
+            .provider
+            .as_deref()
+            .and_then(evohime_model_gateway::providers::ProviderKind::parse);
+        let effort = evohime_model_gateway::ReasoningEffort::from_str_opt(effort);
+        !provider.zip(effort).is_some_and(|(provider, effort)| {
+            crate::core_agent::specialist_reasoning_effort_supported(provider, &route.model, effort)
+        })
     }) {
         return Err("specialist_reasoning_unavailable");
     }
@@ -1608,6 +1616,8 @@ mod tests {
         );
         let mut reasoning = configured.clone();
         reasoning.reasoning_effort = Some("medium".into());
+        assert_eq!(route_support(&reasoning), Ok(()));
+        reasoning.reasoning_effort = Some("xhigh".into());
         assert_eq!(
             route_support(&reasoning),
             Err("specialist_reasoning_unavailable")
@@ -1725,18 +1735,12 @@ mod tests {
             validate_policy(&wrong_effort_pin, &configured),
             Err("specialist_model_or_effort_not_configured")
         );
-        let mut wrong_effort_settings = settings;
-        wrong_effort_settings.hive_reasoning_effort = Some("medium".into());
-        let wrong_effort = configured_routes(&wrong_effort_settings, Some(&gateway));
-        assert_eq!(wrong_effort.len(), 1);
-        assert_eq!(
-            validate_policy(&exact, &wrong_effort),
-            Err("specialist_reasoning_unavailable")
-        );
-        assert_eq!(
-            route_choices(wrong_effort)[0].unsupported_reason,
-            Some("specialist_reasoning_unavailable")
-        );
+        let mut effort_settings = settings;
+        effort_settings.hive_reasoning_effort = Some("medium".into());
+        let configured_effort = configured_routes(&effort_settings, Some(&gateway));
+        assert_eq!(configured_effort.len(), 1);
+        assert_eq!(validate_policy(&exact, &configured_effort), Ok(()));
+        assert!(route_choices(configured_effort)[0].selectable);
     }
 
     #[tokio::test]

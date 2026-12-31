@@ -287,9 +287,9 @@ impl ConversationExecutionContext {
     /// The caller must first admit the exact specialist using the canonical
     /// project/member revisions. This helper grants no authority, and it
     /// never reads or changes the live gateway or model settings.
-    /// Explicit effort is accepted only where the current adapter can send it
-    /// without its compatibility retry stripping the parameter. Default effort
-    /// remains the fixed configuration of the captured gateway.
+    /// Explicit effort is accepted only on adapters with strict single-attempt
+    /// specialist budgets: compatibility resends cannot strip the parameter.
+    /// No unsupported model effort normalization is permitted.
     pub fn with_hive_specialist_execution(
         mut self,
         gateway: Arc<ModelGateway>,
@@ -314,10 +314,9 @@ impl ConversationExecutionContext {
             ));
         }
         if effort.is_some_and(|effort| {
-            gateway.route_provider_kind(route).ok()
-                != Some(evohime_model_gateway::providers::ProviderKind::OpenAIResponses)
-                || effort == evohime_model_gateway::ReasoningEffort::Off
-                || effort.for_model(model) != effort
+            !gateway.route_provider_kind(route).is_ok_and(|provider| {
+                specialist_reasoning_effort_supported(provider, model, effort)
+            })
         }) {
             return Err(AgentRunError::Internal(
                 "hive_specialist_effort_unavailable".into(),
@@ -332,6 +331,22 @@ impl ConversationExecutionContext {
         });
         Ok(self)
     }
+}
+
+/// Determines whether a specialist can request the exact configured effort
+/// without changing model routing or using compatibility resends. The admitted
+/// assignment always uses a strict single-attempt bounded request.
+pub(crate) fn specialist_reasoning_effort_supported(
+    provider: evohime_model_gateway::providers::ProviderKind,
+    model: &str,
+    effort: evohime_model_gateway::ReasoningEffort,
+) -> bool {
+    use evohime_model_gateway::providers::ProviderKind;
+    matches!(
+        provider,
+        ProviderKind::LiteRouter | ProviderKind::OpenAICompatible | ProviderKind::OpenAIResponses
+    ) && effort != evohime_model_gateway::ReasoningEffort::Off
+        && effort.for_model(model) == effort
 }
 
 /// A positive publication receipt from the authorized Git tool, not from model text.
@@ -2177,6 +2192,40 @@ mod hive_specialist_pin_tests {
         assert_eq!(last.options.max_output_bytes, Some(50));
         assert!(last.complete(51).is_err());
         assert!(budget.reserve(None, None).is_err());
+    }
+
+    #[test]
+    fn compatible_deepseek_specialist_accepts_high_effort_under_strict_budget() {
+        use evohime_model_gateway::{ModelGatewayConfig, ModelRouteConfig, ReasoningEffort};
+        let configured = ModelGatewayConfig {
+            default_route: "hive".into(),
+            routes: [(
+                "hive".into(),
+                ModelRouteConfig::openai_compatible(
+                    "synthetic-no-network",
+                    "https://example.invalid/v1",
+                    "deepseek-flash",
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let captured = Arc::new(ModelGateway::from_config(&configured).unwrap());
+        let context = child()
+            .with_hive_specialist_execution(
+                captured,
+                "hive",
+                "deepseek-flash",
+                Some(ReasoningEffort::High),
+            )
+            .unwrap();
+        let pin = context.hive_specialist_execution.unwrap();
+        assert_eq!(pin.effort, Some(ReasoningEffort::High));
+        let budget = SpecialistModelBudget::new(1, 120);
+        let permit = budget.reserve(pin.effort, None).unwrap();
+        assert!(permit.options.strict_single_attempt);
+        assert_eq!(permit.options.max_retries, Some(0));
+        assert_eq!(permit.options.reasoning_effort, Some(ReasoningEffort::High));
     }
 
     #[test]

@@ -1990,6 +1990,11 @@ impl ToolAgent {
                 .ok_or_else(|| ToolError::Execution("hive_direct_admission_unavailable".into()))?,
         };
         let child_file_gate = Arc::new(HiveChildPulseGate::new());
+        if let Some(project_id) = project_id.filter(|_| {
+            evohime_hive_contract::control::scoped_visual_task_id_fits_projection(&child_task_id)
+        }) {
+            child_file_gate.bind(project_id, &child_task_id, &role);
+        }
         let agent = Self {
             gateway: Arc::clone(&self.gateway),
             gateway_slot: self.gateway_slot.clone(),
@@ -2118,46 +2123,6 @@ impl ToolAgent {
             .as_ref()
             .and_then(|pin| pin.assignment.as_ref())
             .map(|context| context.reservation.clone());
-        if let (Some(ledger), Some(journal)) = (specialist_ledger.as_ref(), self.journal.as_ref()) {
-            let mut database = journal.database().lock().await;
-            if cancellation.is_cancelled() {
-                specialist_storage::finish_assignment(
-                    database.connection_mut(),
-                    ledger,
-                    specialist_storage::AssignmentTerminal::Cancelled,
-                    crate::task_memory::now_millis() as i64,
-                )
-                .map_err(|_| ToolError::Execution("hive_specialist_receipt_unavailable".into()))?;
-                return Err(ToolError::Execution(
-                    "hive_direct_admission_cancelled".into(),
-                ));
-            }
-            if specialist_storage::mark_assignment_running(
-                database.connection_mut(),
-                ledger,
-                crate::task_memory::now_millis() as i64,
-            )
-            .is_err()
-            {
-                let _ = specialist_storage::finish_assignment(
-                    database.connection_mut(),
-                    ledger,
-                    specialist_storage::AssignmentTerminal::Failed,
-                    crate::task_memory::now_millis() as i64,
-                );
-                return Err(ToolError::Execution(
-                    "hive_specialist_assignment_conflict".into(),
-                ));
-            }
-            // After durable running, an abruptly dropped outer future is
-            // unknown, not proof of child quiescence. Release these process
-            // claims only on explicit confirmed return/drain below.
-            if let Some(manual) = specialist.as_mut() {
-                manual.retain_unknown();
-            }
-            reservation.retain_unknown();
-        }
-        reservation.mark_started();
         write_model_trace(
             "hive.agent_session",
             serde_json::json!({
@@ -2170,19 +2135,6 @@ impl ToolAgent {
                 "specialist_assignment_id": specialist_assignment.as_ref().map(|pin| &pin.assignment_id),
             }),
         );
-        // Keep the reservation alive until this child future completes or is
-        // dropped. No provider/OS quiescence is inferred from the slot count.
-        let child_started_at = std::time::Instant::now();
-        self.record_child_workflow_projection(
-            parent_task_id,
-            &child_task_id,
-            project_id,
-            &role,
-            &display_name,
-            ("running", child_started_at, None),
-        )
-        .await;
-
         let tool_guidance = if read_only || scoped_boundary.is_some() {
             ""
         } else {
@@ -2215,6 +2167,7 @@ impl ToolAgent {
         }
 
         let run_cancel = cancellation.child_token();
+        let pre_dispatch_at = std::time::Instant::now();
         if run_cancel.is_cancelled() {
             self.record_child_workflow_projection(
                 parent_task_id,
@@ -2222,7 +2175,7 @@ impl ToolAgent {
                 project_id,
                 &role,
                 &display_name,
-                ("cancelled", child_started_at, None),
+                ("cancelled", pre_dispatch_at, None),
             )
             .await;
             if let (Some(assignment), Some(ledger), Some(journal)) = (
@@ -2238,10 +2191,9 @@ impl ToolAgent {
                         manual.release_confirmed();
                     }
                     reservation.release_confirmed();
-                    specialist_storage::finish_assignment(
+                    specialist_storage::cancel_reserved_assignment(
                         database.connection_mut(),
                         ledger,
-                        specialist_storage::AssignmentTerminal::Cancelled,
                         crate::task_memory::now_millis() as i64,
                     )
                     .map_err(|_| {
@@ -2271,19 +2223,6 @@ impl ToolAgent {
                 "hive_delegate_agent was cancelled before execution".into(),
             ));
         }
-        // Each child has its own binding; visualization is best-effort and
-        // must never delay admission or grant additional tool permissions.
-        if let Some(project_id) = project_id.filter(|_| {
-            evohime_hive_contract::control::scoped_visual_task_id_fits_projection(&child_task_id)
-        }) {
-            child_file_gate.bind(project_id, &child_task_id, &role);
-            notify_hive_visual_pulse(HiveVisualPulse::Dispatch {
-                project_id: project_id.to_owned(),
-                task_id: child_task_id.clone(),
-                role: role.clone(),
-                topic: display_name.clone(),
-            });
-        }
 
         let commit_head_before = if role == "releaser" {
             git_head(&context.workspace_root)
@@ -2292,6 +2231,73 @@ impl ToolAgent {
         };
 
         let session_prompt = child_prompt.clone();
+        if let (Some(ledger), Some(journal)) = (specialist_ledger.as_ref(), self.journal.as_ref()) {
+            let mut database = journal.database().lock().await;
+            if cancellation.is_cancelled() {
+                specialist_storage::cancel_reserved_assignment(
+                    database.connection_mut(),
+                    ledger,
+                    crate::task_memory::now_millis() as i64,
+                )
+                .map_err(|_| ToolError::Execution("hive_specialist_receipt_unavailable".into()))?;
+                if let Some(manual) = specialist.as_mut() {
+                    manual.release_confirmed();
+                }
+                reservation.release_confirmed();
+                return Err(ToolError::Execution(
+                    "hive_direct_admission_cancelled".into(),
+                ));
+            }
+            if specialist_storage::mark_assignment_running(
+                database.connection_mut(),
+                ledger,
+                crate::task_memory::now_millis() as i64,
+            )
+            .is_err()
+            {
+                let _ = specialist_storage::fail_reserved_assignment(
+                    database.connection_mut(),
+                    ledger,
+                    crate::task_memory::now_millis() as i64,
+                );
+                return Err(ToolError::Execution(
+                    "hive_specialist_assignment_conflict".into(),
+                ));
+            }
+            // After durable running, an abruptly dropped outer future is
+            // unknown, not proof of child quiescence. Release these process
+            // claims only on explicit confirmed return/drain below.
+            if let Some(manual) = specialist.as_mut() {
+                manual.retain_unknown();
+            }
+            reservation.retain_unknown();
+        }
+        // The durable transition is the dispatch boundary. Its projection and
+        // visual signal follow the commit, while the file gate is already
+        // bound before the child future can be polled.
+        let child_started_at = std::time::Instant::now();
+        self.record_child_workflow_projection(
+            parent_task_id,
+            &child_task_id,
+            project_id,
+            &role,
+            &display_name,
+            ("running", child_started_at, None),
+        )
+        .await;
+        // Each child has its own binding; visualization is best-effort and
+        // must never delay admission or grant additional tool permissions.
+        if let Some(project_id) = project_id.filter(|_| {
+            evohime_hive_contract::control::scoped_visual_task_id_fits_projection(&child_task_id)
+        }) {
+            notify_hive_visual_pulse(HiveVisualPulse::Dispatch {
+                project_id: project_id.to_owned(),
+                task_id: child_task_id.clone(),
+                role: role.clone(),
+                topic: display_name.clone(),
+            });
+        }
+        reservation.mark_started();
         let mut run = Box::pin(agent.run_once_with_cancellation(
             child_task_id.clone(),
             child_prompt,

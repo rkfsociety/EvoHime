@@ -199,6 +199,38 @@ fn choose(
     Err(ToolError::Execution("hive_specialist_busy".into()))
 }
 
+fn pre_dispatch_assignment_is_orphaned(
+    assignment: &storage::AssignmentRecord,
+) -> Result<bool, ToolError> {
+    if assignment.state != storage::AssignmentState::Reserved {
+        return Ok(false);
+    }
+    if assignment.reservation.owner_generation != SPECIALIST_OWNER_GENERATION.as_str() {
+        // Core has no authoritative cross-process singleton witness here.
+        // A different generation alone cannot prove its owner stopped.
+        return Ok(false);
+    }
+    let key = (
+        assignment.reservation.project_id.clone(),
+        assignment.reservation.specialist_id.clone(),
+    );
+    let active = ACTIVE_SPECIALISTS.lock().map_err(|_| unavailable())?;
+    Ok(!active.contains(&key))
+}
+
+fn release_orphaned_pre_dispatch_assignment(
+    connection: &mut rusqlite::Connection,
+    assignment: &storage::AssignmentRecord,
+    now_ms: i64,
+) -> Result<(), ToolError> {
+    if !pre_dispatch_assignment_is_orphaned(assignment)? {
+        return Err(unavailable());
+    }
+    storage::fail_reserved_assignment(connection, &assignment.reservation, now_ms)
+        .map_err(|_| unavailable())?;
+    Ok(())
+}
+
 pub(super) struct ManualSpecialistSelection {
     pub(super) specialist: Option<ManualSpecialist>,
     pub(super) matching_role: bool,
@@ -396,6 +428,18 @@ fn render_ordered_specialist_guidance(
     )
 }
 
+fn attach_specialist_execution_pin(
+    context: ConversationExecutionContext,
+    gateway: Arc<evohime_model_gateway::ModelGateway>,
+    route: &str,
+    model: &str,
+    effort: Option<evohime_model_gateway::ReasoningEffort>,
+) -> Result<ConversationExecutionContext, ToolError> {
+    context
+        .with_hive_specialist_execution(gateway, route, model, effort)
+        .map_err(|_| ToolError::Execution("hive_specialist_execution_pin_unavailable".into()))
+}
+
 pub(super) struct ManualSpecialist {
     member: CanonicalSpecialist,
     reservation: SpecialistReservation,
@@ -585,16 +629,13 @@ impl ManualSpecialist {
         // uses its separately validated configured route. Bind the child to
         // the route recorded in the signed assignment tuple in either case.
         context.preferred_route_hint = Some(self.selected.route.route_ref.clone());
-        let mut context = context
-            .with_hive_specialist_execution(
-                Arc::clone(&self.gateway),
-                &self.selected.route.route_ref,
-                &self.selected.model,
-                effort,
-            )
-            .map_err(|_| {
-                ToolError::Execution("hive_specialist_execution_pin_unavailable".into())
-            })?;
+        let mut context = attach_specialist_execution_pin(
+            context,
+            Arc::clone(&self.gateway),
+            &self.selected.route.route_ref,
+            &self.selected.model,
+            effort,
+        )?;
         let instruction = render_ordered_specialist_guidance(
             &registered_guidance,
             &membership.profile_id,
@@ -653,10 +694,9 @@ impl ManualSpecialist {
             // No model or tool was started. If the journal cannot commit the
             // metadata, close only a known pre-dispatch failure. A failed
             // ledger transition remains sticky and cannot be replayed.
-            let _ = storage::finish_assignment(
+            let _ = storage::fail_reserved_assignment(
                 database.connection_mut(),
                 &reservation,
-                storage::AssignmentTerminal::Failed,
                 crate::task_memory::now_millis() as i64,
             );
             return Err(unavailable());
@@ -820,7 +860,7 @@ impl ToolAgent {
         };
         let digest = crate::hive_project_specialists::project_binding_digest(project)
             .map_err(|_| unavailable())?;
-        let database = journal.database().lock().await;
+        let mut database = journal.database().lock().await;
         let transaction = database
             .connection()
             .unchecked_transaction()
@@ -837,25 +877,46 @@ impl ToolAgent {
         });
         let mut available = Vec::new();
         let mut blocked = false;
+        let mut stale_reserved = Vec::new();
         for member in members {
             let membership = &member.membership;
-            if membership.state == MembershipState::Active
-                && membership.role_slug == role
-                && storage::assignment_status_for_specialist(
-                    &transaction,
-                    &membership.project_id,
-                    &membership.project_binding_digest,
-                    &membership.specialist_id,
-                )
-                .map_err(|_| unavailable())?
-                .is_some()
-            {
-                blocked = true;
+            let assignment =
+                if membership.state == MembershipState::Active && membership.role_slug == role {
+                    storage::assignment_status_for_specialist(
+                        &transaction,
+                        &membership.project_id,
+                        &membership.project_binding_digest,
+                        &membership.specialist_id,
+                    )
+                    .map_err(|_| unavailable())?
+                } else {
+                    None
+                };
+            if let Some(assignment) = assignment {
+                if pre_dispatch_assignment_is_orphaned(&assignment)? {
+                    // Reserved means mark_assignment_running never committed.
+                    // An absent lease in this Core proves its pre-dispatch
+                    // future unwound. Foreign generations remain fenced because
+                    // Core has no cross-process singleton proof here.
+                    // fail_reserved_assignment rechecks exact identity and
+                    // Reserved state in a write transaction.
+                    stale_reserved.push(assignment);
+                    available.push(member);
+                } else {
+                    blocked = true;
+                }
             } else {
                 available.push(member);
             }
         }
         transaction.commit().map_err(|_| unavailable())?;
+        for assignment in &stale_reserved {
+            release_orphaned_pre_dispatch_assignment(
+                database.connection_mut(),
+                assignment,
+                crate::task_memory::now_millis() as i64,
+            )?;
+        }
         let Some((member, reservation)) = choose(available, role)? else {
             if blocked {
                 return Err(ToolError::Execution(
@@ -1087,6 +1148,25 @@ mod tests {
         (directory, database)
     }
 
+    fn pin_gateway(model: &str) -> Arc<evohime_model_gateway::ModelGateway> {
+        Arc::new(
+            evohime_model_gateway::ModelGateway::from_routes(
+                "hive",
+                [(
+                    "hive".to_owned(),
+                    Arc::new(
+                        evohime_model_gateway::providers::mock::MockProvider::with_tool_call_sequence(
+                            model,
+                            Vec::new(),
+                        ),
+                    ) as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+                )]
+                .into(),
+            )
+            .expect("exact test route"),
+        )
+    }
+
     #[test]
     fn inherited_route_defaults_keep_the_exact_fallback_route_and_model() {
         use evohime_hive_contract::project_specialists::{ModelSelection, ReasoningPolicy};
@@ -1204,6 +1284,266 @@ mod tests {
             "z-high"
         );
         drop(second_lease);
+    }
+
+    #[test]
+    fn execution_pin_refusal_drops_same_process_lease_before_retry() {
+        let (_directory, mut database) = database();
+        let connection = database.connection_mut();
+        insert(connection, "project-pin-refusal", "specialist", 1, true);
+        let digest = crate::sha256_hex(b"project-pin-refusal");
+        let load = || roster(connection, "project-pin-refusal", &digest).unwrap();
+
+        let (selected, lease) = choose(load(), "reviewer").unwrap().unwrap();
+        assert_eq!(selected.agent.id, "specialist");
+        let workspace = tempfile::tempdir().unwrap();
+        let context = ConversationExecutionContext {
+            dispatch_traffic_scope:
+                evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive,
+            preferred_route_hint: Some("hive".into()),
+            hive_project_id: Some("project-pin-refusal".into()),
+            hive_project_root: Some(workspace.path().to_path_buf()),
+            child_role: Some("reviewer".into()),
+            agent_depth: 1,
+            ..Default::default()
+        };
+        let pin_result = attach_specialist_execution_pin(
+            context,
+            pin_gateway("actual-model"),
+            "hive",
+            "different-model",
+            None,
+        );
+        assert!(matches!(
+            pin_result,
+            Err(ToolError::Execution(code))
+                if code == "hive_specialist_execution_pin_unavailable"
+        ));
+        assert!(storage::assignment_status_for_specialist(
+            connection,
+            "project-pin-refusal",
+            &digest,
+            "specialist",
+        )
+        .unwrap()
+        .is_none());
+        assert!(choose(load(), "reviewer").is_err());
+
+        drop(lease);
+        let (retried, retry_lease) = choose(load(), "reviewer").unwrap().unwrap();
+        assert_eq!(retried.agent.id, "specialist");
+        assert!(storage::assignment_status_for_specialist(
+            connection,
+            "project-pin-refusal",
+            &digest,
+            "specialist",
+        )
+        .unwrap()
+        .is_none());
+        drop(retry_lease);
+    }
+
+    #[test]
+    fn abandoned_same_process_pre_dispatch_reassigns_but_running_stays_busy() {
+        let (_directory, mut database) = database();
+        let connection = database.connection_mut();
+        insert(connection, "project-recovery", "specialist", 1, true);
+        let digest = crate::sha256_hex(b"project-recovery");
+        let member = roster(connection, "project-recovery", &digest)
+            .unwrap()
+            .remove(0)
+            .membership;
+        let pin = |assignment_id: &str, generation: &str, child_id: &str| {
+            storage::AssignmentReservation {
+                assignment_id: assignment_id.into(),
+                assignment_pin_digest: crate::sha256_hex(assignment_id.as_bytes()),
+                project_id: member.project_id.clone(),
+                project_binding_digest: member.project_binding_digest.clone(),
+                specialist_id: member.specialist_id.clone(),
+                binding_revision: member.binding_revision,
+                agent: member.agent.clone(),
+                profile_id: member.profile_id.clone(),
+                profile: member.profile.clone(),
+                root_task_id: "root-task".into(),
+                child_task_id: child_id.into(),
+                execution_owner_id: "core-hive-specialist".into(),
+                owner_generation: generation.into(),
+                admitted_at_ms: 10,
+            }
+        };
+
+        let stale = pin(
+            "abandoned-same-process-pre-dispatch",
+            SPECIALIST_OWNER_GENERATION.as_str(),
+            "child-abandoned",
+        );
+        storage::reserve_assignment(connection, &stale).unwrap();
+        let stale_record = storage::assignment_status_for_specialist(
+            connection,
+            &member.project_id,
+            &member.project_binding_digest,
+            &member.specialist_id,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(pre_dispatch_assignment_is_orphaned(&stale_record).unwrap());
+        release_orphaned_pre_dispatch_assignment(connection, &stale_record, 20).unwrap();
+        let closed = storage::load_assignment(connection, &stale.assignment_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.state, storage::AssignmentState::Failed);
+        assert_eq!(closed.terminal_at_ms, Some(20));
+        assert!(storage::assignment_status_for_specialist(
+            connection,
+            &member.project_id,
+            &member.project_binding_digest,
+            &member.specialist_id,
+        )
+        .unwrap()
+        .is_none());
+
+        let abandoned = pin(
+            "second-same-process-abandoned-pre-dispatch",
+            SPECIALIST_OWNER_GENERATION.as_str(),
+            "child-abandoned",
+        );
+        storage::reserve_assignment(connection, &abandoned).unwrap();
+        let (leased_member, lease) = choose(
+            roster(connection, "project-recovery", &digest).unwrap(),
+            "reviewer",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(leased_member.agent.id, member.specialist_id);
+        let abandoned_record = storage::assignment_status_for_specialist(
+            connection,
+            &member.project_id,
+            &member.project_binding_digest,
+            &member.specialist_id,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!pre_dispatch_assignment_is_orphaned(&abandoned_record).unwrap());
+        assert!(choose(
+            roster(connection, "project-recovery", &digest).unwrap(),
+            "reviewer",
+        )
+        .is_err());
+        drop(lease);
+        assert!(pre_dispatch_assignment_is_orphaned(&abandoned_record).unwrap());
+        release_orphaned_pre_dispatch_assignment(connection, &abandoned_record, 21).unwrap();
+        assert_eq!(
+            storage::load_assignment(connection, &abandoned.assignment_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            storage::AssignmentState::Failed
+        );
+
+        let retried = pin(
+            "retry-after-stale-pre-dispatch",
+            SPECIALIST_OWNER_GENERATION.as_str(),
+            "child-retry",
+        );
+        storage::reserve_assignment(connection, &retried).unwrap();
+        storage::fail_reserved_assignment(connection, &retried, 21).unwrap();
+        assert_eq!(
+            storage::load_assignment(connection, &retried.assignment_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            storage::AssignmentState::Failed
+        );
+
+        let active = pin(
+            "active-dispatch",
+            SPECIALIST_OWNER_GENERATION.as_str(),
+            "child-active",
+        );
+        storage::reserve_assignment(connection, &active).unwrap();
+        storage::mark_assignment_running(connection, &active, 21).unwrap();
+        let active_record = storage::assignment_status_for_specialist(
+            connection,
+            &member.project_id,
+            &member.project_binding_digest,
+            &member.specialist_id,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!pre_dispatch_assignment_is_orphaned(&active_record).unwrap());
+        assert_eq!(
+            storage::assignment_status_for_specialist(
+                connection,
+                &member.project_id,
+                &member.project_binding_digest,
+                &member.specialist_id,
+            )
+            .unwrap()
+            .unwrap()
+            .state,
+            storage::AssignmentState::Running
+        );
+        let next = pin("blocked-reassignment", "new-core", "child-next");
+        assert!(matches!(
+            storage::reserve_assignment(connection, &next),
+            Err(storage::SpecialistStoreError::AssignmentBusy)
+        ));
+    }
+
+    #[test]
+    fn foreign_generation_reserved_assignment_is_not_recovered_without_owner_proof() {
+        let (_directory, mut database) = database();
+        let connection = database.connection_mut();
+        insert(
+            connection,
+            "project-foreign-generation",
+            "specialist",
+            1,
+            true,
+        );
+        let digest = crate::sha256_hex(b"project-foreign-generation");
+        let member = roster(connection, "project-foreign-generation", &digest)
+            .unwrap()
+            .remove(0)
+            .membership;
+        let foreign = storage::AssignmentReservation {
+            assignment_id: "foreign-generation-assignment".into(),
+            assignment_pin_digest: crate::sha256_hex(b"foreign-generation-pin"),
+            project_id: member.project_id.clone(),
+            project_binding_digest: member.project_binding_digest.clone(),
+            specialist_id: member.specialist_id.clone(),
+            binding_revision: member.binding_revision,
+            agent: member.agent.clone(),
+            profile_id: member.profile_id.clone(),
+            profile: member.profile.clone(),
+            root_task_id: "root-task".into(),
+            child_task_id: "foreign-generation-child".into(),
+            execution_owner_id: "core-hive-specialist".into(),
+            owner_generation: "another-core-generation".into(),
+            admitted_at_ms: 10,
+        };
+        storage::reserve_assignment(connection, &foreign).unwrap();
+        let record = storage::assignment_status_for_specialist(
+            connection,
+            &member.project_id,
+            &member.project_binding_digest,
+            &member.specialist_id,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!pre_dispatch_assignment_is_orphaned(&record).unwrap());
+        assert!(matches!(
+            storage::reserve_assignment(
+                connection,
+                &storage::AssignmentReservation {
+                    assignment_id: "new-generation-retry".into(),
+                    child_task_id: "new-generation-child".into(),
+                    owner_generation: SPECIALIST_OWNER_GENERATION.as_str().into(),
+                    ..foreign.clone()
+                }
+            ),
+            Err(storage::SpecialistStoreError::AssignmentBusy)
+        ));
     }
 
     #[test]

@@ -995,6 +995,80 @@ fn durable_assignment_fence_survives_reopen_unknown_and_event_independence() {
 }
 
 #[test]
+fn pre_dispatch_terminal_transition_only_closes_exact_reserved_rows() {
+    let mut conn = memory();
+    let first = fixture("p", "one", 1, 1, SpecialistState::Active);
+    save_bundle(&mut conn, &input(&first, None, "create", true)).unwrap();
+
+    let reserved = reservation(&first.membership, "reserved-pre-dispatch");
+    reserve_assignment(&mut conn, &reserved).unwrap();
+    let mut forged = reserved.clone();
+    forged.owner_generation = "foreign-generation".into();
+    assert!(matches!(
+        fail_reserved_assignment(&mut conn, &forged, 21),
+        Err(SpecialistStoreError::AssignmentConflict)
+    ));
+    fail_reserved_assignment(&mut conn, &reserved, 21).unwrap();
+    // An exact terminal replay is idempotent.
+    fail_reserved_assignment(&mut conn, &reserved, 22).unwrap();
+    let failed = load_assignment(&conn, &reserved.assignment_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.state, AssignmentState::Failed);
+    assert_eq!(failed.terminal_at_ms, Some(21));
+
+    let cancelled = reservation(&first.membership, "cancelled-pre-dispatch");
+    reserve_assignment(&mut conn, &cancelled).unwrap();
+    cancel_reserved_assignment(&mut conn, &cancelled, 21).unwrap();
+    cancel_reserved_assignment(&mut conn, &cancelled, 22).unwrap();
+    assert_eq!(
+        load_assignment(&conn, &cancelled.assignment_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        AssignmentState::Cancelled
+    );
+
+    let running = reservation(&first.membership, "running-pre-dispatch");
+    reserve_assignment(&mut conn, &running).unwrap();
+    mark_assignment_running(&mut conn, &running, 21).unwrap();
+    assert!(matches!(
+        fail_reserved_assignment(&mut conn, &running, 22),
+        Err(SpecialistStoreError::AssignmentConflict)
+    ));
+    assert_eq!(
+        assignment_status_for_specialist(
+            &conn,
+            "p",
+            &first.membership.project_binding_digest,
+            "one",
+        )
+        .unwrap()
+        .unwrap()
+        .state,
+        AssignmentState::Running
+    );
+
+    mark_assignment_unknown(&mut conn, &running, 23).unwrap();
+    assert!(matches!(
+        cancel_reserved_assignment(&mut conn, &running, 24),
+        Err(SpecialistStoreError::AssignmentConflict)
+    ));
+    assert_eq!(
+        assignment_status_for_specialist(
+            &conn,
+            "p",
+            &first.membership.project_binding_digest,
+            "one",
+        )
+        .unwrap()
+        .unwrap()
+        .state,
+        AssignmentState::Unknown
+    );
+}
+
+#[test]
 fn confirmed_terminal_releases_once_without_reusing_old_identity() {
     let mut conn = memory();
     let first = fixture("p", "one", 1, 1, SpecialistState::Active);

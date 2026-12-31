@@ -1645,10 +1645,85 @@ pub fn mark_assignment_unknown(
     Ok(())
 }
 
+fn terminalize_reserved_assignment(
+    connection: &mut Connection,
+    a: &AssignmentReservation,
+    terminal: AssignmentTerminal,
+    now_ms: i64,
+) -> Result<()> {
+    validate_assignment(a)?;
+    if terminal == AssignmentTerminal::Completed {
+        return Err(SpecialistStoreError::AssignmentConflict);
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = exact_assignment(&tx, a)?;
+    let target = terminal.state();
+    if row.state == target {
+        return Ok(());
+    }
+    if row.state != AssignmentState::Reserved || now_ms < a.admitted_at_ms {
+        return Err(SpecialistStoreError::AssignmentConflict);
+    }
+    require_one(
+        tx.execute(
+            "UPDATE hive_specialist_assignments SET state=?2,terminal_at_ms=?3
+             WHERE assignment_id=?1 AND reservation_json=?4 AND state='reserved'",
+            params![a.assignment_id, target.as_str(), now_ms, encode(a)?],
+        )?,
+        "assignment_terminal_reserved",
+    )?;
+    let written = exact_assignment(&tx, a)?;
+    if written.state != target || written.terminal_at_ms != Some(now_ms) {
+        return Err(SpecialistStoreError::Integrity(
+            "assignment_terminal_reserved",
+        ));
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Marks an exact abandoned pre-dispatch reservation failed.
+///
+/// Uses an immediate transaction and only accepts the exact reservation while
+/// its durable state is `Reserved`. It cannot release a dispatched or unknown
+/// assignment.
+///
+/// # Errors
+///
+/// Returns [`SpecialistStoreError::AssignmentConflict`] unless the exact
+/// reservation is still `Reserved`.
+pub fn fail_reserved_assignment(
+    connection: &mut Connection,
+    a: &AssignmentReservation,
+    now_ms: i64,
+) -> Result<()> {
+    terminalize_reserved_assignment(connection, a, AssignmentTerminal::Failed, now_ms)
+}
+
+/// Cancels an exact pre-dispatch reservation that never reached dispatch.
+///
+/// # Errors
+///
+/// Returns [`SpecialistStoreError::AssignmentConflict`] unless the exact
+/// reservation is still `Reserved`.
+pub fn cancel_reserved_assignment(
+    connection: &mut Connection,
+    a: &AssignmentReservation,
+    now_ms: i64,
+) -> Result<()> {
+    terminalize_reserved_assignment(connection, a, AssignmentTerminal::Cancelled, now_ms)
+}
+
 /// Releases only an exact confirmed terminal worker. Caller must have observed
 /// termination/quiescence. Unknown cannot be cleared by this API, by retry,
 /// or by pruning generic event history. Owner recovery requires separate
-/// authoritative termination evidence and is not yet available.
+/// authoritative termination evidence and is not yet available. This API can
+/// terminalize `Running`; it never releases `Unknown`.
+///
+/// # Errors
+///
+/// Returns an error if the exact dispatched reservation is not running or
+/// cannot be moved to its requested terminal state.
 pub fn finish_assignment(
     connection: &mut Connection,
     a: &AssignmentReservation,
