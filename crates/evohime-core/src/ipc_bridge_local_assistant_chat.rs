@@ -79,7 +79,7 @@ pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge, selectable: bo
     let Ok(mut slots) = generation_slot().lock() else {
         return unavailable_route_catalog();
     };
-    let Ok((gateway, _, model, identity)) = bridge.configured_signed_followup_gateway() else {
+    let Ok((gateway, _, model, identity)) = bridge.configured_signed_ordinary_gateway() else {
         slots.remove(&bridge.core_instance_id);
         return unavailable_route_catalog();
     };
@@ -127,7 +127,7 @@ fn resolve_selection(
     let slot = generation_slot()
         .lock()
         .map_err(|_| "verified_free_route_unavailable")?;
-    let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()?;
+    let (gateway, route, model, identity) = bridge.configured_signed_ordinary_gateway()?;
     let entry = slot
         .get(&bridge.core_instance_id)
         .and_then(Option::as_ref)
@@ -160,7 +160,7 @@ fn selected_gateway_status(bridge: &IpcBridge, request: &Request) -> Result<(), 
         return Ok(());
     };
     let (gateway, route, model, identity) = bridge
-        .configured_signed_followup_gateway()
+        .configured_signed_ordinary_gateway()
         .map_err(|_| "verified_free_task_authority_stale")?;
     if route != pin.route
         || model != pin.settings.model
@@ -659,7 +659,7 @@ async fn submit_inner(
         return Ok(result);
     }
     if let Some(prepared) = prepared.as_ref() {
-        let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()?;
+        let (gateway, route, model, identity) = bridge.configured_signed_ordinary_gateway()?;
         if !Arc::ptr_eq(&gateway, &prepared.gateway)
             || route != prepared.pin.route
             || model != prepared.pin.settings.model
@@ -1506,6 +1506,9 @@ mod tests {
         let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator)
             .with_shared_gateway(shared.clone());
         *bridge.gateway_config.write().unwrap() = Some(config);
+        // Ordinary route selection is frozen per task and remains available
+        // while the user's independent global model choice is different.
+        bridge.selected_model.set("user-global-model-fixture");
         assert!(owner_request(&bridge, "modern", true, false).await.unwrap()["request"].is_null());
         let catalog = ordinary_route_catalog_snapshot(&bridge, true);
         assert_eq!(catalog["selection_available"], true);
@@ -1515,6 +1518,10 @@ mod tests {
             "profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"
         }))
         .unwrap();
+        let binding = settings.binding();
+        assert_eq!(binding.provider.as_deref(), Some("openai_compatible"));
+        assert_eq!(binding.profile_id.as_deref(), Some("rout"));
+        assert_eq!(binding.model.as_deref(), Some("qwen/qwen4-35b"));
         let op = uuid::Uuid::new_v4().to_string();
         let goal = "Read the synthetic project";
         let pending = submit_selected(&bridge, &grant, &project_id, &op, goal, settings.clone())

@@ -1716,16 +1716,14 @@ impl IpcBridge {
             .clone()
             .ok_or("verified_free_route_unavailable")?;
         let config = self.gateway_config.clone();
-        let selection = self.selected_model.clone();
         let journal = self.journal.clone();
         let grant = grant.clone();
         let project = project.clone();
         let pin = pin.clone();
         let guard: crate::local_assistant_followup::Liveness = std::sync::Arc::new(move || {
-            let (shared, config, selection, journal, grant, project, pin, source) = (
+            let (shared, config, journal, grant, project, pin, source) = (
                 shared.clone(),
                 config.clone(),
-                selection.clone(),
                 journal.clone(),
                 grant.clone(),
                 project.clone(),
@@ -1738,9 +1736,6 @@ impl IpcBridge {
                         .read()
                         .ok()
                         .is_some_and(|g| std::sync::Arc::ptr_eq(&g, &source))
-                        || selection
-                            .get()
-                            .is_some_and(|model| model.as_ref() != pin.settings.model.as_str())
                     {
                         return false;
                     }
@@ -1799,6 +1794,40 @@ impl IpcBridge {
         ),
         &'static str,
     > {
+        self.configured_signed_rout_gateway(true)
+    }
+
+    /// Resolves the exact verified route offered by the signed ordinary-chat
+    /// catalog without consulting the user's global model selection. The
+    /// selected task carries its own immutable model binding through Shell and
+    /// Core, so changing that global selection must neither be required nor
+    /// silently override the signed route.
+    pub(crate) fn configured_signed_ordinary_gateway(
+        &self,
+    ) -> Result<
+        (
+            std::sync::Arc<evohime_model_gateway::ModelGateway>,
+            String,
+            String,
+            String,
+        ),
+        &'static str,
+    > {
+        self.configured_signed_rout_gateway(false)
+    }
+
+    fn configured_signed_rout_gateway(
+        &self,
+        require_global_selection: bool,
+    ) -> Result<
+        (
+            std::sync::Arc<evohime_model_gateway::ModelGateway>,
+            String,
+            String,
+            String,
+        ),
+        &'static str,
+    > {
         use evohime_model_gateway::{providers::ProviderKind, ModelGateway};
         let config = self
             .gateway_config
@@ -1823,10 +1852,11 @@ impl IpcBridge {
             return Err("verified_free_route_unavailable");
         }
         let model = candidate.literouter.model.clone();
-        if self
-            .selected_model
-            .get()
-            .is_some_and(|selected| selected.as_ref() != model.as_str())
+        if require_global_selection
+            && self
+                .selected_model
+                .get()
+                .is_some_and(|selected| selected.as_ref() != model.as_str())
         {
             return Err("verified_free_route_unavailable");
         }

@@ -9354,7 +9354,7 @@ impl ToolAgent {
                 let unresolved_idle_guard =
                     idle_guard && !publication_resolved && !desktop_delivered && !ci_waiting;
                 if unresolved_idle_guard {
-                    final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
+                    final_message.push_str("\n\nCore остановил задачу из-за отсутствия нового подтверждённого прогресса; это не сообщение об исчерпании денежного бюджета. Результат может быть неполным.");
                 }
                 if ci_focus && !ci_confirmed && !ci_failed && !ci_observed_pending {
                     final_message = format!("Core: публикация подтверждена, но состояние CI точного SHA пока неизвестно. Успешная проверка не подтверждена.\n\n{final_message}");
@@ -12280,6 +12280,7 @@ impl ToolAgent {
                     && !committed
                     && (recovery::is_observation_tool(&call.name)
                         || call.name == "read_many"
+                        || matches!(call.name.as_str(), "tool_search" | "tool_describe")
                         || crate::agent_evidence::is_search(&call.name))
                 {
                     let data = if outcome.structured.is_null() {
@@ -12287,7 +12288,13 @@ impl ToolAgent {
                     } else {
                         outcome.structured.clone()
                     };
-                    let confirms = if matches!(call.name.as_str(), "read" | "read_many") {
+                    let is_discovery =
+                        matches!(call.name.as_str(), "tool_search" | "tool_describe");
+                    let discovery = is_discovery
+                        && evidence_ledger.observe_discovery(&call.name, &data, outcome.ok);
+                    let confirms = if is_discovery {
+                        false
+                    } else if matches!(call.name.as_str(), "read" | "read_many") {
                         // A clipped single read cannot establish the entire
                         // returned range as model-visible evidence.
                         if call.name != "read"
@@ -12328,8 +12335,9 @@ impl ToolAgent {
                         let novel = evidence_ledger.observe(&call.name, &data);
                         crate::agent_evidence::observation_confirms_progress(&call.name, novel)
                     };
-                    // Exact novel read ranges and other confirmed observations
-                    // earn the same capped credit, once per productive round.
+                    // Novel read ranges and bounded catalog navigation share
+                    // the existing capped idle credit pool, once per round.
+                    // Navigation does not establish confirmed workspace evidence.
                     if confirms
                         && !mutation_done
                         && research_handoff_slot.is_some()
@@ -12344,9 +12352,11 @@ impl ToolAgent {
                             )
                             .await;
                     }
-                    if crate::agent_evidence::observation_earns_research_credit(
-                        &call.name, confirms,
-                    ) && !mutated
+                    if (discovery
+                        || crate::agent_evidence::observation_earns_research_credit(
+                            &call.name, confirms,
+                        ))
+                        && !mutated
                         && !committed
                         && research_progress_credits.observe(iteration)
                     {
@@ -12354,11 +12364,11 @@ impl ToolAgent {
                             "task.research_progress_credit",
                             serde_json::json!({
                                 "task_id": task_id, "iteration": iteration, "tool": call.name,
-                                "credit_steps": research_progress_credits.steps,
+                                "credit_steps": research_progress_credits.steps, "catalog_navigation": discovery,
                             }),
                         );
                     }
-                    round_productive |= confirms;
+                    round_productive |= confirms || discovery;
                     if round_productive {
                         evidence_redirect_sent = false;
                     }
