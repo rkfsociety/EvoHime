@@ -22,6 +22,17 @@ describe('settings modal', () => {
     expect(screen.queryByRole('tab', { name: 'Рабочая область' })).toBeNull()
   })
 
+  it('separates API providers, Codex CLI and Antigravity CLI settings', async () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={'C:\\work\\repo'} onClose={vi.fn()}
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    const panel = screen.getByRole('tabpanel', { name: 'Провайдер и модели' })
+    expect(panel.querySelectorAll('[role=tab]')).toHaveLength(3)
+    await userEvent.click(screen.getByRole('tab', { name: 'Antigravity CLI' }))
+    expect(screen.getByRole('heading', { name: 'Antigravity CLI' })).toBeTruthy()
+    expect(screen.getByText('Это локальный CLI-исполнитель. Он не является API-провайдером и не использует ключ API.')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('Нажми «Проверить Antigravity CLI»')
+  })
+
   it('shows the six ordinary tabs and discloses all five specialist tabs on demand', async () => {
     render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
       appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)

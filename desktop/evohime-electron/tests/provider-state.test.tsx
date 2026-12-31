@@ -81,6 +81,44 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('shared provider state', () => {
+  it('selects Antigravity locally and returns to the previous provider without changing API settings', async () => {
+    const changes: string[] = []
+    function ChatPickerHarness(): React.JSX.Element {
+      const [provider, setProvider] = useState<ChatProviderMode>('ollama')
+      const [native, setNative] = useState(false)
+      return <ChatProviderPicker perChat connection="connected" value={provider}
+        onChange={(next) => { changes.push(next); setProvider(next) }}
+        nativeSelected={native} nativeAvailable onNativeChange={setNative} />
+    }
+    render(<ProviderStateProvider><ChatPickerHarness /></ProviderStateProvider>)
+
+    const picker = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
+    await userEvent.selectOptions(picker, 'antigravity_cli')
+    expect((picker as HTMLSelectElement).value).toBe('antigravity_cli')
+    expect(changes).toEqual([])
+    expect(calls.some(call => call.command === 'provider.select')).toBe(false)
+    await userEvent.selectOptions(picker, 'ollama')
+    expect((picker as HTMLSelectElement).value).toBe('ollama')
+    expect(changes).toEqual(['ollama'])
+    expect(calls.some(call => call.command === 'provider.select')).toBe(false)
+  })
+
+  it('keeps the Antigravity route visible but unavailable when native admission is absent', async () => {
+    function ChatPickerHarness(): React.JSX.Element {
+      return <ChatProviderPicker perChat connection="connected" value="ollama" onChange={() => undefined}
+        nativeUnavailableReason="Нужен обычный чат зарегистрированного проекта." onNativeChange={() => undefined} />
+    }
+    render(<ProviderStateProvider><ChatPickerHarness /></ProviderStateProvider>)
+    const option = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium — Нужен обычный чат зарегистрированного проекта/ })
+    expect((option as HTMLOptionElement).disabled).toBe(true)
+  })
+
+  it('does not add a native option for provider pickers without a native callback', async () => {
+    render(<ProviderStateProvider><ChatProviderPicker perChat connection="connected" value="ollama" onChange={() => undefined} /></ProviderStateProvider>)
+    await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
+    expect(screen.queryByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })).toBeNull()
+  })
+
   it('updates the chat provider list immediately after settings save', async () => {
     const selected: string[] = []
     function ChatPickerHarness(): React.JSX.Element {
@@ -108,7 +146,7 @@ describe('shared provider state', () => {
     })
     expect(await screen.findByRole('option', { name: 'Test account' })).toBeTruthy()
 
-    const picker = screen.getByRole('combobox', { name: 'Провайдер задачи' })
+    const picker = screen.getByRole('combobox', { name: 'Исполнитель задачи' })
     await waitFor(() => {
       expect(picker.querySelector('option[value="literouter"]')).toBeTruthy()
     })
@@ -133,7 +171,7 @@ describe('shared provider state', () => {
       </ProviderStateProvider>
     )
 
-    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    const picker = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
     await waitFor(() => expect(picker.querySelector('option[value="codex_cli"]')).toBeTruthy())
     await userEvent.selectOptions(picker, 'codex_cli')
 
@@ -151,7 +189,7 @@ describe('shared provider state', () => {
       </ProviderStateProvider>
     )
 
-    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    const picker = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
     // LiteRouter, OpenAI-compatible and OpenAI Responses have no stored key,
     // so offering them would only produce a failing task.
     expect(picker.querySelector('option[value="literouter"]')).toBeNull()
@@ -176,7 +214,7 @@ describe('shared provider state', () => {
       </ProviderStateProvider>
     )
 
-    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    const picker = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
     await waitFor(() => expect(picker.textContent).toContain('Настрой провайдера'))
     expect((picker as HTMLSelectElement).disabled).toBe(true)
   })
@@ -196,7 +234,7 @@ describe('shared provider state', () => {
       </ProviderStateProvider>
     )
 
-    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    const picker = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
     await waitFor(() => expect(picker.querySelector('option[value="openai_compatible:deepseek"]')).toBeTruthy())
     expect(picker.querySelector('option[value="openai_compatible:rout"]')).toBeTruthy()
     // A profile without a stored key cannot run a task, so it is not listed.

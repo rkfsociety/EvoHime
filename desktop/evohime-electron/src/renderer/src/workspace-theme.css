@@ -258,6 +258,7 @@ body { background: var(--wallpaper, none) center / cover; }
   padding: 0;
 }
 .settings-modal .provider-hub__tabs {
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
 }

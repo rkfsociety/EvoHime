@@ -1142,6 +1142,13 @@ export function TaskTimeline({
 
   const running = assistantTaskLocked ? signedTurn.activeTaskId !== null : activeTaskId !== null && !queueStatuses.has(activeTaskId) && (startingTaskId === activeTaskId || !finished)
   const hasPendingQueue = [...queueStatuses.values()].some(status => status !== 'unavailable')
+  const nativeUnavailableReason = connection !== 'connected'
+    ? 'Core не подключён.'
+    : !queueScope ? 'Нужен обычный чат зарегистрированного проекта.'
+      : !queueCapability || !nativeCapability ? 'Core не подтвердил native owner v2 и очередь обычного чата.'
+        : chatIsolationMode !== 'shared_workspace' ? 'Нативный пилот требует shared workspace.'
+          : busy || queueBusy || running || hasPendingQueue ? 'Дождись свободной очереди перед выбором исполнителя.'
+            : undefined
   const queueMode = eligibleQueueChat && (running || hasPendingQueue)
   const firstPendingTurn = conversation.find(turn => turn.queueStatus !== null && turn.queueStatus !== 'unavailable')
   const firstQueuedTask = firstPendingTurn?.queueStatus === 'queued' || firstPendingTurn?.queueStatus === 'paused' ? firstPendingTurn.message.taskId : null
@@ -2177,7 +2184,7 @@ export function TaskTimeline({
 
 
           <div className="composer__footer">
-            <div className="composer__footer-start composer__settings-left" aria-label={translate("Маршрут модели")}>
+            <div className="composer__footer-start composer__settings-left" aria-label={translate("Исполнитель задачи")}>
               {assistantTaskLocked ? (
                 <div className="composer__control-group" title={assistantModel ? (locale === 'en' ? 'Last confirmed model: ' : 'Последняя подтверждённая модель: ') + [assistantModel.provider ? translate(assistantModel.provider) : (locale === 'en' ? 'Provider not confirmed' : 'Провайдер не подтверждён'), assistantModelLabel(assistantModel.model)].join(" · ") : translate("Провайдер, модель и рассуждения определяются ядром для этой задачи.")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
@@ -2188,7 +2195,7 @@ export function TaskTimeline({
                     : (locale === 'en' ? 'API task status not confirmed' : 'Статус API-задачи не подтверждён')}</span>
                 </div>
               ) : <>
-                <div className="composer__control-group composer__control-group--provider" title={translate("Провайдер")}>
+                <div className="composer__control-group composer__control-group--provider" title={translate("Исполнитель")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
                   <ChatProviderPicker
                     perChat
@@ -2196,46 +2203,55 @@ export function TaskTimeline({
                     value={providerMode}
                     profileId={chatProfileId}
                     onChange={handleChatProviderChange}
-                    disabled={busy||nativePilotSelected}
+                    disabled={busy}
+                    nativeSelected={nativePilotSelected}
+                    nativeAvailable={nativeUnavailableReason === undefined}
+                    nativeUnavailableReason={nativeUnavailableReason}
+                    onNativeChange={selected => setNativePilotScope(selected ? chatScope : null)}
                   />
                 </div>
-                <div className="composer__control-group composer__control-group--model" title={translate("Модель")}>
-                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
-                  <ModelPicker
-                    connection={connection}
-                    events={events}
-                    provider={providerMode}
-                    profileId={chatProfileId}
-                    selectedModel={chatModel}
-                    onSelectChatModel={handleChatModelChange}
-                    disabled={nativePilotSelected}
-                    antigravityPreviewContext={ordinaryQueueChat(chat, chatId, workspace) ? JSON.stringify([chatId, workspace]) : null}
-                    use="agent"
-                  />
-                </div>
-                {(nativeCapability&&eligibleQueueChat||nativePilotSelected)?<button type="button" className="composer__action"
-                  aria-pressed={nativePilotSelected} disabled={!nativePilotSelected&&(busy||queueBusy||running||hasPendingQueue||chatIsolationMode!=='shared_workspace')}
-                  onClick={()=>setNativePilotScope(nativePilotSelected?null:chatScope)}
-                  title={locale==='en'?'One native turn, requires separate Windows confirmation':'Один нативный запрос, отдельное подтверждение Windows'}>
-                  {nativePilotSelected?(locale==='en'?'Cancel Antigravity · Carbon / Medium':'Отмена Antigravity · Carbon / Medium'):'Antigravity · Carbon / Medium'}
-                </button>:null}
-                <div className="composer__control-group composer__control-group--effort" title={translate("Рассуждения")}>
-                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
-                  <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected || nativePilotSelected} onChange={handleChatThinkingChange} />
-                </div>
+                {nativePilotSelected ? <>
+                  <div className="composer__control-group composer__control-group--model" aria-label={translate('Модель Antigravity')} title={translate('Пилот Carbon / Medium')}>
+                    <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
+                    <span>{translate('Carbon / Medium')}</span>
+                  </div>
+                  <div className="composer__control-group composer__control-group--effort" title={translate('Рассуждения')}>
+                    <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
+                    <span>{translate('Средний уровень')}</span>
+                  </div>
+                </> : <>
+                  <div className="composer__control-group composer__control-group--model" title={translate("Модель")}>
+                    <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
+                    <ModelPicker
+                      connection={connection}
+                      events={events}
+                      provider={providerMode}
+                      profileId={chatProfileId}
+                      selectedModel={chatModel}
+                      onSelectChatModel={handleChatModelChange}
+                      use="agent"
+                    />
+                  </div>
+                  <div className="composer__control-group composer__control-group--effort" title={translate("Рассуждения")}>
+                    <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
+                    <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
+                  </div>
+                </>}
               </>}
             </div>
             <div className="composer__footer-end" aria-label={translate("Безопасность задачи")}>
               {(!assistantTaskLocked || (chat?.id === chatId && chat.session?.permissionMode === 'read_only')) && (
                 <div className="composer__control-group composer__control-group--security composer__control-group--access" title={translate("Доступ")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="lock" /></span>
-                  <PermissionModePicker
-                    connection={connection}
-                    workspace={workspace}
-                    {...(assistantTaskLocked ? { lockedMode: 'read_only' as const } : {})}
-                    open={toolsMenuOpen}
-                    onOpenChange={setToolsMenuOpen}
-                  />
+                  {nativePilotSelected
+                    ? <span role="status">{translate('Windows подтверждение — на каждый запрос')}</span>
+                    : <PermissionModePicker
+                        connection={connection}
+                        workspace={workspace}
+                        {...(assistantTaskLocked ? { lockedMode: 'read_only' as const } : {})}
+                        open={toolsMenuOpen}
+                        onOpenChange={setToolsMenuOpen}
+                      />}
                 </div>
               )}
               {workspace !== null && chatId !== HIVE_SYSTEM_CHAT_ID ? (
@@ -2244,7 +2260,7 @@ export function TaskTimeline({
                   <IsolationModePicker
                     key={assistantTaskLocked ? 'assistant-task' : 'workspace'}
                     value={assistantTaskLocked ? 'shared_workspace' : chatIsolationMode}
-                    disabled={assistantTaskLocked || busy || !connected}
+                    disabled={assistantTaskLocked || busy || !connected || nativePilotSelected}
                     onChange={handleChatIsolationChange}
                   />
                 </div>

@@ -1,4 +1,34 @@
 /* Specific to the general SettingsModal; no global form restyling. */
+.settings-modal .antigravity-settings__models {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+.settings-modal .antigravity-settings__admission {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.settings-modal .antigravity-settings__models li {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-modal .antigravity-settings__models code {
+  overflow-wrap: anywhere;
+}
+
+.settings-modal .antigravity-settings__models small {
+  color: var(--fg-muted);
+}
+
 .settings-modal .settings-page--appearance .theme-switch {
   position: relative;
   display: block;

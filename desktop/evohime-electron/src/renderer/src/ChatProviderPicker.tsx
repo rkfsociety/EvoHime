@@ -92,10 +92,16 @@ export interface ChatProviderPickerProps {
   readonly onChange: (value: ChatProviderMode, profileId?: ProviderProfileId) => void
   readonly disabled?: boolean
   readonly perChat?: boolean
+  /** One-turn native route. It never mutates the saved API provider. */
+  readonly nativeSelected?: boolean
+  readonly nativeAvailable?: boolean
+  readonly nativeUnavailableReason?: string
+  readonly onNativeChange?: (selected: boolean) => void
 }
 
 /** One provider/mode choice for the next chat task. */
-export function ChatProviderPicker({ connection, value, profileId = null, onChange, disabled = false, perChat = false }: ChatProviderPickerProps): React.JSX.Element {
+export function ChatProviderPicker({ connection, value, profileId = null, onChange, disabled = false, perChat = false,
+  nativeSelected = false, nativeAvailable = false, nativeUnavailableReason, onNativeChange }: ChatProviderPickerProps): React.JSX.Element {
   const api = useShellApi()
   const { summary, apply } = useProviderState()
   const [codex, setCodex] = useState<CodexStatus | null>(null)
@@ -109,7 +115,8 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
     })
   }, [api])
 
-  const currentKey = chatProviderOptionKey(value, profileId)
+  const providerKey = chatProviderOptionKey(value, profileId)
+  const currentKey = nativeSelected ? 'antigravity_cli' : providerKey
 
   const options = useMemo(() => {
     // Only routes that can actually run a task are offered: a provider without
@@ -132,6 +139,7 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
   }, [codex?.installed, summary])
 
   useEffect(() => {
+    if (nativeSelected) return
     if (!summary) return
     if (currentKey.length > 0 && options.some((option) => option.key === currentKey)) return
     // The stored selection may predate profile-aware keys. A chat saved as the
@@ -144,13 +152,13 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
       ?? options.find((option) => option.provider === value)
       ?? options[0]
     if (preferred) onChange(preferred.provider, preferred.profileId)
-  }, [currentKey, onChange, options, summary, value])
+  }, [currentKey, nativeSelected, onChange, options, summary, value])
 
   // The settings surface changes the active provider for the next task too.
   // Keep the composer selection tied to that same Core-backed snapshot rather
   // than leaving a valid but stale localStorage choice selected.
   useEffect(() => {
-    if (perChat || !summary) return
+    if (perChat || nativeSelected || !summary) return
     const preferredProvider = summary.provider
     // Codex CLI is a task route, not the persisted API-provider profile. Once
     // it is selected, the API profile must not immediately overwrite it.
@@ -160,12 +168,17 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
     if (chatProviderOptionKey(preferredProvider, preferredProfileId) === currentKey) return
     window.localStorage.setItem('evohime.chat-provider-mode', chatProviderOptionKey(preferredProvider, preferredProfileId))
     onChange(preferredProvider, preferredProfileId)
-  }, [currentKey, onChange, options, perChat, summary, value])
+  }, [currentKey, nativeSelected, onChange, options, perChat, summary, value])
 
   const select = async (nextKey: string): Promise<void> => {
     if (!api || nextKey === currentKey || switching) return
+    if (nextKey === 'antigravity_cli') {
+      if (nativeAvailable) onNativeChange?.(true)
+      return
+    }
     const option = options.find((item) => item.key === nextKey)
     if (!option) return
+    if (nativeSelected) onNativeChange?.(false)
     // Every offered route has a stored key, so it can also become the active
     // API profile. Codex CLI is a task route, not a stored profile.
     if (!perChat && option.provider !== 'codex_cli') {
@@ -189,17 +202,18 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
 
   return (
     <label className="composer__provider">
-      <span className="sr-only">{translate("Провайдер задачи")}</span>
+      <span className="sr-only">{translate("Исполнитель задачи")}</span>
       <select
-        aria-label={translate("Провайдер задачи")}
-        value={options.some((option) => option.key === currentKey) ? currentKey : ''}
-        disabled={disabled || switching || !connected || options.length === 0}
+        aria-label={translate("Исполнитель задачи")}
+        value={nativeSelected || options.some((option) => option.key === currentKey) ? currentKey : ''}
+        disabled={disabled || switching || !connected || (options.length === 0 && !nativeAvailable && !nativeSelected)}
         onChange={(event) => void select(event.target.value)}
       >
-        {options.length === 0 ? <option value="">{translate("Настрой провайдера")}</option> : null}
+        {options.length === 0 && !nativeSelected ? <option value="">{translate("Настрой провайдера")}</option> : null}
         {options.map((option) => (
           <option key={option.key} value={option.key}>{translate(option.label)}</option>
         ))}
+        {onNativeChange || nativeSelected ? <option value="antigravity_cli" disabled={!nativeAvailable}>{translate('Antigravity CLI · Carbon / Medium')}{!nativeAvailable && nativeUnavailableReason ? ` — ${translate(nativeUnavailableReason)}` : ''}</option> : null}
       </select>
       <span className="composer__select-chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>
     </label>

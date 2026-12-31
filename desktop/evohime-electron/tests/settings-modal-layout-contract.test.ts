@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const stylesheet = readFileSync(resolve(testDirectory, '../src/renderer/src/general-settings-layout.css'), 'utf8')
+const workspaceTheme = readFileSync(resolve(testDirectory, '../src/renderer/src/workspace-theme.css'), 'utf8')
 const modal = readFileSync(resolve(testDirectory, '../src/renderer/src/SettingsModal.tsx'), 'utf8')
 const provider = readFileSync(resolve(testDirectory, '../src/renderer/src/ProviderBaseFields.tsx'), 'utf8')
 
@@ -30,5 +31,13 @@ describe('general settings layout contract', () => {
     expect(stylesheet).toContain('.diagnostics-settings__filters')
     expect(stylesheet).toContain('grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));')
     expect(stylesheet).toContain('@media (max-width: 760px)')
+  })
+
+  it('keeps the three executor settings tabs wrap-safe and catalog metadata readable', () => {
+    expect(modal).toContain("useState<'api' | 'codex' | 'antigravity'>('api')")
+    expect(modal).toContain("providerSurface === 'antigravity'")
+    expect(workspaceTheme).toMatch(/\.settings-modal \.provider-hub__tabs \{[^}]*flex-wrap: wrap;/)
+    expect(stylesheet).toContain('.antigravity-settings__models code')
+    expect(stylesheet).toContain('overflow-wrap: anywhere;')
   })
 })

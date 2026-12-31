@@ -14,6 +14,7 @@ import { MultiReviewerEnsemblePanel } from './MultiReviewerEnsemblePanel'
 import { LanguageIntelligencePanel } from './LanguageIntelligencePanel'
 import { PromptStrategyPanel } from './PromptStrategyPanel'
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel'
+import { AntigravityPanel } from './AntigravityPanel'
 
 import type { ConnectionState, CoreEvent, RepairStatus } from '@shared/api'
 import { LocalAssistantAccessPanel } from './LocalAssistantAccessPanel'
@@ -96,7 +97,7 @@ export function SettingsModal({ workspace, connection, events, repair, appearanc
   const advancedMatches = matches.filter(item => item.advanced)
   const visibleTabs = showAdvanced ? matches : basicMatches
   const focusTab = visibleTabs.find(item => item.id === tab) ?? visibleTabs[0]
-  const [providerSurface, setProviderSurface] = useState<'api' | 'codex'>('api')
+  const [providerSurface, setProviderSurface] = useState<'api' | 'codex' | 'antigravity'>('api')
 
   function selectTab(next: SettingsTab): void {
     if (isAdvancedTab(next)) setAdvancedOpen(true)
@@ -233,8 +234,12 @@ export function SettingsModal({ workspace, connection, events, repair, appearanc
                     <button type="button" role="tab" aria-selected={providerSurface === 'codex'} onClick={() => setProviderSurface('codex')}>
                       Codex CLI
                     </button>
+                    <button type="button" role="tab" aria-selected={providerSurface === 'antigravity'} onClick={() => setProviderSurface('antigravity')}>
+                      Antigravity CLI
+                    </button>
                   </div>
-                  {translate(providerSurface === 'api' ? <ProviderForm connection={connection} events={events} /> : <CodexPanel />)}
+                  {translate(providerSurface === 'api' ? <ProviderForm connection={connection} events={events} />
+                    : providerSurface === 'codex' ? <CodexPanel /> : <AntigravityPanel connection={connection} workspace={workspace} />)}
                 </section>
               ) : null}
               {tab === 'image_generation' ? <ImageGenerationSettingsPanel connection={connection} /> : null}

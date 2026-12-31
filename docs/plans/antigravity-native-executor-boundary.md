@@ -49,3 +49,15 @@ acceptance is an owner-approved disposable chat with initialize version 1.6.7,
 session/new, exact model/thought/mode readback, one correlated prompt and terminal
 result, followed by clean process teardown. Reject mismatched readback before
 sending prompt bytes. Synthetic regression tests do not establish this result.
+
+## Composer and settings surface
+
+The provider settings page separates API providers, Codex CLI and Antigravity
+CLI. Antigravity uses the existing bounded metadata probe; selecting it in the
+composer changes only the next-turn route and sends no prompt or provider
+settings update. The native route is offered only with both ordinary queue and
+native owner v2 capabilities, an eligible registered project chat, shared
+workspace isolation and an idle queue. Carbon / Medium is the only runnable
+profile. Other catalog IDs remain metadata because no exact native mapping is
+verified. Every actual turn still uses the existing one-shot Windows owner
+confirmation and per-turn native checks. No Hive route is offered.

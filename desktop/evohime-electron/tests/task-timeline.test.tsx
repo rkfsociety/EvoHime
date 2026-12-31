@@ -133,6 +133,25 @@ describe('task timeline', () => {
       id:chatId,workspacePath:workspace,title:'Обычный чат',createdMs:0,updatedMs:0,taskIds:[first,...messages.map(message=>message.taskId)],messages
     })
 
+    it('renders an ordinary idle project chat with both native capabilities and keeps selection local', async () => {
+      const ordinaryChat = { id: chatId, workspacePath: workspace, title: 'Обычный чат', createdMs: 1,
+        updatedMs: 1, taskIds: [], messages: [] }
+      window.localStorage.removeItem(`evohime.chat-isolation-mode.${workspace.toLowerCase()}`)
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
+        if (command === 'chat.open') return ok(ordinaryChat)
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: workspace, options: [] })
+      }
+      render(<TaskTimeline {...props} events={[]} />)
+      const executor = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
+      const nativeOption = await screen.findByRole('option', { name: 'Antigravity CLI · Carbon / Medium' })
+      await waitFor(() => expect((nativeOption as HTMLOptionElement).disabled).toBe(false))
+      await userEvent.selectOptions(executor, 'antigravity_cli')
+      expect((executor as HTMLSelectElement).value).toBe('antigravity_cli')
+      expect(calls.some(call => call.command === 'provider.select' || call.command === 'core.startTask')).toBe(false)
+    })
+
     it('never counts queued or paused metadata as started and preserves unavailable state', () => {
       const queued=row(1,'task_queued',second,{state:'queued'})
       const paused=row(2,'task_queue_paused',second,{state:'paused',reason_code:'restart'})
