@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "mcp-hive-drain-core1045-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.001045",
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
+      "note": {
+        "ru": "Подписанный drain применён; запрет новых циклов подтверждён, текущая работа продолжалась. Перед перезапуском durable доставка не подтверждена; назначение временного специалиста отсутствует.",
+        "en": "Signed drain applied; new admission was disabled while existing work continued. Durable delivery before restart was unconfirmed; the temporary specialist had no recorded assignment."
+      }
+    },
+    {
+      "id": "mcp-restart-ui607-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.0607",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1407-2026-12-31.md",
+      "note": {
+        "ru": "Установленный UI 607 подтверждён; прежнее подписанное подключение сохранилось. Отображение переключателя при следующем живом запуске ещё не проверено.",
+        "en": "Installed UI 607 was confirmed and existing signed pairing survived. Switch rendering on a subsequent live start remains unverified."
+      }
+    },
+    {
       "id": "mcp-hive-specialist-crud-core1045-2026-12-31",
       "date": "2026-12-31",
       "platform": "Windows",

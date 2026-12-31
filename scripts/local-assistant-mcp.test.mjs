@@ -307,6 +307,11 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   const request=JSON.parse(data.payload);if(!['list','save','set_state'].includes(request.operation))process.exit(7)
   const mode=fs.readFileSync(specialistsFlag,'utf8')
   const page={project_binding_digest:'a'.repeat(64),rows:[],next_after:null}
+  if(request.include_route_catalog===true&&mode!=='legacy-owner-page') {
+    page.configured_routes=[{settings:{route:{backend:'model_gateway',route_ref:'hive',provider:'openai_compatible',provider_profile:'rout'},
+      model:'qwen/qwen4-35b',reasoning_effort:null},selectable:true,unsupported_reason:null}]
+    page.inherited_runtime_unavailable_reason=null
+  }
   const response={request_id:'fixture',accepted:true,project_id:argv[6],operation_id:argv[3],result:{kind:'list',page}}
   if(request.operation!=='list'){
     const create=argv[4]==='create'
@@ -319,7 +324,14 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
     if(mode==='wrong-receipt-id')receipt.specialist_id='specialist-wrong'
     response.result={kind:'save',receipt}
   }
-  if(mode==='legacy-owner-page')page.configured_routes=[{provider_profile:'PRIVATE_SECRET_FIXTURE'}]
+  if(mode==='bad-route-catalog')page.configured_routes=[{settings:{route:{backend:'model_gateway',route_ref:'hive_fallback',provider:'openai_compatible',provider_profile:'rout'},
+    model:'qwen/qwen4-35b',reasoning_effort:null},selectable:true,unsupported_reason:null}]
+  if(mode==='bad-reason-selectable'&&page.configured_routes?.[0])page.configured_routes[0].unsupported_reason='specialist_reasoning_unavailable'
+  if(mode==='private-route-catalog'&&page.configured_routes?.[0])page.configured_routes[0].url='https://private.invalid'
+  if(mode==='specialist-route-rejected') { Object.assign(response,{accepted:false,error_code:'specialist_model_or_effort_not_configured'}); delete response.result }
+  if(mode==='specialist-storage-unknown') { Object.assign(response,{accepted:false,error_code:'specialist_storage_unavailable'}); delete response.result }
+  if(mode==='specialist-unknown-reason') { Object.assign(response,{accepted:false,error_code:'private_provider_diagnostic'}); delete response.result }
+  if(mode==='specialist-rejection-wrong-operation') { Object.assign(response,{accepted:false,error_code:'specialist_route_not_configured',operation_id:'wrong-operation'}); delete response.result }
   if(mode==='wrong-kind')response.result={kind:'get',specialist:{instruction:'PRIVATE_SECRET_FIXTURE'}}
   if(mode==='wrong-project')response.project_id='wrong-project'
   console.log(JSON.stringify(response))
@@ -877,11 +889,14 @@ test('Hive specialist MCP scope and exact signed receipts', {timeout:60_000},asy
     const specialistStatus=(await tool('project_status',{project_id:'other-project'})).value
     assert(specialistStatus.capabilities.includes('project_specialists'))
     assert((await rpc('tools/list')).result.tools.some(row=>row.name==='project_specialists'))
-    const specialists=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+    const specialists=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32,include_route_catalog:true}})
     assert.equal(specialists.isError,false)
     assert.equal(specialists.value.accepted,true)
     assert.equal(specialists.value.project_id,'other-project')
     assert.equal(JSON.stringify(specialists.value).includes('PRIVATE_SECRET_FIXTURE'),false)
+    assert.deepEqual(specialists.value.result.page.configured_routes,[{backend:'model_gateway',route_ref:'hive',
+      provider:'openai_compatible',provider_profile:'rout',model:'qwen/qwen4-35b',reasoning_effort:null,selectable:true,reason_code:null}])
+    assert.equal(specialists.value.result.page.inherited_runtime_unavailable_reason,null)
     const specialistTool=(await rpc('tools/list')).result.tools.find(row=>row.name==='project_specialists')
     assert.equal(specialistTool.inputSchema.properties.request.oneOf.length,4)
     for(const shape of specialistTool.inputSchema.properties.request.oneOf)assert.equal(shape.additionalProperties,false)
@@ -921,12 +936,37 @@ test('Hive specialist MCP scope and exact signed receipts', {timeout:60_000},asy
     await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
     assert.equal((await tool('project_status',{project_id:'other-project'})).isError,false)
 
-    for(const mode of ['legacy-owner-page','wrong-kind','wrong-project']) {
+    const defaultPage=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+    assert.equal(defaultPage.isError,false)
+    assert.equal(Object.hasOwn(defaultPage.value.result.page,'configured_routes'),false)
+    await writeFile(join(root,'owner-specialists'),'legacy-owner-page')
+    const legacy=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+    assert.equal(legacy.isError,false)
+    assert.equal(Object.hasOwn(legacy.value.result.page,'configured_routes'),false)
+
+    for(const mode of ['bad-route-catalog','bad-reason-selectable','private-route-catalog','wrong-kind','wrong-project']) {
       await writeFile(join(root,'owner-specialists'),mode)
-      const rejected=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})
+      const rejected=await tool('project_specialists',{project_id:'other-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32,include_route_catalog:true}})
       assert.equal(rejected.isError,true)
       assert.equal(JSON.stringify(rejected.value).includes('PRIVATE_SECRET_FIXTURE'),false)
     }
+
+    await writeFile(join(root,'owner-specialists'),'specialist-route-rejected')
+    const routeRejected=await callSpecialist('create',create)
+    assert.equal(routeRejected.isError,true)
+    assert.deepEqual(routeRejected.value,{request_id:'fixture',accepted:false,project_id:'other-project',operation_id:proposal,
+      error_code:'specialist_model_or_effort_not_configured',outcome:'rejected'})
+    await writeFile(join(root,'owner-specialists'),'specialist-storage-unknown')
+    const storageUnknown=await callSpecialist('create',create)
+    assert.equal(storageUnknown.isError,true)
+    assert.equal(storageUnknown.value.outcome,'unknown')
+    assert.equal(storageUnknown.value.error_code,'specialist_storage_unavailable')
+    assert.equal(storageUnknown.value.project_id,'other-project')
+    assert.equal(storageUnknown.value.operation_id,proposal)
+    await writeFile(join(root,'owner-specialists'),'specialist-unknown-reason')
+    assert.equal((await callSpecialist('create',create)).isError,true)
+    await writeFile(join(root,'owner-specialists'),'specialist-rejection-wrong-operation')
+    assert.equal((await callSpecialist('create',create)).isError,true)
     await writeFile(join(root,'owner-specialists'),'separate explicit specialist grant')
     assert.equal((await tool('project_specialists',{project_id:'safe-project',operation_id:proposal,action:'list',request:{project_id:'other-project',operation:'list',limit:32}})).rpcError,-32602)
   })

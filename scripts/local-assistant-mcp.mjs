@@ -160,17 +160,21 @@ const specialistInheritSchema=specialistClosed({kind:{type:'string',enum:['inher
 const specialistModelSchema={oneOf:[specialistInheritSchema,specialistClosed({kind:{type:'string',enum:['pinned']},model:{type:'string',minLength:1,maxLength:256}})]}
 const specialistEffortSchema={oneOf:[specialistInheritSchema,specialistClosed({kind:{type:'string',enum:['pinned']},effort:{type:'string',minLength:1,maxLength:64}})]}
 const specialistRouteSchema=specialistClosed({backend:{type:'string',enum:['model_gateway']},route_ref:{type:'string',enum:['hive']},
-  provider:{type:'string',enum:['literouter','openai_compatible','openai_responses']},provider_profile:{oneOf:[specialistIdSchema,{type:'null'}]}})
+  provider:{type:'string',enum:['literouter','openai_compatible','openai_responses']},provider_profile:{oneOf:[
+    {type:'string',enum:['custom','openai','openrouter','groq','gemini','mistral','nvidia_nim','cerebras',
+      'hugging_face','deepseek','xai','together_ai','fireworks_ai','moonshot','zai','sambanova','nebius','rout','anymodel','unorouter']},
+    {type:'null'}]}})
 const specialistPolicySchema={oneOf:[specialistInheritSchema,specialistClosed({kind:{type:'string',enum:['pinned']},
   route:specialistRouteSchema,model:specialistModelSchema,reasoning_effort:specialistEffortSchema})],
-  description:'Use inherit for the current authorized Hive route. Pinned policy requires an independently known exact configured owner route, model and reasoning; this API does not expose a route catalog.'}
+  description:'Use inherit for the current authorized Hive route. A pinned policy must exactly match the primary route, model and effort in the safe configured_routes returned by list with include_route_catalog:true.'}
 const specialistDraftSchema=specialistClosed({display_name:{type:'string',minLength:1,maxLength:128},role_slug:specialistRoleSchema,
   priority:{type:'integer',minimum:1,maximum:100},state:specialistStateSchema,
   instruction:{type:'string',minLength:1,maxLength:8192},model_policy:specialistPolicySchema})
 const specialistMutationFields={project_id:projectIdSchema,expected_binding_digest:specialistDigestSchema,
   operation_id:proposalIdSchema,requested_at_ms:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER}}
 const specialistListSchema=specialistClosed({project_id:projectIdSchema,operation:{type:'string',enum:['list']},
-  limit:{type:'integer',minimum:1,maximum:32},after:{oneOf:[specialistIdSchema,{type:'null'}]}},['project_id','operation','limit'])
+  limit:{type:'integer',minimum:1,maximum:32},after:{oneOf:[specialistIdSchema,{type:'null'}]},
+  include_route_catalog:{type:'boolean',description:'Explicitly request the primary Hive route metadata; omit for the legacy response.'}},['project_id','operation','limit'])
 const specialistSaveFields={...specialistMutationFields,operation:{type:'string',enum:['save']},draft:specialistDraftSchema}
 const specialistCreateSchema=specialistClosed({...specialistSaveFields,specialist_id:{type:'null'},expected:{type:'null'}},Object.keys(specialistSaveFields))
 const specialistReviseSchema=specialistClosed({...specialistSaveFields,specialist_id:specialistIdSchema,expected:specialistExpectedSchema})
@@ -189,13 +193,14 @@ function specialistIntentValid(args) {
   const pin=v=>exactKeys(v,['revision','hash'])&&revision(v.revision)&&validDigest(v.hash)
   const expected=v=>exactKeys(v,['binding_revision','agent','profile'])&&revision(v.binding_revision)&&pin(v.agent)&&pin(v.profile)
   const inherit=v=>exactKeys(v,['kind'])&&v.kind==='inherit'
-  const model=v=>typeof v==='string'&&v.length<=256&&/^[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*$/.test(v)&&
-    !v.includes('://')&&!/^[A-Za-z]:\//.test(v)&&v.split('/').every(part=>part&&part!=='.'&&part!=='..')
-  const effort=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(v)
+  const model=v=>typeof v==='string'&&v.length>0&&v.length<=256&&v.normalize('NFC')===v&&
+    /^[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*$/.test(v)&&!v.includes(':/')&&
+    v.split('/').every(part=>part&&part!=='.'&&part!=='..')
+  const effort=v=>['auto','off','low','medium','high','xhigh','max'].includes(v)
   const choice=(v,key,valid)=>inherit(v)||(exactKeys(v,['kind',key])&&v.kind==='pinned'&&valid(v[key]))
   const route=v=>exactKeys(v,['backend','route_ref','provider','provider_profile'])&&v.backend==='model_gateway'&&v.route_ref==='hive'&&
     ['literouter','openai_compatible','openai_responses'].includes(v.provider)&&
-    (v.provider_profile===null||id(v.provider_profile))&&v.provider_profile!=='cloudflare_workers_ai'
+    (v.provider_profile===null||safeSpecialistProfile(v.provider_profile))&&v.provider_profile!=='cloudflare_workers_ai'
   const policy=v=>inherit(v)||(exactKeys(v,['kind','route','model','reasoning_effort'])&&v.kind==='pinned'&&route(v.route)&&
     choice(v.model,'model',model)&&choice(v.reasoning_effort,'effort',effort))
   const boundedText=(v,limit,multiline)=>typeof v==='string'&&v.trim().length>0&&Buffer.byteLength(v,'utf8')<=limit&&
@@ -204,9 +209,11 @@ function specialistIntentValid(args) {
     boundedText(v.display_name,128,false)&&role(v.role_slug)&&Number.isInteger(v.priority)&&v.priority>=1&&v.priority<=100&&
     ['active','paused','archived'].includes(v.state)&&boundedText(v.instruction,8192,true)&&policy(v.model_policy)
   if(args.action==='list') {
-    const keys=['project_id','operation','limit',...(Object.hasOwn(request,'after')?['after']:[])]
+    const keys=['project_id','operation','limit',...(Object.hasOwn(request,'after')?['after']:[]),
+      ...(Object.hasOwn(request,'include_route_catalog')?['include_route_catalog']:[])]
     return exactKeys(request,keys)&&request.operation==='list'&&Number.isInteger(request.limit)&&request.limit>=1&&request.limit<=32&&
-      (!Object.hasOwn(request,'after')||request.after===null||id(request.after))
+      (!Object.hasOwn(request,'after')||request.after===null||id(request.after))&&
+      (!Object.hasOwn(request,'include_route_catalog')||typeof request.include_route_catalog==='boolean')
   }
   const common=['project_id','operation','expected_binding_digest','operation_id','requested_at_ms']
   if(request.operation_id!==args.operation_id||!validDigest(request.expected_binding_digest)||!safeCount(request.requested_at_ms))return false
@@ -469,16 +476,49 @@ function specialistProjection(value,args) {
   const pin=v=>exactKeys(v,['revision','hash'])&&safeCount(v.revision)&&v.revision>0&&validDigest(v.hash)
   const state=v=>['active','paused','archived'].includes(v)
   const label=v=>typeof v==='string'&&v.trim().length>0&&Buffer.byteLength(v,'utf8')<=1024&&!/[\p{Cc}\p{Cs}]/u.test(v.replace(/[\n\r\t]/g,''))
-  if(!exactKeys(value,['request_id','accepted','project_id','operation_id','result'])||
-      typeof value.request_id!=='string'||value.request_id.length<1||value.request_id.length>128||
-      value.accepted!==true||value.project_id!==args.project_id||value.operation_id!==args.operation_id)invalid()
+  const identityValid=exactKeys(value,['request_id','accepted','project_id','operation_id','result'])&&
+    typeof value.request_id==='string'&&value.request_id.length>=1&&value.request_id.length<=128&&
+    value.project_id===args.project_id&&value.operation_id===args.operation_id
+  if(!identityValid&&exactKeys(value,['request_id','accepted','project_id','operation_id','error_code'])&&
+    typeof value.request_id==='string'&&value.request_id.length>=1&&value.request_id.length<=128&&
+    value.accepted===false&&value.project_id===args.project_id&&value.operation_id===args.operation_id&&
+    safeSpecialistError(value.error_code)) {
+    const outcome=args.action==='list'||definiteSpecialistRejections.has(value.error_code)?'rejected':'unknown'
+    return {request_id:value.request_id,accepted:false,project_id:value.project_id,operation_id:value.operation_id,
+      error_code:value.error_code,outcome}
+  }
+  if(!identityValid||value.accepted!==true)invalid()
   const result=value.result
   if(args.action==='list') {
     if(!exactKeys(result,['kind','page'])||result.kind!=='list')invalid()
     const page=result.page
-    if(!exactKeys(page,['project_binding_digest','rows','next_after'])||!validDigest(page.project_binding_digest)||
+    const legacyPage=exactKeys(page,['project_binding_digest','rows','next_after'])
+    const catalogPage=exactKeys(page,['project_binding_digest','rows','next_after','configured_routes','inherited_runtime_unavailable_reason'])
+    if(!(legacyPage||(catalogPage&&args.request.include_route_catalog===true))||!validDigest(page.project_binding_digest)||
       !Number.isInteger(args.request.limit)||args.request.limit<1||args.request.limit>32||
       !Array.isArray(page.rows)||page.rows.length>args.request.limit)invalid()
+    let configuredRoutes
+    let inheritedReason
+    if(catalogPage) {
+      if(!Array.isArray(page.configured_routes)||page.configured_routes.length>1||
+        !page.configured_routes.every(choice=>exactKeys(choice,['settings','selectable','unsupported_reason'])&&
+          exactKeys(choice.settings,['route','model','reasoning_effort'])&&
+          exactKeys(choice.settings.route,['backend','route_ref','provider','provider_profile'])&&
+          choice.settings.route.backend==='model_gateway'&&choice.settings.route.route_ref==='hive'&&
+          ['literouter','openai_compatible','openai_responses'].includes(choice.settings.route.provider)&&
+          (choice.settings.route.provider_profile===null||safeSpecialistProfile(choice.settings.route.provider_profile))&&
+          safeSpecialistModel(choice.settings.model)&&safeSpecialistEffort(choice.settings.reasoning_effort)&&
+          typeof choice.selectable==='boolean'&&safeSpecialistReason(choice.unsupported_reason)&&
+          choice.selectable===(choice.unsupported_reason===null)))invalid()
+      if(!safeSpecialistReason(page.inherited_runtime_unavailable_reason))invalid()
+      configuredRoutes=page.configured_routes.map(choice=>({
+        backend:choice.settings.route.backend,route_ref:choice.settings.route.route_ref,
+        provider:choice.settings.route.provider,provider_profile:choice.settings.route.provider_profile,
+        model:choice.settings.model,reasoning_effort:choice.settings.reasoning_effort,
+        selectable:choice.selectable,reason_code:choice.unsupported_reason
+      }))
+      inheritedReason=page.inherited_runtime_unavailable_reason
+    }
     let last=args.request.after??''
     for(const row of page.rows) {
       if(!exactKeys(row,['specialist_id','binding_revision','agent','profile_id','profile','display_name','role_slug','priority','state','assignment_state'])||
@@ -489,6 +529,10 @@ function specialistProjection(value,args) {
       last=row.specialist_id
     }
     if(page.next_after!==null&&(page.rows.length!==args.request.limit||page.next_after!==last))invalid()
+    const projectedPage={project_binding_digest:page.project_binding_digest,rows:page.rows,next_after:page.next_after}
+    if(catalogPage)Object.assign(projectedPage,{configured_routes:configuredRoutes,inherited_runtime_unavailable_reason:inheritedReason})
+    return {request_id:value.request_id,accepted:true,project_id:value.project_id,operation_id:value.operation_id,
+      result:{kind:'list',page:projectedPage}}
   } else {
     if(!exactKeys(result,['kind','receipt'])||result.kind!=='save')invalid()
     const row=result.receipt
@@ -511,6 +555,28 @@ function specialistProjection(value,args) {
   // rather than forwarding a raw owner response or attempting to sanitize it.
   return value
 }
+const specialistProfileIds=new Set(['custom','openai','openrouter','groq','gemini','mistral','cloudflare_workers_ai','nvidia_nim','cerebras',
+  'hugging_face','deepseek','xai','together_ai','fireworks_ai','moonshot','zai','sambanova','nebius','rout','anymodel','unorouter'])
+const safeSpecialistProfile=value=>typeof value==='string'&&specialistProfileIds.has(value)
+const safeSpecialistModel=value=>typeof value==='string'&&value.length>0&&value.length<=256&&value.normalize('NFC')===value&&
+  /^[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*$/.test(value)&&!value.includes(':/')&&
+  value.split('/').every(part=>part&&part!=='.'&&part!=='..')
+const safeSpecialistEffort=value=>value===null||['auto','off','low','medium','high','xhigh','max'].includes(value)
+const safeSpecialistReason=value=>value===null||['specialist_backend_or_route_unavailable','specialist_reasoning_unavailable',
+  'specialist_route_not_configured'].includes(value)
+const specialistCoreErrors=new Set(['invalid_specialist_request','invalid_specialist_page','invalid_specialist_model_policy',
+  'invalid_project_settings','permission_denied','project_not_registered','project_binding_changed',
+  'specialist_backend_or_route_unavailable','specialist_model_or_effort_not_configured','specialist_reasoning_unavailable',
+  'specialist_route_not_configured','specialist_storage_unavailable','specialist_revision_conflict',
+  'specialist_operation_conflict','specialist_integrity_mismatch','specialist_assignment_conflict',
+  'specialist_assignment_busy_or_unknown','specialist_project_read_denied','specialist_not_found',
+  'project_unavailable','project_identity_unavailable','unauthorized'])
+const definiteSpecialistRejections=new Set(['invalid_specialist_request','invalid_specialist_page','invalid_specialist_model_policy',
+  'invalid_project_settings','permission_denied','project_not_registered','project_binding_changed',
+  'specialist_backend_or_route_unavailable','specialist_model_or_effort_not_configured','specialist_reasoning_unavailable',
+  'specialist_route_not_configured','specialist_revision_conflict','specialist_project_read_denied',
+  'specialist_not_found','project_unavailable','project_identity_unavailable','unauthorized'])
+function safeSpecialistError(value) { return typeof value==='string'&&specialistCoreErrors.has(value) }
 function projectProjection(result,requestedProject) {
   const caps = result.capabilities
   const allCaps = ['project_status', ...proposalCapabilities]
@@ -897,7 +963,8 @@ async function handle(request) {
     if(projectSpecialists) {
       const payload=JSON.stringify(args.request)
       const result=await usingKey(['bridge','hive-specialists',grantId,args.operation_id,args.action,'--project',args.project_id],undefined,undefined,{payload})
-      reply(id,resultText(specialistProjection(result,args)))
+      const projection=specialistProjection(result,args)
+      reply(id,resultText(projection,projection.accepted!==true))
       return
     }
     if (name==='hive_inventory') {

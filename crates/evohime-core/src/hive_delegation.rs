@@ -1774,7 +1774,7 @@ impl ToolAgent {
         validate_hive_workspace(&context.workspace_root).await?;
         let parsed = evohime_tool_runtime::agent::parse_hive_delegate_input(&input)?;
         let role = validate_role_slug(&parsed.role)?;
-        let mut specialist = self
+        let selection = self
             .select_manual_specialist(
                 delivery,
                 project_id,
@@ -1783,12 +1783,57 @@ impl ToolAgent {
                 parsed.specialist_id.as_deref(),
                 parsed.specialist_binding_revision,
             )
-            .await?;
+            .await;
+        let (mut specialist, matching_manual_role) = match selection {
+            Ok(selection) => (selection.specialist, selection.matching_role),
+            Err(error) => {
+                let reason = match &error {
+                    ToolError::Execution(code)
+                        if matches!(
+                            code.as_str(),
+                            "hive_specialist_recovery_or_busy" | "hive_specialist_busy"
+                        ) =>
+                    {
+                        Some("busy")
+                    }
+                    ToolError::Execution(code)
+                        if code == "hive_specialist_route_unavailable"
+                            || code == "hive_specialist_backend_unavailable" =>
+                    {
+                        Some("route_rejected")
+                    }
+                    _ => None,
+                };
+                if let (Some(project_id), Some(reason)) = (project_id, reason) {
+                    self.record_specialist_selection(
+                        parent_task_id,
+                        project_id,
+                        &role,
+                        false,
+                        true,
+                        reason,
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+        };
         if specialist.as_ref().is_some_and(|manual| {
             input.get("model_route").is_some_and(|route| {
                 route.as_str() != Some(manual.selected.route.route_ref.as_str())
             })
         }) {
+            if let Some(project_id) = project_id {
+                self.record_specialist_selection(
+                    parent_task_id,
+                    project_id,
+                    &role,
+                    false,
+                    true,
+                    "route_rejected",
+                )
+                .await;
+            }
             return Err(ToolError::Execution(
                 "hive_specialist_route_override_forbidden".into(),
             ));
@@ -1804,10 +1849,34 @@ impl ToolAgent {
         } else if let Some(custom) = self.resolve_custom_role_tools(&role, project_id).await {
             custom
         } else {
+            if let Some(project_id) = project_id {
+                self.record_specialist_selection(
+                    parent_task_id,
+                    project_id,
+                    &role,
+                    false,
+                    matching_manual_role,
+                    "no_matching_role",
+                )
+                .await;
+            }
             return Err(ToolError::Execution(format!(
                 "unknown Hive role '{role}'; use a built-in role or register it first via hive_register_role"
             )));
         };
+        if specialist.is_none() {
+            if let Some(project_id) = project_id {
+                self.record_specialist_selection(
+                    parent_task_id,
+                    project_id,
+                    &role,
+                    false,
+                    matching_manual_role,
+                    "generic_fallback",
+                )
+                .await;
+            }
+        }
         let scoped_implementer = role
             .eq("implementer")
             .then(|| normalized_implementer_scope(parsed.scope.as_deref()))
@@ -2026,6 +2095,19 @@ impl ToolAgent {
             .as_ref()
             .and_then(|pin| pin.assignment.as_ref())
             .map(|context| context.assignment.clone());
+        if specialist.is_some() {
+            if let Some(project_id) = project_id {
+                self.record_specialist_selection(
+                    parent_task_id,
+                    project_id,
+                    &role,
+                    true,
+                    true,
+                    "exact_specialist_selected",
+                )
+                .await;
+            }
+        }
         let specialist_ledger = execution_context
             .hive_specialist_execution
             .as_ref()

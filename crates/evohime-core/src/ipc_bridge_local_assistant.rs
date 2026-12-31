@@ -6367,7 +6367,7 @@ mod tests {
         // global 8 KiB outer limit, without introducing any specialist effects.
         let specialist_payload = format!(
             "{}{}",
-            json!({"operation":"list","project_id":other_project,"limit":1}),
+            json!({"operation":"list","project_id":other_project,"limit":1,"include_route_catalog":true}),
             "\n".repeat(12 * 1024)
         );
         let specialist_digest = crate::sha256_hex(format!("list\0{specialist_payload}").as_bytes());
@@ -6498,7 +6498,10 @@ mod tests {
         assert_eq!(listed["operation_id"], specialist_id);
         assert_eq!(listed["result"]["kind"], "list");
         assert_eq!(listed["result"]["page"]["rows"], json!([]));
-        assert!(listed["result"]["page"].get("configured_routes").is_none());
+        assert_eq!(listed["result"]["page"]["configured_routes"], json!([]));
+        assert!(listed["result"]["page"]
+            .get("inherited_runtime_unavailable_reason")
+            .is_some());
         let nonce = bridge
             .local_assistant_bridge_inner(&envelope(), &challenge, Some(&cli))
             .await

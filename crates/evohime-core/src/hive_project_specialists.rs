@@ -42,6 +42,8 @@ enum Request {
         project_id: String,
         after: Option<String>,
         limit: usize,
+        #[serde(default)]
+        include_route_catalog: bool,
     },
     Get {
         project_id: String,
@@ -1116,6 +1118,12 @@ pub(crate) fn execute_signed(
     if matches!(&request, Request::Get { .. }) {
         return serde_json::json!({"accepted":false,"error_code":"permission_denied"});
     }
+    // The route catalog is opt-in so installed older clients retain their
+    // closed legacy list response and need no new pairing.
+    let include_route_catalog = matches!(
+        &request,
+        Request::List { include_route_catalog: true, .. }
+    );
     // The signed caller authenticates a distinct grant/revision/target/intent
     // domain. Never reuse the native owner's raw payload hash for replay.
     match operate(
@@ -1127,6 +1135,14 @@ pub(crate) fn execute_signed(
         authenticated_request_hash,
     ) {
         Ok(ResultView::List { page }) => {
+            let configured_routes: Vec<_> = page
+                .configured_routes
+                .into_iter()
+                .filter(|choice| {
+                    choice.settings.route.backend == HiveExecutionBackend::ModelGateway
+                        && choice.settings.route.route_ref == "hive"
+                })
+                .collect();
             let rows: Vec<_> = page
                 .rows
                 .into_iter()
@@ -1146,12 +1162,19 @@ pub(crate) fn execute_signed(
                     })
                 })
                 .collect();
-            // The owner page also contains provider profiles, configured routes
-            // and existing model policies. None are exported by this bridge.
-            serde_json::json!({"accepted":true,"result":{"kind":"list","page":{
+            // Existing model policies and owner profile configuration remain private.
+            // The optional catalog exposes only closed primary-route metadata.
+            let mut projection = serde_json::json!({
                 "project_binding_digest":page.project_binding_digest,
                 "rows":rows,"next_after":page.next_after,
-            }}})
+            });
+            if include_route_catalog {
+                // Only an explicitly requested primary route; never credentials or fallback.
+                projection["configured_routes"] = serde_json::json!(configured_routes);
+                projection["inherited_runtime_unavailable_reason"] =
+                    serde_json::json!(page.inherited_runtime_unavailable_reason);
+            }
+            serde_json::json!({"accepted":true,"result":{"kind":"list","page":projection}})
         }
         Ok(ResultView::Save { receipt }) => serde_json::json!({"accepted":true,"result":{
             "kind":"save","receipt":{
@@ -1321,6 +1344,14 @@ mod tests {
             let page = &result["result"]["page"];
             assert_eq!(page["rows"].as_array().unwrap().len(), 1);
             assert!(page.get("configured_routes").is_none());
+            assert!(page.get("inherited_runtime_unavailable_reason").is_none());
+            let catalog_list = json!({"operation":"list","project_id":project_id,"limit":1,
+                "include_route_catalog":true}).to_string();
+            let catalog_result =
+                execute_signed(db.connection_mut(), &settings, None, &catalog_list, now, &grant_a);
+            assert_eq!(catalog_result["accepted"], true);
+            assert_eq!(catalog_result["result"]["page"]["configured_routes"], json!([]));
+            assert!(catalog_result["result"]["page"].get("inherited_runtime_unavailable_reason").is_some());
             assert!(page["rows"][0].get("model_policy").is_none());
             assert!(page["rows"][0].get("membership").is_none());
             assert!(!result.to_string().contains("Private instruction fixture"));
@@ -1608,6 +1639,81 @@ mod tests {
         assert_eq!(
             validate_policy(&wrong, &routes),
             Err("specialist_route_not_configured")
+        );
+    }
+
+    #[test]
+    fn configured_route_catalog_matches_exact_model_and_effort_without_credentials() {
+        use evohime_model_gateway::{ModelRouteConfig, ProviderProfileId};
+        let settings = HiveSettings {
+            hive_provider_profile: Some("rout".into()),
+            hive_model: Some("qwen/qwen4-35b".into()),
+            hive_reasoning_effort: None,
+            ..HiveSettings::default()
+        };
+        let route = ModelRouteConfig::openai_compatible(
+            "test-secret-never-export-this",
+            "https://example.invalid/v1",
+            "qwen/qwen4-35b",
+        )
+        .with_provider_profile(ProviderProfileId::Rout, None);
+        let gateway = ModelGatewayConfig {
+            default_route: "hive".into(),
+            routes: [("hive".into(), route)].into_iter().collect(),
+        };
+        let configured = configured_routes(&settings, Some(&gateway));
+        assert_eq!(configured.len(), 1);
+        assert_eq!(configured[0].route.route_ref, "hive");
+        assert_eq!(configured[0].route.provider.as_deref(), Some("openai_compatible"));
+        assert_eq!(configured[0].route.provider_profile.as_deref(), Some("rout"));
+        assert_eq!(configured[0].model, "qwen/qwen4-35b");
+        assert_eq!(configured[0].reasoning_effort, None);
+        let serialized = serde_json::to_string(&route_choices(configured.clone())).unwrap();
+        assert!(!serialized.contains("test-secret-never-export-this"));
+
+        let exact = ModelPolicy::Pinned {
+            route: configured[0].route.clone(),
+            model: ModelSelection::Pinned {
+                model: "qwen/qwen4-35b".into(),
+            },
+            reasoning_effort: ReasoningPolicy::Inherit,
+        };
+        assert_eq!(validate_policy(&exact, &configured), Ok(()));
+        let wrong_model = ModelPolicy::Pinned {
+            route: configured[0].route.clone(),
+            model: ModelSelection::Pinned {
+                model: "qwen/other".into(),
+            },
+            reasoning_effort: ReasoningPolicy::Inherit,
+        };
+        assert_eq!(
+            validate_policy(&wrong_model, &configured),
+            Err("specialist_model_or_effort_not_configured")
+        );
+        let wrong_effort_pin = ModelPolicy::Pinned {
+            route: configured[0].route.clone(),
+            model: ModelSelection::Pinned {
+                model: "qwen/qwen4-35b".into(),
+            },
+            reasoning_effort: ReasoningPolicy::Pinned {
+                effort: "low".into(),
+            },
+        };
+        assert_eq!(
+            validate_policy(&wrong_effort_pin, &configured),
+            Err("specialist_model_or_effort_not_configured")
+        );
+        let mut wrong_effort_settings = settings;
+        wrong_effort_settings.hive_reasoning_effort = Some("medium".into());
+        let wrong_effort = configured_routes(&wrong_effort_settings, Some(&gateway));
+        assert_eq!(wrong_effort.len(), 1);
+        assert_eq!(
+            validate_policy(&exact, &wrong_effort),
+            Err("specialist_reasoning_unavailable")
+        );
+        assert_eq!(
+            route_choices(wrong_effort)[0].unsupported_reason,
+            Some("specialist_reasoning_unavailable")
         );
     }
 

@@ -402,8 +402,8 @@
         "en": "Hive: persistent project specialists"
       },
       "summary": {
-        "ru": "Ручная настройка и подписанное управление опубликованы; создание, пауза, изменение и архивирование проверены на установленной Еве. Реальное назначение специалиста Королевой проверяется.",
-        "en": "Manual configuration and signed management are released; creation, pause, revision and retirement were verified on an installed Eve. Live Queen assignment is still being tested."
+        "ru": "Создание, пауза, изменение и архивирование специалистов проверены через MCP на установленной Еве. Назначение конкретного специалиста в первом живом цикле не подтверждено.",
+        "en": "Specialist creation, pause, revision and retirement were verified through MCP on an installed Eve. Assignment of a specific specialist during the first live cycle remains unconfirmed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/220-0-hive-project-specialists.md"
     }

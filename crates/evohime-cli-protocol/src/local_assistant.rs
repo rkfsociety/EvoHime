@@ -130,6 +130,77 @@ fn specialist_response_valid(
     fn state(value: &Value) -> bool {
         matches!(value.as_str(), Some("active" | "paused" | "archived"))
     }
+    fn route_reason(value: &Value) -> bool {
+        value.is_null()
+            || matches!(
+                value.as_str(),
+                Some(
+                    "specialist_backend_or_route_unavailable"
+                        | "specialist_reasoning_unavailable"
+                        | "specialist_route_not_configured"
+                )
+            )
+    }
+    fn normalized_model(value: &Value) -> bool {
+        value.as_str().is_some_and(|model| {
+            !model.is_empty()
+                && model.len() <= 256
+                && model.as_bytes()[0].is_ascii_alphanumeric()
+                && model.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"_.:/@+-".contains(&byte)
+                })
+                && !model.contains(":/")
+                && !model
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..")
+        })
+    }
+    fn configured_route(value: &Value) -> bool {
+        let Some(fields) = value.as_object() else {
+            return false;
+        };
+        let settings = &value["settings"];
+        let route = &settings["route"];
+        fields.len() == 3
+            && ["settings", "selectable", "unsupported_reason"]
+                .iter()
+                .all(|key| fields.contains_key(*key))
+            && settings.as_object().is_some_and(|settings| {
+                settings.len() == 3
+                    && ["route", "model", "reasoning_effort"]
+                        .iter()
+                        .all(|key| settings.contains_key(*key))
+            })
+            && route.as_object().is_some_and(|route| {
+                route.len() == 4
+                    && ["backend", "route_ref", "provider", "provider_profile"]
+                        .iter()
+                        .all(|key| route.contains_key(*key))
+            })
+            && route["backend"] == "model_gateway"
+            && route["route_ref"] == "hive"
+            && matches!(
+                route["provider"].as_str(),
+                Some("literouter" | "openai_compatible" | "openai_responses")
+            )
+            && (route["provider_profile"].is_null()
+                || matches!(
+                    route["provider_profile"].as_str(),
+                    Some("custom" | "openai" | "openrouter" | "groq" | "gemini" | "mistral"
+                        | "cloudflare_workers_ai" | "nvidia_nim" | "cerebras" | "hugging_face"
+                        | "deepseek" | "xai" | "together_ai" | "fireworks_ai" | "moonshot"
+                        | "zai" | "sambanova" | "nebius" | "rout" | "anymodel" | "unorouter")
+                ))
+            && normalized_model(&settings["model"])
+            && (settings["reasoning_effort"].is_null()
+                || matches!(
+                    settings["reasoning_effort"].as_str(),
+                    Some("auto" | "off" | "low" | "medium" | "high" | "xhigh" | "max")
+                ))
+            && value["selectable"].is_boolean()
+            && (value["selectable"].as_bool() == Some(value["unsupported_reason"].is_null()))
+            && route_reason(&value["unsupported_reason"])
+    }
     if !keys(
         value,
         &[
@@ -152,8 +223,24 @@ fn specialist_response_valid(
             return false;
         }
         let page = &result["page"];
-        if !keys(page, &["project_binding_digest", "rows", "next_after"])
+        let legacy_page = keys(page, &["project_binding_digest", "rows", "next_after"]);
+        let catalog_page = keys(
+            page,
+            &[
+                "project_binding_digest",
+                "rows",
+                "next_after",
+                "configured_routes",
+                "inherited_runtime_unavailable_reason",
+            ],
+        );
+        if !(legacy_page || (catalog_page && intent["include_route_catalog"].as_bool() == Some(true)))
             || !digest(&page["project_binding_digest"])
+            || (catalog_page
+                && (!page["configured_routes"].as_array().is_some_and(|routes| {
+                    routes.len() <= 1 && routes.iter().all(configured_route)
+                })
+                    || !route_reason(&page["inherited_runtime_unavailable_reason"])))
         {
             return false;
         }
@@ -285,6 +372,53 @@ fn specialist_response_valid(
                         .and_then(|n| n.checked_add(1))
                         == receipt["profile"]["revision"].as_u64())
         }
+}
+
+fn specialist_rejection_valid(
+    value: &Value,
+    request_id: &str,
+    project_id: &str,
+    operation_id: &str,
+) -> bool {
+    let safe_reason = matches!(
+        value["error_code"].as_str(),
+        Some(
+            "invalid_specialist_request"
+                | "invalid_specialist_page"
+                | "invalid_specialist_model_policy"
+                | "invalid_project_settings"
+                | "permission_denied"
+                | "project_not_registered"
+                | "project_binding_changed"
+                | "specialist_backend_or_route_unavailable"
+                | "specialist_model_or_effort_not_configured"
+                | "specialist_reasoning_unavailable"
+                | "specialist_route_not_configured"
+                | "specialist_storage_unavailable"
+                | "specialist_revision_conflict"
+                | "specialist_operation_conflict"
+                | "specialist_integrity_mismatch"
+                | "specialist_assignment_conflict"
+                | "specialist_assignment_busy_or_unknown"
+                | "specialist_project_read_denied"
+                | "specialist_not_found"
+                | "project_unavailable"
+                | "project_identity_unavailable"
+                | "unauthorized"
+        )
+    );
+    let exact_keys = value.as_object().is_some_and(|fields| {
+        fields.len() == 5
+            && ["request_id", "accepted", "error_code", "project_id", "operation_id"]
+                .iter()
+                .all(|key| fields.contains_key(*key))
+    });
+    exact_keys
+        && value["accepted"].as_bool() == Some(false)
+        && value["request_id"].as_str() == Some(request_id)
+        && value["project_id"].as_str() == Some(project_id)
+        && value["operation_id"].as_str() == Some(operation_id)
+        && safe_reason
 }
 
 fn valid_project_id(id: &str) -> bool {
@@ -2432,11 +2566,25 @@ where
         )?;
         let expected_request_id = envelope.request_id.clone();
         let value = self.bridge_exchange(envelope).await?;
-        if value["accepted"].as_bool() != Some(true) {
-            return Err("local_bridge_specialists_rejected".into());
-        }
         let intent: Value = serde_json::from_str(payload)
             .map_err(|_| "invalid_local_bridge_specialists".to_owned())?;
+        if value["accepted"].as_bool() == Some(false) {
+            if !specialist_rejection_valid(
+                &value,
+                &expected_request_id,
+                project_id,
+                operation_id,
+            ) {
+                return Err("local_bridge_invalid_response".into());
+            }
+            return Ok(json!({
+                "accepted":false,
+                "error_code":value["error_code"],
+                "request_id":expected_request_id,
+                "project_id":project_id,
+                "operation_id":operation_id,
+            }));
+        }
         if !specialist_response_valid(
             &value,
             &expected_request_id,
@@ -4003,5 +4151,57 @@ mod projection_tests {
         assert!(safe_schedule_inventory(&inventory, "wrong").is_err());
         inventory["runs"][0]["definition_revision"] = json!(2);
         assert!(safe_schedule_inventory(&inventory, "registered").is_err());
+    }
+
+    #[test]
+    fn specialist_rejections_keep_only_correlated_typed_core_reasons() {
+        let request = "request-a";
+        let project = "project-a";
+        let operation = "operation-a";
+        let rejection = json!({
+            "request_id":request,"accepted":false,"error_code":"specialist_model_or_effort_not_configured",
+            "project_id":project,"operation_id":operation
+        });
+        assert!(specialist_rejection_valid(&rejection, request, project, operation));
+        assert!(!specialist_rejection_valid(&rejection, "other", project, operation));
+        assert!(!specialist_rejection_valid(&rejection, request, "other", operation));
+        assert!(!specialist_rejection_valid(&rejection, request, project, "other"));
+        let mut unsafe_reason = rejection.clone();
+        unsafe_reason["error_code"] = json!("private_provider_diagnostic");
+        assert!(!specialist_rejection_valid(
+            &unsafe_reason,
+            request,
+            project,
+            operation
+        ));
+        let mut extra_data = rejection;
+        extra_data["provider_response"] = json!("secret");
+        assert!(!specialist_rejection_valid(&extra_data, request, project, operation));
+    }
+
+    #[test]
+    fn specialist_list_accepts_only_closed_legacy_or_primary_route_catalog_pages() {
+        let request = "request-a";
+        let project = "project-a";
+        let operation = "operation-a";
+        let base = json!({"request_id":request,"accepted":true,"project_id":project,"operation_id":operation,
+            "result":{"kind":"list","page":{"project_binding_digest":"a".repeat(64),"rows":[],"next_after":null}}});
+        let legacy_intent = json!({"limit":1});
+        assert!(specialist_response_valid(&base, request, project, operation, "list", &legacy_intent));
+        let intent = json!({"limit":1,"include_route_catalog":true});
+        let mut current = base.clone();
+        current["result"]["page"]["configured_routes"] = json!([{
+            "settings":{"route":{"backend":"model_gateway","route_ref":"hive","provider":"openai_compatible","provider_profile":"rout"},
+                "model":"qwen/qwen4-35b","reasoning_effort":null},
+            "selectable":true,"unsupported_reason":null
+        }]);
+        current["result"]["page"]["inherited_runtime_unavailable_reason"] = Value::Null;
+        assert!(!specialist_response_valid(&current, request, project, operation, "list", &legacy_intent));
+        assert!(specialist_response_valid(&current, request, project, operation, "list", &intent));
+        current["result"]["page"]["configured_routes"][0]["settings"]["route"]["route_ref"] = json!("hive_fallback");
+        assert!(!specialist_response_valid(&current, request, project, operation, "list", &intent));
+        current = base;
+        current["result"]["page"]["configured_routes"] = json!([]);
+        assert!(!specialist_response_valid(&current, request, project, operation, "list", &intent));
     }
 }
