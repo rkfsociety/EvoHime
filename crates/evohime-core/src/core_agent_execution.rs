@@ -3426,6 +3426,34 @@ fn goal_create_identity(
     format!("goal-{}", crate::sha256_hex(payload.to_string().as_bytes()))
 }
 
+/// Builds a bounded idempotency key for a model `goal_verify` call.
+///
+/// The ordered JSON tuple binds the operation to its task, goal, criterion and
+/// exact evidence payload while avoiding raw identifiers exceeding storage's
+/// 128-character id limit. It intentionally omits the current goal version so
+/// replaying the same successful call after a lost response returns its stored
+/// result instead of attempting a second mutation.
+fn goal_verify_idempotency_key(
+    task_id: &str,
+    goal_id: &str,
+    criterion_id: &str,
+    evidence_ref: &str,
+    evidence_summary: &str,
+) -> String {
+    let payload = serde_json::json!([
+        "goal_verify",
+        task_id,
+        goal_id,
+        criterion_id,
+        evidence_ref,
+        evidence_summary
+    ]);
+    format!(
+        "agent-verify:{}",
+        crate::sha256_hex(payload.to_string().as_bytes())
+    )
+}
+
 const GOAL_CREATE_TIMEOUT_MESSAGE: &str =
     "goal_create timed out; retry the same arguments once to recover an existing goal, or continue ordinary work without creating another goal";
 
@@ -11399,9 +11427,12 @@ impl ToolAgent {
                             let short_digest =
                                 summary_digest.get(..16).unwrap_or(summary_digest.as_str());
                             let evidence_ref = format!("task:{task_id}:{short_digest}");
-                            let idempotency_key = format!(
-                                "agent-verify:{task_id}:{}:{}:{}:{}",
-                                parsed.goal_id, parsed.criterion_id, current.version, short_digest
+                            let idempotency_key = goal_verify_idempotency_key(
+                                &task_id,
+                                &parsed.goal_id,
+                                &parsed.criterion_id,
+                                &parsed.evidence_ref,
+                                &parsed.evidence_summary,
                             );
                             let command_hash = crate::sha256_hex(
                                 format!(
@@ -16783,6 +16814,81 @@ mod tests {
         assert_ne!(
             super::goal_create_identity("task-1", &first),
             super::goal_create_identity("task-1", &changed)
+        );
+    }
+
+    #[test]
+    fn goal_verify_without_model_key_gets_bounded_scoped_idempotency_key() {
+        let parsed = evohime_tool_runtime::goal::parse_input(&serde_json::json!({
+            "goal_id": format!("goal-{}", "a".repeat(64)),
+            "criterion_id": "criterion-12",
+            "evidence_ref": "task-12345678/read/abcdef12",
+            "evidence_summary": "The observed file matches the requested criterion"
+        }))
+        .expect("the model-facing goal_verify payload has no idempotency_key field");
+        let key = super::goal_verify_idempotency_key(
+            "task-12345678-1234-1234-1234-123456789012",
+            &parsed.goal_id,
+            &parsed.criterion_id,
+            &parsed.evidence_ref,
+            &parsed.evidence_summary,
+        );
+        let summary_digest = crate::sha256_hex(
+            format!("{}:{}", parsed.evidence_ref, parsed.evidence_summary).as_bytes(),
+        );
+        let legacy_key = format!(
+            "agent-verify:{}:{}:{}:{}:{}",
+            "task-12345678-1234-1234-1234-123456789012",
+            parsed.goal_id,
+            parsed.criterion_id,
+            1,
+            summary_digest.get(..16).unwrap_or(summary_digest.as_str())
+        );
+        assert!(legacy_key.chars().count() > 128);
+        assert_eq!(key.len(), 77);
+        assert!(key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':')));
+        assert_eq!(
+            key,
+            super::goal_verify_idempotency_key(
+                "task-12345678-1234-1234-1234-123456789012",
+                &parsed.goal_id,
+                &parsed.criterion_id,
+                &parsed.evidence_ref,
+                &parsed.evidence_summary,
+            ),
+            "a retry with identical scoped evidence must replay the same command"
+        );
+        assert_ne!(
+            key,
+            super::goal_verify_idempotency_key(
+                "task-other",
+                &parsed.goal_id,
+                &parsed.criterion_id,
+                &parsed.evidence_ref,
+                &parsed.evidence_summary,
+            )
+        );
+        assert_ne!(
+            key,
+            super::goal_verify_idempotency_key(
+                "task-12345678-1234-1234-1234-123456789012",
+                &parsed.goal_id,
+                "criterion-13",
+                &parsed.evidence_ref,
+                &parsed.evidence_summary,
+            )
+        );
+        assert_ne!(
+            key,
+            super::goal_verify_idempotency_key(
+                "task-12345678-1234-1234-1234-123456789012",
+                &parsed.goal_id,
+                &parsed.criterion_id,
+                &parsed.evidence_ref,
+                "different evidence",
+            )
         );
     }
 
