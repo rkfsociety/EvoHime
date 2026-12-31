@@ -155,7 +155,7 @@ pub async fn run(command: Command) -> ExitCode {
                 let parsed = serde_json::from_str::<SpecialistInput>(&input);
                 input.into_bytes().fill(0);
                 match parsed {
-                    Ok(mut value) if value.payload.len() <= 32 * 1024 => {
+                    Ok(value) if value.payload.len() <= 32 * 1024 => {
                         let result = client
                             .local_bridge_hive_project_specialists(
                                 &connection_id,
