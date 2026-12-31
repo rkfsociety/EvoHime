@@ -24,7 +24,7 @@ const PROBE_ERROR_LABEL: Record<Exclude<AntigravityProbeStatus['probe_error'], n
 function modelLabel(id: string): string {
   if (id === PILOT_MODEL) return 'Carbon / Medium'
   const words = id.replace(/^gemini-/, '').split('-')
-  return words.map(word => word.length <= 2 ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)).join(' ')
+  return words.map(word => word.length <= 2 ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
 }
 
 function modelGroup(id: string): string {
@@ -35,7 +35,7 @@ function modelGroup(id: string): string {
 
 function reasoningLabel(id: string): string | null {
   const suffix = id.split('-').at(-1)?.toLowerCase()
-  return suffix && REASONING_SUFFIXES.has(suffix) ? suffix[0].toUpperCase() + suffix.slice(1) : null
+  return suffix && REASONING_SUFFIXES.has(suffix) ? suffix.charAt(0).toUpperCase() + suffix.slice(1) : null
 }
 
 /** Settings view for bounded metadata. It never starts an Antigravity request. */

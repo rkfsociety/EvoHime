@@ -29,8 +29,10 @@ describe('settings modal', () => {
     expect(panel.querySelectorAll('[role=tab]')).toHaveLength(3)
     await userEvent.click(screen.getByRole('tab', { name: 'Antigravity CLI' }))
     expect(screen.getByRole('heading', { name: 'Antigravity CLI' })).toBeTruthy()
-    expect(screen.getByText('Это локальный CLI-исполнитель. Он не является API-провайдером и не использует ключ API.')).toBeTruthy()
-    expect(screen.getByRole('status').textContent).toContain('Нажми «Проверить Antigravity CLI»')
+    expect(screen.getByRole('button', { name: 'Проверить авторизацию' })).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('Проверка ещё не выполнялась.')
+    expect(screen.queryByRole('button', { name: 'Войти через ChatGPT' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Модели Antigravity' })).toBeNull()
   })
 
   it('shows the six ordinary tabs and discloses all five specialist tabs on demand', async () => {

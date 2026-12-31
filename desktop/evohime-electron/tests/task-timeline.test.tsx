@@ -168,11 +168,12 @@ describe('task timeline', () => {
     it('keeps the persistent personal chat outside the registered-project native route', async () => {
       respond = command => {
         if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
-        if (command === 'chat.open') return ok({ id: PERSONAL_CHAT_ID, workspacePath: null, title: 'Личный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] })
+        if (command === 'chat.open') return ok({ id: PERSONAL_CHAT_ID, workspacePath: null, title: PERSONAL_CHAT_TITLE, createdMs: 1, updatedMs: 1, taskIds: [], messages: [] })
         if (command === 'chat.list') return ok([])
         return ok({ selected: workspace, options: [] })
       }
-      render(<TaskTimeline {...props} chatId={PERSONAL_CHAT_ID} events={[]} />)
+      render(<TaskTimeline {...props} workspace={null} chatId={PERSONAL_CHAT_ID} events={[]} />)
+      await screen.findByRole('heading', { name: PERSONAL_CHAT_TITLE })
       const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
       expect((nativeOption as HTMLOptionElement).disabled).toBe(true)
       await waitFor(() => expect(nativeOption.textContent).toContain('Откройте обычный чат, сохранённый в выбранном зарегистрированном проекте.'))
