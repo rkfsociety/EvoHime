@@ -178,7 +178,7 @@ fn add_sid_ace(
             "GetNamedSecurityInfoW failed with Win32 error {status}"
         ));
     }
-    let mut access = EXPLICIT_ACCESS_W {
+    let access = EXPLICIT_ACCESS_W {
         grfAccessPermissions: rights,
         grfAccessMode: mode,
         grfInheritance: inheritance,
@@ -192,7 +192,7 @@ fn add_sid_ace(
     };
     let mut new_dacl = ptr::null_mut();
     // SAFETY: SID and old DACL are live; new ACL is allocated by the API.
-    let status = unsafe { SetEntriesInAclW(1, &mut access, old_dacl, &mut new_dacl) };
+    let status = unsafe { SetEntriesInAclW(1, &access, old_dacl, &mut new_dacl) };
     if status != 0 {
         unsafe { LocalFree(descriptor.cast()) };
         return Err(format!("SetEntriesInAclW failed with Win32 error {status}"));
@@ -399,6 +399,10 @@ impl AppContainerFixture {
         let marker = scratch.join("child-result.txt");
         let system_root = std::env::var_os("SystemRoot")
             .ok_or_else(|| "SystemRoot is absent on the Windows CI runner".to_owned())?;
+        // Windows resolves the AppContainer profile from LOCALAPPDATA at launch.
+        // Supply only that host path; the OS redirects it for the container.
+        let local_appdata = std::env::var("LOCALAPPDATA")
+            .map_err(|_| "LOCALAPPDATA is absent or invalid on the Windows CI runner".to_owned())?;
         let mut vars = vec![
             ("EVOHIME_FIXTURE_EXPECTED_SID", sid.clone()),
             (
@@ -413,6 +417,7 @@ impl AppContainerFixture {
                 "EVOHIME_FIXTURE_MARKER",
                 marker.to_string_lossy().into_owned(),
             ),
+            ("LOCALAPPDATA", local_appdata),
             ("SystemRoot", system_root.to_string_lossy().into_owned()),
             ("WINDIR", system_root.to_string_lossy().into_owned()),
             (
@@ -425,7 +430,7 @@ impl AppContainerFixture {
             ("TEMP", scratch.to_string_lossy().into_owned()),
             ("TMP", scratch.to_string_lossy().into_owned()),
         ];
-        vars.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        vars.sort_by_key(|a| a.0.to_ascii_lowercase());
         let mut environment = Vec::<u16>::new();
         for (key, value) in vars {
             environment.extend(format!("{key}={value}").encode_utf16());
