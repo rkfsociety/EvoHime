@@ -211,6 +211,8 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                 .collect(),
             project_permissions: settings.project_permissions.clone(),
             projects,
+            // Core alone enriches the snapshot with authoritative queue and host samples.
+            execution_queues: std::collections::BTreeMap::new(),
             hive_execution_backend: settings.hive_execution_backend,
             hive_codex_model: settings.hive_codex_model.clone(),
             hive_codex_reasoning_effort: settings.hive_codex_reasoning_effort.clone(),
@@ -239,6 +241,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
             llm_dispatch_interval_secs: settings.llm_dispatch_interval_secs,
             observation_status: observation_status_from(observation),
             next_wake_at_ms: observation.next_observation_at_ms,
+            host_resources: None,
         }
     }
 }
@@ -1001,6 +1004,8 @@ mod tests {
         assert_eq!(value["schema_version"], HIVE_STATE_SCHEMA_VERSION);
         assert_eq!(value["observation_status"], snapshot.observation_status);
         assert!(value.get("next_wake_at_ms").is_none());
+        assert!(value.get("host_resources").is_none());
+        assert!(value.get("execution_queues").is_none());
         assert!(value["budget"]["hour_cap"].is_number());
         assert!(value["budget"]["four_hour_cap"].is_number());
         assert_eq!(value["queen"]["reason"], "");

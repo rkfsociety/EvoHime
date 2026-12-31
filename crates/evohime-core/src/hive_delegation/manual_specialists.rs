@@ -827,6 +827,7 @@ impl ToolAgent {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn select_manual_specialist(
         &self,
         delivery: &HiveDelivery,
@@ -1361,9 +1362,15 @@ mod tests {
                 project_binding_digest: member.project_binding_digest.clone(),
                 specialist_id: member.specialist_id.clone(),
                 binding_revision: member.binding_revision,
-                agent: member.agent.clone(),
+                agent: storage::RevisionPin {
+                    revision: member.agent_revision,
+                    hash: member.agent_hash.clone(),
+                },
                 profile_id: member.profile_id.clone(),
-                profile: member.profile.clone(),
+                profile: storage::RevisionPin {
+                    revision: member.profile_revision,
+                    hash: member.profile_hash.clone(),
+                },
                 root_task_id: "root-task".into(),
                 child_task_id: child_id.into(),
                 execution_owner_id: "core-hive-specialist".into(),
@@ -1513,9 +1520,15 @@ mod tests {
             project_binding_digest: member.project_binding_digest.clone(),
             specialist_id: member.specialist_id.clone(),
             binding_revision: member.binding_revision,
-            agent: member.agent.clone(),
+            agent: storage::RevisionPin {
+                revision: member.agent_revision,
+                hash: member.agent_hash.clone(),
+            },
             profile_id: member.profile_id.clone(),
-            profile: member.profile.clone(),
+            profile: storage::RevisionPin {
+                revision: member.profile_revision,
+                hash: member.profile_hash.clone(),
+            },
             root_task_id: "root-task".into(),
             child_task_id: "foreign-generation-child".into(),
             execution_owner_id: "core-hive-specialist".into(),
