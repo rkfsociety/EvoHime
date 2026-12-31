@@ -1409,10 +1409,19 @@ mod tests {
         .unwrap()
         .is_none());
 
+        let duplicate_child = pin(
+            "duplicate-child-after-terminal-assignment",
+            SPECIALIST_OWNER_GENERATION.as_str(),
+            "child-abandoned",
+        );
+        assert!(matches!(
+            storage::reserve_assignment(connection, &duplicate_child),
+            Err(storage::SpecialistStoreError::AssignmentConflict)
+        ));
         let abandoned = pin(
             "second-same-process-abandoned-pre-dispatch",
             SPECIALIST_OWNER_GENERATION.as_str(),
-            "child-abandoned",
+            "child-abandoned-second",
         );
         storage::reserve_assignment(connection, &abandoned).unwrap();
         let (leased_member, lease) = choose(
