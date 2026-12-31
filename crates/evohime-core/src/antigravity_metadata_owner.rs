@@ -2,9 +2,10 @@
 //! A Job Object limits process lifetime, not filesystem/network permissions.
 //! Never reuse this owner as a native agent executor.
 
-use super::{parse_models, parse_version, AntigravityProbeStatus, Error, Result,
-    NativePreflightEvidence, native_mapping_digest, VERIFIED_CLI_VERSION,
-    VERIFIED_BASE_MODEL, VERIFIED_THOUGHT};
+use super::{
+    native_mapping_digest, parse_models, parse_version, AntigravityProbeStatus, Error,
+    NativePreflightEvidence, Result, VERIFIED_BASE_MODEL, VERIFIED_CLI_VERSION, VERIFIED_THOUGHT,
+};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::mem::size_of;
@@ -23,9 +24,10 @@ use windows_sys::Win32::{
         WAIT_TIMEOUT,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     },
     System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
@@ -136,22 +138,37 @@ fn handle_identity(handle: HANDLE, directory: bool) -> Result<(u32, u64)> {
     // SAFETY: this is an owned live file/directory handle with valid output.
     if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+        || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+    {
         return Err(Error::InvalidExecutable);
     }
-    let identity = (info.dwVolumeSerialNumber,
-        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64);
-    if identity.0 == 0 || identity.1 == 0 { return Err(Error::InvalidExecutable); }
+    let identity = (
+        info.dwVolumeSerialNumber,
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    );
+    if identity.0 == 0 || identity.1 == 0 {
+        return Err(Error::InvalidExecutable);
+    }
     Ok(identity)
 }
 
 fn pin_directory(path: &Path) -> Result<OwnedHandle> {
-    if !local_drive_path(path) || !plain_dir(path) { return Err(Error::WorkspaceUnavailable); }
+    if !local_drive_path(path) || !plain_dir(path) {
+        return Err(Error::WorkspaceUnavailable);
+    }
     let wide = wide_null(path.as_os_str())?;
     // SAFETY: exact directory name; EDIT/DELETE sharing denied while probing.
-    let handle = own_handle(unsafe { CreateFileW(wide.as_ptr(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ, ptr::null(), OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, ptr::null_mut()) })?;
+    let handle = own_handle(unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    })?;
     handle_identity(handle.as_raw_handle(), true)?;
     Ok(handle)
 }
@@ -160,8 +177,12 @@ fn pin_ancestor_names(path: &Path) -> Result<Vec<OwnedHandle>> {
     let mut dirs = Vec::new();
     let mut at = path.parent();
     while let Some(dir) = at {
-        if dir.parent().is_none() { break; }
-        if dirs.len() >= 64 { return Err(Error::WorkspaceUnavailable); }
+        if dir.parent().is_none() {
+            break;
+        }
+        if dirs.len() >= 64 {
+            return Err(Error::WorkspaceUnavailable);
+        }
         dirs.push(pin_directory(dir)?);
         at = dir.parent();
     }
@@ -172,20 +193,33 @@ fn executable_hash(guard: &std::fs::File) -> Result<String> {
     use sha2::{Digest, Sha256};
     const MAX_BYTES: u64 = 512 * 1024 * 1024;
     let mut reader = guard.try_clone().map_err(|_| Error::InvalidExecutable)?;
-    let length = reader.metadata().map_err(|_| Error::InvalidExecutable)?.len();
-    if length == 0 || length > MAX_BYTES { return Err(Error::InvalidExecutable); }
+    let length = reader
+        .metadata()
+        .map_err(|_| Error::InvalidExecutable)?
+        .len();
+    if length == 0 || length > MAX_BYTES {
+        return Err(Error::InvalidExecutable);
+    }
     let mut total = 0_u64;
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buffer).map_err(|_| Error::InvalidExecutable)?;
-        if n == 0 { break; }
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|_| Error::InvalidExecutable)?;
+        if n == 0 {
+            break;
+        }
         total = total.checked_add(n as u64).ok_or(Error::OutputLimit)?;
-        if total > MAX_BYTES { return Err(Error::OutputLimit); }
+        if total > MAX_BYTES {
+            return Err(Error::OutputLimit);
+        }
         hash.update(&buffer[..n]);
     }
-    if total != length { return Err(Error::InvalidExecutable); }
-    Ok(format!("{:x}", hash.finalize()))
+    if total != length {
+        return Err(Error::InvalidExecutable);
+    }
+    Ok(hex::encode(hash.finalize()))
 }
 
 struct PinnedPreflight {
@@ -199,55 +233,97 @@ struct PinnedPreflight {
 }
 
 fn pin_preflight(canonical_cwd: PathBuf) -> Result<PinnedPreflight> {
-    if !local_drive_path(&canonical_cwd) { return Err(Error::WorkspaceUnavailable); }
+    if !local_drive_path(&canonical_cwd) {
+        return Err(Error::WorkspaceUnavailable);
+    }
     let ancestors = pin_ancestor_names(&canonical_cwd)?;
     let cwd_guard = pin_directory(&canonical_cwd)?;
     if std::fs::canonicalize(&canonical_cwd).map_err(|_| Error::WorkspaceUnavailable)?
-        != canonical_cwd { return Err(Error::WorkspaceUnavailable); }
+        != canonical_cwd
+    {
+        return Err(Error::WorkspaceUnavailable);
+    }
     let cwd_identity = handle_identity(cwd_guard.as_raw_handle(), true)?;
     let binary = discover()?;
     let executable_identity = handle_identity(binary._guard.as_raw_handle(), false)?;
     let executable_hash = executable_hash(&binary._guard)?;
-    Ok(PinnedPreflight { binary, executable_hash, executable_identity, canonical_cwd,
-        cwd_identity, _cwd_guard: cwd_guard, _cwd_ancestors: ancestors })
+    Ok(PinnedPreflight {
+        binary,
+        executable_hash,
+        executable_identity,
+        canonical_cwd,
+        cwd_identity,
+        _cwd_guard: cwd_guard,
+        _cwd_ancestors: ancestors,
+    })
 }
 
 // Same explicit metadata commands as the catalog inspector, with the exact
 // pinned exe and cwd identity. Never starts ACP or supplies the project path to
 // the executable before a one-use ambient native authority confirmation.
 pub(super) async fn native_preflight(
-    canonical_cwd: &str, flat: &str, effort: Option<&str>,
+    canonical_cwd: &str,
+    flat: &str,
+    effort: Option<&str>,
 ) -> Result<NativePreflightEvidence> {
     let _lock = PROBE_LOCK.try_lock().map_err(|_| Error::Busy)?;
-    if CLEANUP_FENCED.load(Ordering::Acquire) { return Err(Error::CleanupUnconfirmed); }
+    if CLEANUP_FENCED.load(Ordering::Acquire) {
+        return Err(Error::CleanupUnconfirmed);
+    }
     let cwd = PathBuf::from(canonical_cwd);
-    let pinned = tokio::time::timeout(COMMAND_TIMEOUT, tokio::task::spawn_blocking(move || pin_preflight(cwd)))
-        .await.map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::ProcessUnavailable)??;
+    let pinned = tokio::time::timeout(
+        COMMAND_TIMEOUT,
+        tokio::task::spawn_blocking(move || pin_preflight(cwd)),
+    )
+    .await
+    .map_err(|_| Error::Timeout)?
+    .map_err(|_| Error::ProcessUnavailable)??;
     let neutral = NeutralWorkspace::create()?;
-    let version = metadata_command(&pinned.binary.path, &neutral.0, MetadataCommand::Version).await?;
+    let version =
+        metadata_command(&pinned.binary.path, &neutral.0, MetadataCommand::Version).await?;
     let version = parse_version(&version)?;
-    if version != VERIFIED_CLI_VERSION { return Err(Error::InvalidVersion); }
+    if version != VERIFIED_CLI_VERSION {
+        return Err(Error::InvalidVersion);
+    }
     let models = metadata_command(&pinned.binary.path, &neutral.0, MetadataCommand::Models).await?;
     let models = parse_models(&models)?;
-    if !models.iter().any(|m| m.id == flat) { return Err(Error::InvalidCatalog); }
-    let catalog_bytes = serde_json::to_vec(&(&Some(version), &models)).map_err(|_| Error::InvalidCatalog)?;
+    if !models.iter().any(|m| m.id == flat) {
+        return Err(Error::InvalidCatalog);
+    }
+    let catalog_bytes =
+        serde_json::to_vec(&(&Some(version), &models)).map_err(|_| Error::InvalidCatalog)?;
     let catalog_digest = crate::sha256_hex(&catalog_bytes);
     let mapping_digest = native_mapping_digest(&pinned.executable_hash, &catalog_digest, effort)?;
-    let executable_path = pinned.binary.path.to_str().ok_or(Error::InvalidExecutable)?.to_owned();
-    let canonical_cwd = pinned.canonical_cwd.to_str().ok_or(Error::WorkspaceUnavailable)?.to_owned();
+    let executable_path = pinned
+        .binary
+        .path
+        .to_str()
+        .ok_or(Error::InvalidExecutable)?
+        .to_owned();
+    let canonical_cwd = pinned
+        .canonical_cwd
+        .to_str()
+        .ok_or(Error::WorkspaceUnavailable)?
+        .to_owned();
     // Recheck identity with the original live read-sharing guards. Launch
     // separately repeats the hash, fixed install path and handle kind checks.
     if handle_identity(pinned.binary._guard.as_raw_handle(), false)? != pinned.executable_identity
-        || handle_identity(pinned._cwd_guard.as_raw_handle(), true)? != pinned.cwd_identity {
+        || handle_identity(pinned._cwd_guard.as_raw_handle(), true)? != pinned.cwd_identity
+    {
         return Err(Error::InvalidExecutable);
     }
     Ok(NativePreflightEvidence {
-        executable_path, executable_sha256: pinned.executable_hash,
-        executable_volume: pinned.executable_identity.0, executable_index: pinned.executable_identity.1,
-        canonical_cwd, cwd_volume: pinned.cwd_identity.0, cwd_index: pinned.cwd_identity.1,
-        flat_model: flat.to_owned(), base_model: VERIFIED_BASE_MODEL.to_owned(),
-        thought_level: VERIFIED_THOUGHT.to_owned(), mapping_digest,
+        executable_path,
+        executable_sha256: pinned.executable_hash,
+        executable_volume: pinned.executable_identity.0,
+        executable_index: pinned.executable_identity.1,
+        canonical_cwd,
+        cwd_volume: pinned.cwd_identity.0,
+        cwd_index: pinned.cwd_identity.1,
+        flat_model: flat.to_owned(),
+        base_model: VERIFIED_BASE_MODEL.to_owned(),
+        thought_level: VERIFIED_THOUGHT.to_owned(),
+        mapping_digest,
     })
 }
 

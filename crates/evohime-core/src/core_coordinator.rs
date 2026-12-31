@@ -475,15 +475,23 @@ impl TaskCoordinator {
     // executors so StopTask and update blockers remain effective. Reservation
     // must precede the durable native CAS; no duplicate replaces a token.
     #[cfg(windows)]
-    pub(crate) async fn reserve_native_turn(&self,task_id:&str)->Option<CancellationToken>{
-        let mut state=self.state.lock().await;
-        if state.tasks.contains_key(task_id){return None;}
-        let token=CancellationToken::new();
-        state.tasks.insert(task_id.to_owned(),ActiveTask{cancellation:token.clone(),hive_project_id:None});
+    pub(crate) async fn reserve_native_turn(&self, task_id: &str) -> Option<CancellationToken> {
+        let mut state = self.state.lock().await;
+        if state.tasks.contains_key(task_id) {
+            return None;
+        }
+        let token = CancellationToken::new();
+        state.tasks.insert(
+            task_id.to_owned(),
+            ActiveTask {
+                cancellation: token.clone(),
+                hive_project_id: None,
+            },
+        );
         Some(token)
     }
     #[cfg(windows)]
-    pub(crate) async fn release_native_turn(&self,task_id:&str){
+    pub(crate) async fn release_native_turn(&self, task_id: &str) {
         self.state.lock().await.tasks.remove(task_id);
     }
 

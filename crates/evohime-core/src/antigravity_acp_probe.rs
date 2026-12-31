@@ -59,15 +59,23 @@ fn native_mapping_digest(
 }
 
 pub(crate) async fn native_preflight(
-    canonical_cwd: &str, flat: &str, effort: Option<&str>,
+    canonical_cwd: &str,
+    flat: &str,
+    effort: Option<&str>,
 ) -> Result<NativePreflightEvidence> {
-    if !exact_native_mapping(flat, effort) { return Err(Error::InvalidCatalog); }
+    if !exact_native_mapping(flat, effort) {
+        return Err(Error::InvalidCatalog);
+    }
     #[cfg(windows)]
-    { windows_owner::native_preflight(canonical_cwd, flat, effort).await }
+    {
+        windows_owner::native_preflight(canonical_cwd, flat, effort).await
+    }
     #[cfg(not(windows))]
-    { let _ = canonical_cwd; Err(Error::UnsupportedPlatform) }
+    {
+        let _ = canonical_cwd;
+        Err(Error::UnsupportedPlatform)
+    }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -227,17 +235,31 @@ mod tests {
     #[test]
     fn native_mapping_is_observed_exact_only() {
         assert!(exact_native_mapping("gemini-4-carbon-medium", None));
-        assert!(exact_native_mapping("gemini-4-carbon-medium", Some("medium")));
+        assert!(exact_native_mapping(
+            "gemini-4-carbon-medium",
+            Some("medium")
+        ));
         for (flat, effort) in [
             ("gemini-4-carbon", Some("medium")),
             ("gemini-4-carbon-medium", Some("high")),
             ("gemini-4-neon-medium", Some("medium")),
             ("gemini-4-carbon-medium", Some("auto")),
-        ] { assert!(!exact_native_mapping(flat, effort)); }
+        ] {
+            assert!(!exact_native_mapping(flat, effort));
+        }
         let a = native_mapping_digest(&"a".repeat(64), &"b".repeat(64), None);
-        assert_ne!(a, native_mapping_digest(&"c".repeat(64), &"b".repeat(64), None));
-        assert_ne!(a, native_mapping_digest(&"a".repeat(64), &"b".repeat(64), Some("medium")));
-        assert_ne!(a, native_mapping_digest(&"a".repeat(64), &"c".repeat(64), None));
+        assert_ne!(
+            a,
+            native_mapping_digest(&"c".repeat(64), &"b".repeat(64), None)
+        );
+        assert_ne!(
+            a,
+            native_mapping_digest(&"a".repeat(64), &"b".repeat(64), Some("medium"))
+        );
+        assert_ne!(
+            a,
+            native_mapping_digest(&"a".repeat(64), &"c".repeat(64), None)
+        );
     }
 
     #[test]

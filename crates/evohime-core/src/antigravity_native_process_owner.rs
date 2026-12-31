@@ -12,6 +12,9 @@
 //! waits for both primary-process exit and zero Job Object descendants. Failure
 //! to confirm quiescence fences later launches in this Core process.
 
+use super::native_admission::CoreVerifiedNativeLaunchPermit;
+use super::{Failure, OwnedProcessTree, TurnIntent, ACP_ARGS};
+use sha2::Digest;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::mem::size_of;
@@ -22,31 +25,28 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::task::JoinHandle;
-use super::native_admission::CoreVerifiedNativeLaunchPermit;
-use super::{Failure, OwnedProcessTree, TurnIntent, ACP_ARGS};
 use std::time::Duration;
-use sha2::Digest;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 use tokio::time::{timeout, Instant};
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, DUPLICATE_SAME_ACCESS, GetLastError, SetHandleInformation,
-    ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DuplicateHandle, GetLastError, SetHandleInformation, DUPLICATE_SAME_ACCESS, ERROR_BROKEN_PIPE,
+    ERROR_INSUFFICIENT_BUFFER, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_READ_ATTRIBUTES, FILE_SHARE_READ, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
@@ -188,7 +188,10 @@ impl NativeFileIdentity {
         if file_index == 0 {
             return Err(NativeOwnerError::InvalidPermit);
         }
-        Ok(Self { volume_serial, file_index })
+        Ok(Self {
+            volume_serial,
+            file_index,
+        })
     }
 }
 
@@ -220,7 +223,11 @@ impl TrustedNativeExecutable {
         sha256: String,
         file_identity: NativeFileIdentity,
     ) -> Result<Self> {
-        let value = Self { canonical_path, sha256, file_identity };
+        let value = Self {
+            canonical_path,
+            sha256,
+            file_identity,
+        };
         validate_trusted_executable(&value)?;
         Ok(value)
     }
@@ -233,11 +240,20 @@ impl Drop for NeutralTemp {
 }
 
 fn validate_native_consent(receipt: &str, scope: &str) -> Result<()> {
-    if uuid::Uuid::parse_str(receipt).is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == receipt)
-        && valid_digest(scope) { Ok(()) } else { Err(NativeOwnerError::InvalidPermit) }
+    if uuid::Uuid::parse_str(receipt)
+        .is_ok_and(|id| id.get_version_num() == 4 && id.to_string() == receipt)
+        && valid_digest(scope)
+    {
+        Ok(())
+    } else {
+        Err(NativeOwnerError::InvalidPermit)
+    }
 }
 fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
@@ -279,7 +295,11 @@ fn validate_registered_project(project: &RegisteredNativeProject) -> Result<()> 
 }
 
 fn validate_argv(argv: &[&str]) -> Result<()> {
-    if argv == ACP_ARGS { Ok(()) } else { Err(NativeOwnerError::InvalidPermit) }
+    if argv == ACP_ARGS {
+        Ok(())
+    } else {
+        Err(NativeOwnerError::InvalidPermit)
+    }
 }
 fn local_drive_path(path: &Path) -> bool {
     path.is_absolute()
@@ -320,9 +340,7 @@ fn file_identity(handle: HANDLE) -> Result<NativeFileIdentity> {
     })
 }
 
-fn recheck_executable(
-    trusted: &TrustedNativeExecutable,
-) -> Result<std::fs::File> {
+fn recheck_executable(trusted: &TrustedNativeExecutable) -> Result<std::fs::File> {
     let local = checked_environment_path("LOCALAPPDATA")?;
     let package = local.join("agy");
     let bin = package.join("bin");
@@ -330,7 +348,8 @@ fn recheck_executable(
     if !plain_directory(&package) || !plain_directory(&bin) || !plain_file(&installed) {
         return Err(NativeOwnerError::InvalidExecutable);
     }
-    let exact = std::fs::canonicalize(&installed).map_err(|_| NativeOwnerError::InvalidExecutable)?;
+    let exact =
+        std::fs::canonicalize(&installed).map_err(|_| NativeOwnerError::InvalidExecutable)?;
     if exact != trusted.canonical_path || !plain_file(&trusted.canonical_path) {
         return Err(NativeOwnerError::InvalidExecutable);
     }
@@ -346,7 +365,7 @@ fn recheck_executable(
         .open(&canonical)
         .map_err(|_| NativeOwnerError::InvalidExecutable)?;
     let observed = file_identity(guard.as_raw_handle())?;
-    if !handle_kind(guard.as_raw_handle(),false)? || observed != trusted.file_identity {
+    if !handle_kind(guard.as_raw_handle(), false)? || observed != trusted.file_identity {
         return Err(NativeOwnerError::InvalidExecutable);
     }
     let digest = hash_file_bounded(&guard)?;
@@ -356,25 +375,44 @@ fn recheck_executable(
     Ok(guard)
 }
 
-fn handle_kind(handle:HANDLE,directory:bool)->Result<bool>{
-    let mut info=BY_HANDLE_FILE_INFORMATION::default();
+fn handle_kind(handle: HANDLE, directory: bool) -> Result<bool> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: exact live owned handle and initialized output.
-    if unsafe{GetFileInformationByHandle(handle,&mut info)}==0{return Err(NativeOwnerError::IoUnavailable)}
-    Ok(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT==0
-        && (info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY!=0)==directory)
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return Err(NativeOwnerError::IoUnavailable);
+    }
+    Ok(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) == directory)
 }
 // Pin canonical ancestor names against reparse/rename at launch; not isolation.
-fn pin_ancestors(path:&Path)->Result<Vec<OwnedHandle>>{
-    let mut guards=Vec::new();let mut ancestor=path.parent();
-    while let Some(dir)=ancestor{
-        if dir.parent().is_none(){break;}
-        if guards.len()>=64||!local_drive_path(dir)||!plain_directory(dir){return Err(NativeOwnerError::InvalidPermit)}
-        let wide=wide_null(dir.as_os_str())?;
+fn pin_ancestors(path: &Path) -> Result<Vec<OwnedHandle>> {
+    let mut guards = Vec::new();
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        if dir.parent().is_none() {
+            break;
+        }
+        if guards.len() >= 64 || !local_drive_path(dir) || !plain_directory(dir) {
+            return Err(NativeOwnerError::InvalidPermit);
+        }
+        let wide = wide_null(dir.as_os_str())?;
         // SAFETY: canonical directory; deny write/delete sharing and reparse traversal.
-        let guard=own_handle(unsafe{CreateFileW(wide.as_ptr(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ,
-            ptr::null(),OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,ptr::null_mut())})?;
-        if !handle_kind(guard.as_raw_handle(),true)?{return Err(NativeOwnerError::InvalidPermit)}
-        guards.push(guard);ancestor=dir.parent();
+        let guard = own_handle(unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        })?;
+        if !handle_kind(guard.as_raw_handle(), true)? {
+            return Err(NativeOwnerError::InvalidPermit);
+        }
+        guards.push(guard);
+        ancestor = dir.parent();
     }
     Ok(guards)
 }
@@ -402,7 +440,9 @@ fn recheck_registered_cwd(project: &RegisteredNativeProject) -> Result<OwnedHand
         )
     };
     let guard = own_handle(raw)?;
-    if !handle_kind(guard.as_raw_handle(),true)? || file_identity(guard.as_raw_handle())? != project.directory_identity {
+    if !handle_kind(guard.as_raw_handle(), true)?
+        || file_identity(guard.as_raw_handle())? != project.directory_identity
+    {
         return Err(NativeOwnerError::ProjectChanged);
     }
     Ok(guard)
@@ -410,7 +450,9 @@ fn recheck_registered_cwd(project: &RegisteredNativeProject) -> Result<OwnedHand
 
 fn hash_file_bounded(file: &std::fs::File) -> Result<String> {
     const MAX_EXECUTABLE_BYTES: usize = 512 * 1024 * 1024;
-    let mut reader = file.try_clone().map_err(|_| NativeOwnerError::IoUnavailable)?;
+    let mut reader = file
+        .try_clone()
+        .map_err(|_| NativeOwnerError::IoUnavailable)?;
     let length = reader
         .metadata()
         .map_err(|_| NativeOwnerError::IoUnavailable)?
@@ -436,7 +478,9 @@ fn hash_file_bounded(file: &std::fs::File) -> Result<String> {
         }
         sha2::Digest::update(&mut hasher, &buffer[..read]);
     }
-    if read_total as u64 != length { return Err(NativeOwnerError::InvalidExecutable); }
+    if read_total as u64 != length {
+        return Err(NativeOwnerError::InvalidExecutable);
+    }
     let hash = sha2::Digest::finalize(hasher);
     Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
 }
@@ -472,7 +516,11 @@ fn process_environment(bin: &Path, temp: &Path) -> Result<Vec<(String, OsString)
 
 fn environment_block(entries: &[(String, OsString)]) -> Result<Vec<u16>> {
     let mut entries = entries.to_vec();
-    entries.sort_by(|left, right| left.0.to_ascii_uppercase().cmp(&right.0.to_ascii_uppercase()));
+    entries.sort_by(|left, right| {
+        left.0
+            .to_ascii_uppercase()
+            .cmp(&right.0.to_ascii_uppercase())
+    });
     let mut block = Vec::new();
     for (name, value) in entries {
         if name.is_empty()
@@ -599,9 +647,8 @@ impl HandleAttributes {
     fn new(handles: [HANDLE; 3]) -> Result<Self> {
         let mut bytes = 0usize;
         // SAFETY: documented sizing call with null list and valid size output.
-        let initialized = unsafe {
-            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes)
-        };
+        let initialized =
+            unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes) };
         // SAFETY: GetLastError is read immediately on the same thread.
         if initialized != 0
             || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
@@ -614,12 +661,7 @@ impl HandleAttributes {
         let mut storage = vec![0usize; words];
         // SAFETY: aligned sized storage lives through CreateProcessW.
         if unsafe {
-            InitializeProcThreadAttributeList(
-                storage.as_mut_ptr().cast(),
-                1,
-                0,
-                &mut bytes,
-            )
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
         } == 0
         {
             return Err(NativeOwnerError::ProcessUnavailable);
@@ -663,23 +705,38 @@ struct ActiveTree;
 impl ActiveTree {
     fn acquire() -> Result<Self> {
         if CLEANUP_FENCED.load(Ordering::Acquire)
-            || ACTIVE_TREE.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err()
-        { return Err(NativeOwnerError::CleanupFenced); }
+            || ACTIVE_TREE
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Err(NativeOwnerError::CleanupFenced);
+        }
         let owner = Self;
-        if CLEANUP_FENCED.load(Ordering::Acquire) { return Err(NativeOwnerError::CleanupFenced); }
+        if CLEANUP_FENCED.load(Ordering::Acquire) {
+            return Err(NativeOwnerError::CleanupFenced);
+        }
         Ok(owner)
     }
 }
-impl Drop for ActiveTree { fn drop(&mut self) { ACTIVE_TREE.store(false,Ordering::Release); } }
+impl Drop for ActiveTree {
+    fn drop(&mut self) {
+        ACTIVE_TREE.store(false, Ordering::Release);
+    }
+}
 
 impl OwnedNativeProcess {
-    fn launch(permit: CoreVerifiedNativeLaunchPermit, launch_cancelled: Arc<AtomicBool>) -> Result<Self> {
+    fn launch(
+        permit: CoreVerifiedNativeLaunchPermit,
+        launch_cancelled: Arc<AtomicBool>,
+    ) -> Result<Self> {
         if CLEANUP_FENCED.load(Ordering::Acquire) {
             return Err(NativeOwnerError::CleanupFenced);
         }
         let permit = permit.into_fields();
         let active_tree = ActiveTree::acquire()?;
-        if launch_cancelled.load(Ordering::Acquire) || std::time::Instant::now() >= permit.launch_deadline {
+        if launch_cancelled.load(Ordering::Acquire)
+            || std::time::Instant::now() >= permit.launch_deadline
+        {
             return Err(NativeOwnerError::InvalidPermit);
         }
         let executable = TrustedNativeExecutable::from_verified_core_snapshot(
@@ -704,13 +761,16 @@ impl OwnedNativeProcess {
         validate_digest(&permit.request_digest)?;
         validate_trusted_executable(&executable)?;
         validate_registered_project(&project)?;
-        let mut ancestor_guards=pin_ancestors(&executable.canonical_path)?;
+        let mut ancestor_guards = pin_ancestors(&executable.canonical_path)?;
         ancestor_guards.extend(pin_ancestors(&project.canonical_cwd)?);
         let executable_guard = recheck_executable(&executable)?;
         let cwd_guard = recheck_registered_cwd(&project)?;
         let neutral_temp = NeutralTemp::create()?;
         let env = process_environment(
-            executable.canonical_path.parent().ok_or(NativeOwnerError::InvalidExecutable)?,
+            executable
+                .canonical_path
+                .parent()
+                .ok_or(NativeOwnerError::InvalidExecutable)?,
             &neutral_temp.0,
         )?;
         let mut env_block = environment_block(&env)?;
@@ -751,7 +811,9 @@ impl OwnedNativeProcess {
             return Err(NativeOwnerError::ProcessUnavailable);
         }
         let mut process = PROCESS_INFORMATION::default();
-        if launch_cancelled.load(Ordering::Acquire) || std::time::Instant::now() >= permit.launch_deadline {
+        if launch_cancelled.load(Ordering::Acquire)
+            || std::time::Instant::now() >= permit.launch_deadline
+        {
             return Err(NativeOwnerError::InvalidPermit);
         }
         // SAFETY: all buffers are writable/NUL-terminated UTF-16, only the
@@ -794,7 +856,12 @@ impl OwnedNativeProcess {
             Err(_) => {
                 // SAFETY: exact suspended primary process from CreateProcessW.
                 let _ = unsafe { TerminateProcess(process_handle.as_raw_handle(), 1) };
-                let _ = unsafe { WaitForSingleObject(process_handle.as_raw_handle(), CLEANUP_TIMEOUT.as_millis() as u32) };
+                let _ = unsafe {
+                    WaitForSingleObject(
+                        process_handle.as_raw_handle(),
+                        CLEANUP_TIMEOUT.as_millis() as u32,
+                    )
+                };
                 CLEANUP_FENCED.store(true, Ordering::Release);
                 return Err(NativeOwnerError::CleanupUnconfirmed);
             }
@@ -822,8 +889,7 @@ impl OwnedNativeProcess {
             // to an ordinary pre-dispatch failure. The durable owner gate must
             // remain held on unknown termination even if no prompt was sent.
             owned.abort_and_confirm_sync();
-            if !owned.quiescent.load(Ordering::Acquire)
-                || CLEANUP_FENCED.load(Ordering::Acquire) {
+            if !owned.quiescent.load(Ordering::Acquire) || CLEANUP_FENCED.load(Ordering::Acquire) {
                 return Err(NativeOwnerError::CleanupUnconfirmed);
             }
             return Err(error);
@@ -852,8 +918,16 @@ impl OwnedNativeProcess {
         Self {
             process,
             job,
-            stdout: Mutex::new(PipeReader { file: stdout, total: 0, eof: false }),
-            stderr: Mutex::new(PipeReader { file: stderr, total: 0, eof: false }),
+            stdout: Mutex::new(PipeReader {
+                file: stdout,
+                total: 0,
+                eof: false,
+            }),
+            stderr: Mutex::new(PipeReader {
+                file: stderr,
+                total: 0,
+                eof: false,
+            }),
             stdin: Mutex::new(Some(stdin)),
             stdin_total: AtomicUsize::new(0),
             quiescent: AtomicBool::new(false),
@@ -925,13 +999,19 @@ impl OwnedNativeProcess {
         {
             return Err(NativeOwnerError::ProcessUnavailable);
         }
-        Ok(valid_non_breakaway_job_flags(limits.BasicLimitInformation.LimitFlags)
-            && limits.BasicLimitInformation.ActiveProcessLimit == MAX_JOB_PROCESSES)
+        Ok(
+            valid_non_breakaway_job_flags(limits.BasicLimitInformation.LimitFlags)
+                && limits.BasicLimitInformation.ActiveProcessLimit == MAX_JOB_PROCESSES,
+        )
     }
 
     fn resume_primary_thread(&mut self) -> Result<()> {
-        if CLEANUP_FENCED.load(Ordering::Acquire) || self.launch_cancelled.load(Ordering::Acquire)
-            || std::time::Instant::now() >= self.launch_deadline { return Err(NativeOwnerError::InvalidPermit); }
+        if CLEANUP_FENCED.load(Ordering::Acquire)
+            || self.launch_cancelled.load(Ordering::Acquire)
+            || std::time::Instant::now() >= self.launch_deadline
+        {
+            return Err(NativeOwnerError::InvalidPermit);
+        }
         // SAFETY: exact primary thread returned by CreateProcessW, still suspended.
         if unsafe { ResumeThread(self._thread.as_raw_handle()) } != 1 {
             return Err(NativeOwnerError::ProcessUnavailable);
@@ -948,17 +1028,23 @@ impl OwnedNativeProcess {
         if bytes.len() > MAX_STDIN_WRITE || self.quiescent.load(Ordering::Acquire) {
             return Err(NativeOwnerError::InputLimit);
         }
-        let stdin = timeout(IO_TIMEOUT,self.stdin.lock()).await.map_err(|_| NativeOwnerError::Timeout)?;
+        let stdin = timeout(IO_TIMEOUT, self.stdin.lock())
+            .await
+            .map_err(|_| NativeOwnerError::Timeout)?;
         let handle = stdin.as_ref().ok_or(NativeOwnerError::IoUnavailable)?;
-        self
-            .stdin_total
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |total| {
-                total.checked_add(bytes.len()).filter(|next| *next <= MAX_STDIN_BYTES)
+        self.stdin_total
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |total| {
+                total
+                    .checked_add(bytes.len())
+                    .filter(|next| *next <= MAX_STDIN_BYTES)
             })
             .map_err(|_| NativeOwnerError::InputLimit)?;
         let duplicate = duplicate_handle(handle.as_raw_handle())?;
         let payload = bytes.to_vec();
-        let mut abort_on_cancel = InFlightAbort { owner: self, completed: false };
+        let mut abort_on_cancel = InFlightAbort {
+            owner: self,
+            completed: false,
+        };
         let mut writer = tokio::task::spawn_blocking(move || {
             let mut file = std::fs::File::from(duplicate);
             file.write_all(&payload)
@@ -1000,50 +1086,82 @@ impl OwnedNativeProcess {
 
     /// Close child stdin so the ACP server observes input EOF.
     async fn close_stdin(&self) -> Result<()> {
-        timeout(IO_TIMEOUT,self.stdin.lock()).await.map_err(|_| NativeOwnerError::Timeout)?.take();
+        timeout(IO_TIMEOUT, self.stdin.lock())
+            .await
+            .map_err(|_| NativeOwnerError::Timeout)?
+            .take();
         Ok(())
     }
 
     // Synchronous Win32 anonymous-pipe peek/read can block. Run the entire
     // bounded poll off the async executor, and join or fence native workers.
-    async fn read_stream(&self, stream:&Mutex<PipeReader>, wait:Duration, limit:usize) -> Result<BoundedOutput> {
-        let delay=wait.min(IO_TIMEOUT);
-        let mut stream=timeout(IO_TIMEOUT,stream.lock()).await.map_err(|_|NativeOwnerError::Timeout)?;
-        if stream.eof { return Ok(None); }
-        let duplicate=duplicate_handle(stream.file.as_raw_handle())?;
-        let total=stream.total;
-        let deadline=std::time::Instant::now()+delay;
-        let mut guard=InFlightAbort{owner:self,completed:false};
-        let mut worker=tokio::task::spawn_blocking(move||bounded_pipe_poll(std::fs::File::from(duplicate),total,limit,deadline));
-        let result=match timeout(delay+Duration::from_millis(250),&mut worker).await {
-            Ok(Ok(value))=>{guard.completed=true;value}
-            Ok(Err(_))=>{
-                self.abort_and_confirm_sync();CLEANUP_FENCED.store(true,Ordering::Release);
-                guard.completed=true;return Err(NativeOwnerError::CleanupUnconfirmed);
+    async fn read_stream(
+        &self,
+        stream: &Mutex<PipeReader>,
+        wait: Duration,
+        limit: usize,
+    ) -> Result<BoundedOutput> {
+        let delay = wait.min(IO_TIMEOUT);
+        let mut stream = timeout(IO_TIMEOUT, stream.lock())
+            .await
+            .map_err(|_| NativeOwnerError::Timeout)?;
+        if stream.eof {
+            return Ok(None);
+        }
+        let duplicate = duplicate_handle(stream.file.as_raw_handle())?;
+        let total = stream.total;
+        let deadline = std::time::Instant::now() + delay;
+        let mut guard = InFlightAbort {
+            owner: self,
+            completed: false,
+        };
+        let mut worker = tokio::task::spawn_blocking(move || {
+            bounded_pipe_poll(std::fs::File::from(duplicate), total, limit, deadline)
+        });
+        let result = match timeout(delay + Duration::from_millis(250), &mut worker).await {
+            Ok(Ok(value)) => {
+                guard.completed = true;
+                value
             }
-            Err(_)=>{
+            Ok(Err(_)) => {
                 self.abort_and_confirm_sync();
-                let joined=timeout(CLEANUP_TIMEOUT,worker).await;
-                guard.completed=true;
-                if !matches!(joined,Ok(Ok(_)))||!self.quiescent.load(Ordering::Acquire) {
-                    CLEANUP_FENCED.store(true,Ordering::Release);return Err(NativeOwnerError::CleanupUnconfirmed);
+                CLEANUP_FENCED.store(true, Ordering::Release);
+                guard.completed = true;
+                return Err(NativeOwnerError::CleanupUnconfirmed);
+            }
+            Err(_) => {
+                self.abort_and_confirm_sync();
+                let joined = timeout(CLEANUP_TIMEOUT, worker).await;
+                guard.completed = true;
+                if !matches!(joined, Ok(Ok(_))) || !self.quiescent.load(Ordering::Acquire) {
+                    CLEANUP_FENCED.store(true, Ordering::Release);
+                    return Err(NativeOwnerError::CleanupUnconfirmed);
                 }
                 return Err(NativeOwnerError::IoUnavailable);
             }
         };
         match result {
-            Ok(PipePoll::Idle)=>Err(NativeOwnerError::Timeout),
-            Ok(PipePoll::Eof)=>{stream.eof=true;Ok(None)}
-            Ok(PipePoll::Bytes(bytes))=>{stream.total+=bytes.len();Ok(Some(bytes))}
-            Err(error)=>{self.abort_and_confirm_sync();Err(error)}
+            Ok(PipePoll::Idle) => Err(NativeOwnerError::Timeout),
+            Ok(PipePoll::Eof) => {
+                stream.eof = true;
+                Ok(None)
+            }
+            Ok(PipePoll::Bytes(bytes)) => {
+                stream.total += bytes.len();
+                Ok(Some(bytes))
+            }
+            Err(error) => {
+                self.abort_and_confirm_sync();
+                Err(error)
+            }
         }
     }
 
-    async fn read_stdout(&self,wait:Duration)->Result<BoundedOutput>{
-        self.read_stream(&self.stdout,wait,MAX_STDOUT_BYTES).await
+    async fn read_stdout(&self, wait: Duration) -> Result<BoundedOutput> {
+        self.read_stream(&self.stdout, wait, MAX_STDOUT_BYTES).await
     }
-    async fn read_stderr(&self,wait:Duration)->Result<BoundedOutput>{
-        self.read_stream(&self.stderr,wait,MAX_STDERR_BYTES).await
+    async fn read_stderr(&self, wait: Duration) -> Result<BoundedOutput> {
+        self.read_stream(&self.stderr, wait, MAX_STDERR_BYTES).await
     }
 
     fn exit_code(&self) -> Result<Option<u32>> {
@@ -1204,30 +1322,42 @@ fn peek_available(stream: &impl AsRawHandle) -> Result<Option<usize>> {
     Ok(Some(available as usize))
 }
 
-enum PipePoll { Idle, Eof, Bytes(Vec<u8>) }
-fn bounded_pipe_poll(mut file:std::fs::File,total:usize,limit:usize,deadline:std::time::Instant)->Result<PipePoll>{
+enum PipePoll {
+    Idle,
+    Eof,
+    Bytes(Vec<u8>),
+}
+fn bounded_pipe_poll(
+    mut file: std::fs::File,
+    total: usize,
+    limit: usize,
+    deadline: std::time::Instant,
+) -> Result<PipePoll> {
     loop {
         match peek_available(&file)? {
-            None=>return Ok(PipePoll::Eof),
-            Some(0) if std::time::Instant::now()>=deadline=>return Ok(PipePoll::Idle),
-            Some(0)=>std::thread::sleep(POLL_DELAY),
-            Some(available)=>{
-                let count=bounded_read_len(available,total,limit)?;
-                let mut bytes=vec![0u8;count];
-                let read=file.read(&mut bytes).map_err(|_|NativeOwnerError::IoUnavailable)?;
-                if read==0{return Ok(PipePoll::Eof)}
-                bytes.truncate(read);return Ok(PipePoll::Bytes(bytes));
+            None => return Ok(PipePoll::Eof),
+            Some(0) if std::time::Instant::now() >= deadline => return Ok(PipePoll::Idle),
+            Some(0) => std::thread::sleep(POLL_DELAY),
+            Some(available) => {
+                let count = bounded_read_len(available, total, limit)?;
+                let mut bytes = vec![0u8; count];
+                let read = file
+                    .read(&mut bytes)
+                    .map_err(|_| NativeOwnerError::IoUnavailable)?;
+                if read == 0 {
+                    return Ok(PipePoll::Eof);
+                }
+                bytes.truncate(read);
+                return Ok(PipePoll::Bytes(bytes));
             }
         }
     }
 }
-fn bounded_read_len(available: usize, total: usize, limit:usize) -> Result<usize> {
+fn bounded_read_len(available: usize, total: usize, limit: usize) -> Result<usize> {
     if available == 0 || total >= limit {
         return Err(NativeOwnerError::OutputLimit);
     }
-    let count = available
-        .min(MAX_OUTPUT_READ)
-        .min(limit - total);
+    let count = available.min(MAX_OUTPUT_READ).min(limit - total);
     if count == 0 {
         return Err(NativeOwnerError::OutputLimit);
     }
@@ -1236,99 +1366,178 @@ fn bounded_read_len(available: usize, total: usize, limit:usize) -> Result<usize
 
 // Concrete bounded async pipe adapter; ownership stays private to this
 // exact native ordinary-chat tree. No independently contained launch here.
-const BRIDGE_BUFFER:usize=64*1024;
-const PIPE_POLL:Duration=Duration::from_secs(1);
-fn failure(error:NativeOwnerError)->Failure {
+const BRIDGE_BUFFER: usize = 64 * 1024;
+const PIPE_POLL: Duration = Duration::from_secs(1);
+fn failure(error: NativeOwnerError) -> Failure {
     match error {
-        NativeOwnerError::InvalidPermit|NativeOwnerError::InvalidExecutable|NativeOwnerError::ProjectChanged=>Failure::AuthorityUnavailable,
-        NativeOwnerError::OutputLimit|NativeOwnerError::InputLimit=>Failure::Limit,
-        NativeOwnerError::Timeout=>Failure::Timeout,
-        NativeOwnerError::CleanupFenced|NativeOwnerError::CleanupUnconfirmed=>Failure::CleanupUnconfirmed,
-        NativeOwnerError::ProcessUnavailable|NativeOwnerError::IoUnavailable=>Failure::Transport,
-    }
-}
-struct LaunchCancellation{cancelled:Arc<AtomicBool>,completed:bool}
-impl Drop for LaunchCancellation{
-    fn drop(&mut self){
-        if !self.completed{
-            self.cancelled.store(true,Ordering::Release);
-            CLEANUP_FENCED.store(true,Ordering::Release);
+        NativeOwnerError::InvalidPermit
+        | NativeOwnerError::InvalidExecutable
+        | NativeOwnerError::ProjectChanged => Failure::AuthorityUnavailable,
+        NativeOwnerError::OutputLimit | NativeOwnerError::InputLimit => Failure::Limit,
+        NativeOwnerError::Timeout => Failure::Timeout,
+        NativeOwnerError::CleanupFenced | NativeOwnerError::CleanupUnconfirmed => {
+            Failure::CleanupUnconfirmed
+        }
+        NativeOwnerError::ProcessUnavailable | NativeOwnerError::IoUnavailable => {
+            Failure::Transport
         }
     }
 }
-pub(super) struct NativeJobTree{
-    process:Arc<OwnedNativeProcess>,
-    pumps:Vec<JoinHandle<Result<()>>>,
-    stdio_taken:bool,
-    cleanup_confirmed:bool,
+struct LaunchCancellation {
+    cancelled: Arc<AtomicBool>,
+    completed: bool,
 }
-impl NativeJobTree{
-    pub(super) async fn launch(permit:CoreVerifiedNativeLaunchPermit,intent:&TurnIntent,args:&[&str])->super::Result<Self>{
-        if !permit.matches_intent(intent)||validate_argv(args).is_err(){return Err(Failure::AuthorityUnavailable)}
-        let cancelled=Arc::new(AtomicBool::new(false));
-        let mut guard=LaunchCancellation{cancelled:cancelled.clone(),completed:false};
-        let worker=tokio::task::spawn_blocking(move||OwnedNativeProcess::launch(permit,cancelled));
-        let result=match worker.await{
-            Ok(result)=>result.map_err(failure),
-            Err(_)=>{CLEANUP_FENCED.store(true,Ordering::Release);Err(Failure::CleanupUnconfirmed)}
+impl Drop for LaunchCancellation {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.cancelled.store(true, Ordering::Release);
+            CLEANUP_FENCED.store(true, Ordering::Release);
+        }
+    }
+}
+pub(super) struct NativeJobTree {
+    process: Arc<OwnedNativeProcess>,
+    pumps: Vec<JoinHandle<Result<()>>>,
+    stdio_taken: bool,
+    cleanup_confirmed: bool,
+}
+impl NativeJobTree {
+    pub(super) async fn launch(
+        permit: CoreVerifiedNativeLaunchPermit,
+        intent: &TurnIntent,
+        args: &[&str],
+    ) -> super::Result<Self> {
+        if !permit.matches_intent(intent) || validate_argv(args).is_err() {
+            return Err(Failure::AuthorityUnavailable);
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut guard = LaunchCancellation {
+            cancelled: cancelled.clone(),
+            completed: false,
         };
-        guard.completed=true;
-        result.map(|process|Self{process:Arc::new(process),pumps:Vec::new(),stdio_taken:false,cleanup_confirmed:false})
+        let worker =
+            tokio::task::spawn_blocking(move || OwnedNativeProcess::launch(permit, cancelled));
+        let result = match worker.await {
+            Ok(result) => result.map_err(failure),
+            Err(_) => {
+                CLEANUP_FENCED.store(true, Ordering::Release);
+                Err(Failure::CleanupUnconfirmed)
+            }
+        };
+        guard.completed = true;
+        result.map(|process| Self {
+            process: Arc::new(process),
+            pumps: Vec::new(),
+            stdio_taken: false,
+            cleanup_confirmed: false,
+        })
     }
 }
-async fn pump_output(process:Arc<OwnedNativeProcess>,mut target:DuplexStream,diagnostic:bool)->Result<()>{
-    loop{
-        let read=if diagnostic{process.read_stderr(PIPE_POLL).await}else{process.read_stdout(PIPE_POLL).await};
-        match read{
-            Ok(None)=>{target.shutdown().await.map_err(|_|NativeOwnerError::IoUnavailable)?;return Ok(())}
-            Ok(Some(mut bytes))=>{let sent=target.write_all(&bytes).await;bytes.fill(0);sent.map_err(|_|NativeOwnerError::IoUnavailable)?}
-            Err(NativeOwnerError::Timeout)=>continue,
-            Err(error)=>return Err(error),
+async fn pump_output(
+    process: Arc<OwnedNativeProcess>,
+    mut target: DuplexStream,
+    diagnostic: bool,
+) -> Result<()> {
+    loop {
+        let read = if diagnostic {
+            process.read_stderr(PIPE_POLL).await
+        } else {
+            process.read_stdout(PIPE_POLL).await
+        };
+        match read {
+            Ok(None) => {
+                target
+                    .shutdown()
+                    .await
+                    .map_err(|_| NativeOwnerError::IoUnavailable)?;
+                return Ok(());
+            }
+            Ok(Some(mut bytes)) => {
+                let sent = target.write_all(&bytes).await;
+                bytes.fill(0);
+                sent.map_err(|_| NativeOwnerError::IoUnavailable)?
+            }
+            Err(NativeOwnerError::Timeout) => continue,
+            Err(error) => return Err(error),
         }
     }
 }
-async fn pump_input(process:Arc<OwnedNativeProcess>,mut source:DuplexStream)->Result<()>{
-    let mut buffer=vec![0u8;MAX_STDIN_WRITE];
-    loop{
-        let count=source.read(&mut buffer).await.map_err(|_|NativeOwnerError::IoUnavailable)?;
-        if count==0{return process.close_stdin().await;}
-        let result=process.write_stdin(&buffer[..count]).await;buffer.fill(0);result?;
+async fn pump_input(process: Arc<OwnedNativeProcess>, mut source: DuplexStream) -> Result<()> {
+    let mut buffer = vec![0u8; MAX_STDIN_WRITE];
+    loop {
+        let count = source
+            .read(&mut buffer)
+            .await
+            .map_err(|_| NativeOwnerError::IoUnavailable)?;
+        if count == 0 {
+            return process.close_stdin().await;
+        }
+        let result = process.write_stdin(&buffer[..count]).await;
+        buffer.fill(0);
+        result?;
     }
 }
-impl OwnedProcessTree for NativeJobTree{
-    type Output=DuplexStream;type Input=DuplexStream;type Diagnostic=DuplexStream;
-    fn generation(&self)->&str{&self.process.generation}
-    fn take_stdio(&mut self)->super::Result<(Self::Output,Self::Input,Self::Diagnostic)>{
-        if self.stdio_taken{return Err(Failure::Transport)}
-        self.stdio_taken=true;
-        let(output,out_pump)=tokio::io::duplex(BRIDGE_BUFFER);
-        let(input,in_pump)=tokio::io::duplex(BRIDGE_BUFFER);
-        let(diagnostic,diag_pump)=tokio::io::duplex(BRIDGE_BUFFER);
-        self.pumps.push(tokio::spawn(pump_output(self.process.clone(),out_pump,false)));
-        self.pumps.push(tokio::spawn(pump_input(self.process.clone(),in_pump)));
-        self.pumps.push(tokio::spawn(pump_output(self.process.clone(),diag_pump,true)));
-        Ok((output,input,diagnostic))
+impl OwnedProcessTree for NativeJobTree {
+    type Output = DuplexStream;
+    type Input = DuplexStream;
+    type Diagnostic = DuplexStream;
+    fn generation(&self) -> &str {
+        &self.process.generation
     }
-    fn abort_tree_now(&mut self){self.process.abort_and_confirm_sync();}
-    async fn confirm_tree_quiescence(&mut self)->super::Result<()>{
+    fn take_stdio(&mut self) -> super::Result<(Self::Output, Self::Input, Self::Diagnostic)> {
+        if self.stdio_taken {
+            return Err(Failure::Transport);
+        }
+        self.stdio_taken = true;
+        let (output, out_pump) = tokio::io::duplex(BRIDGE_BUFFER);
+        let (input, in_pump) = tokio::io::duplex(BRIDGE_BUFFER);
+        let (diagnostic, diag_pump) = tokio::io::duplex(BRIDGE_BUFFER);
+        self.pumps.push(tokio::spawn(pump_output(
+            self.process.clone(),
+            out_pump,
+            false,
+        )));
+        self.pumps
+            .push(tokio::spawn(pump_input(self.process.clone(), in_pump)));
+        self.pumps.push(tokio::spawn(pump_output(
+            self.process.clone(),
+            diag_pump,
+            true,
+        )));
+        Ok((output, input, diagnostic))
+    }
+    fn abort_tree_now(&mut self) {
+        self.process.abort_and_confirm_sync();
+    }
+    async fn confirm_tree_quiescence(&mut self) -> super::Result<()> {
         // Keep JoinHandles in self across await, including cancellation.
-        let mut pumps_ok=true;
-        while let Some(pump)=self.pumps.last_mut(){
-            if !matches!(pump.await,Ok(Ok(()))){pumps_ok=false;}
+        let mut pumps_ok = true;
+        while let Some(pump) = self.pumps.last_mut() {
+            if !matches!(pump.await, Ok(Ok(()))) {
+                pumps_ok = false;
+            }
             self.pumps.pop();
         }
-        if CLEANUP_FENCED.load(Ordering::Acquire)||!self.process.quiescent.load(Ordering::Acquire)
-            ||!matches!(self.process.exit_code(),Ok(Some(_)))||!matches!(self.process.active_count(),Ok(0))||!pumps_ok{
-            CLEANUP_FENCED.store(true,Ordering::Release);return Err(Failure::CleanupUnconfirmed)
+        if CLEANUP_FENCED.load(Ordering::Acquire)
+            || !self.process.quiescent.load(Ordering::Acquire)
+            || !matches!(self.process.exit_code(), Ok(Some(_)))
+            || !matches!(self.process.active_count(), Ok(0))
+            || !pumps_ok
+        {
+            CLEANUP_FENCED.store(true, Ordering::Release);
+            return Err(Failure::CleanupUnconfirmed);
         }
-        self.cleanup_confirmed=true;Ok(())
+        self.cleanup_confirmed = true;
+        Ok(())
     }
 }
-impl Drop for NativeJobTree{
-    fn drop(&mut self){
-        if !self.cleanup_confirmed{
-            CLEANUP_FENCED.store(true,Ordering::Release);
-            for pump in &self.pumps{pump.abort();}
+impl Drop for NativeJobTree {
+    fn drop(&mut self) {
+        if !self.cleanup_confirmed {
+            CLEANUP_FENCED.store(true, Ordering::Release);
+            for pump in &self.pumps {
+                pump.abort();
+            }
             self.process.abort_and_confirm_sync();
         }
     }
@@ -1340,17 +1549,23 @@ mod tests {
 
     #[test]
     fn exact_native_consent_and_args() {
-        assert!(validate_native_consent("550e8400-e29b-41d4-a716-446655440000",&"a".repeat(64)).is_ok());
-        assert!(validate_native_consent("receipt","scope").is_err());
+        assert!(
+            validate_native_consent("550e8400-e29b-41d4-a716-446655440000", &"a".repeat(64))
+                .is_ok()
+        );
+        assert!(validate_native_consent("receipt", "scope").is_err());
         assert!(validate_argv(ACP_ARGS).is_ok());
-        assert!(validate_argv(&["acp","--model","m"]).is_err());
+        assert!(validate_argv(&["acp", "--model", "m"]).is_err());
         assert!(validate_argv(&[]).is_err());
     }
     #[test]
     fn environment_is_sorted_and_does_not_inherit_extra_keys() {
         let entries = vec![
             ("USERPROFILE".to_owned(), OsString::from(r"C:\Users\Test")),
-            ("APPDATA".to_owned(), OsString::from(r"C:\Users\Test\AppData\Roaming")),
+            (
+                "APPDATA".to_owned(),
+                OsString::from(r"C:\Users\Test\AppData\Roaming"),
+            ),
         ];
         let block = environment_block(&entries).unwrap();
         let text = String::from_utf16(&block).unwrap();
@@ -1361,9 +1576,15 @@ mod tests {
 
     #[test]
     fn output_drain_is_never_larger_than_observed_or_remaining_budget() {
-        assert_eq!(bounded_read_len(0, 0, MAX_STDOUT_BYTES), Err(NativeOwnerError::OutputLimit));
+        assert_eq!(
+            bounded_read_len(0, 0, MAX_STDOUT_BYTES),
+            Err(NativeOwnerError::OutputLimit)
+        );
         assert_eq!(bounded_read_len(12, 0, MAX_STDOUT_BYTES), Ok(12));
-        assert_eq!(bounded_read_len(20_000, 0, MAX_STDOUT_BYTES), Ok(MAX_OUTPUT_READ));
+        assert_eq!(
+            bounded_read_len(20_000, 0, MAX_STDOUT_BYTES),
+            Ok(MAX_OUTPUT_READ)
+        );
         assert_eq!(
             bounded_read_len(4, MAX_STDERR_BYTES, MAX_STDERR_BYTES),
             Err(NativeOwnerError::OutputLimit)
@@ -1402,10 +1623,16 @@ mod tests {
         let mut allowed = Fake::default();
         assert!(admit_before_resume(&mut allowed).is_ok());
         assert_eq!(allowed.steps, vec!["assign", "verify", "resume"]);
-        let mut unassigned = Fake { fail: Some("assign"), ..Default::default() };
+        let mut unassigned = Fake {
+            fail: Some("assign"),
+            ..Default::default()
+        };
         assert!(admit_before_resume(&mut unassigned).is_err());
         assert_eq!(unassigned.steps, vec!["assign"]);
-        let mut unverified = Fake { fail: Some("verify"), ..Default::default() };
+        let mut unverified = Fake {
+            fail: Some("verify"),
+            ..Default::default()
+        };
         assert!(admit_before_resume(&mut unverified).is_err());
         assert_eq!(unverified.steps, vec!["assign", "verify"]);
     }
@@ -1414,8 +1641,12 @@ mod tests {
     fn job_flags_kill_on_close_and_never_allow_breakaway() {
         let flags = private_job_limit_flags();
         assert!(valid_non_breakaway_job_flags(flags));
-        assert!(!valid_non_breakaway_job_flags(flags | JOB_OBJECT_LIMIT_BREAKAWAY_OK));
-        assert!(!valid_non_breakaway_job_flags(flags | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK));
+        assert!(!valid_non_breakaway_job_flags(
+            flags | JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        ));
+        assert!(!valid_non_breakaway_job_flags(
+            flags | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+        ));
     }
 
     #[test]
