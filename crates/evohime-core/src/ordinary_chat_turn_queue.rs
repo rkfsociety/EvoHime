@@ -117,7 +117,7 @@ fn native_selection(turn: &Turn) -> Result<(String, Option<String>), &'static st
         .ok_or("native_scope_changed")?;
     let flat = binding.model.clone().ok_or("native_scope_changed")?;
     let effort: Option<String> = serde_json::from_value(
-        serde_json::to_value(&binding.reasoning_effort).map_err(|_| "native_scope_changed")?,
+        serde_json::to_value(binding.reasoning_effort).map_err(|_| "native_scope_changed")?,
     )
     .map_err(|_| "native_scope_changed")?;
     if !native_route(turn)
@@ -274,7 +274,7 @@ fn native_scope(db: &Connection, turn: &Turn) -> Result<(NativeScope, String), &
             binding.permission_mode == Some(evohime_permissions::PermissionMode::Allow)
                 && binding.model.as_deref() == Some(scope.flat_model.as_str())
                 && binding.profile_id.is_none()
-                && serde_json::to_value(&binding.reasoning_effort).ok()
+                && serde_json::to_value(binding.reasoning_effort).ok()
                     == serde_json::to_value(&scope.selected_effort).ok()
         })
         || !digest_ok(&scope.executable_sha256)

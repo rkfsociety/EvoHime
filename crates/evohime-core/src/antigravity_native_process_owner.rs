@@ -866,57 +866,8 @@ impl OwnedNativeProcess {
                 return Err(NativeOwnerError::CleanupUnconfirmed);
             }
         };
-        let mut owned = Self::from_suspended(
-            process_handle,
-            thread,
-            job,
-            stdout,
-            stderr,
-            stdin_writer,
-            executable_guard,
-            cwd_guard,
-            ancestor_guards,
-            neutral_temp,
-            permit.consent_receipt_id,
-            permit.native_scope_digest,
-            permit.request_digest,
-            launch_cancelled,
-            permit.launch_deadline,
-            active_tree,
-        );
-        if let Err(error) = owned.admit_suspended() {
-            // Do not let Drop silently downgrade an uncertain process cleanup
-            // to an ordinary pre-dispatch failure. The durable owner gate must
-            // remain held on unknown termination even if no prompt was sent.
-            owned.abort_and_confirm_sync();
-            if !owned.quiescent.load(Ordering::Acquire) || CLEANUP_FENCED.load(Ordering::Acquire) {
-                return Err(NativeOwnerError::CleanupUnconfirmed);
-            }
-            return Err(error);
-        }
-        Ok(owned)
-    }
-
-    fn from_suspended(
-        process: OwnedHandle,
-        thread: OwnedHandle,
-        job: OwnedHandle,
-        stdout: std::fs::File,
-        stderr: std::fs::File,
-        stdin: OwnedHandle,
-        executable_guard: std::fs::File,
-        cwd_guard: OwnedHandle,
-        ancestor_guards: Vec<OwnedHandle>,
-        neutral_temp: NeutralTemp,
-        consent_receipt_id: String,
-        native_scope_digest: String,
-        request_digest: String,
-        launch_cancelled: Arc<AtomicBool>,
-        launch_deadline: std::time::Instant,
-        active_tree: ActiveTree,
-    ) -> Self {
-        Self {
-            process,
+        let mut owned = Self {
+            process: process_handle,
             job,
             stdout: Mutex::new(PipeReader {
                 file: stdout,
@@ -928,7 +879,7 @@ impl OwnedNativeProcess {
                 total: 0,
                 eof: false,
             }),
-            stdin: Mutex::new(Some(stdin)),
+            stdin: Mutex::new(Some(stdin_writer)),
             stdin_total: AtomicUsize::new(0),
             quiescent: AtomicBool::new(false),
             assigned: false,
@@ -937,14 +888,25 @@ impl OwnedNativeProcess {
             _cwd_guard: cwd_guard,
             _ancestor_guards: ancestor_guards,
             _neutral_temp: neutral_temp,
-            _consent_receipt_id: consent_receipt_id,
-            _native_scope_digest: native_scope_digest,
-            _request_digest: request_digest,
+            _consent_receipt_id: permit.consent_receipt_id,
+            _native_scope_digest: permit.native_scope_digest,
+            _request_digest: permit.request_digest,
             generation: uuid::Uuid::new_v4().to_string(),
             launch_cancelled,
-            launch_deadline,
+            launch_deadline: permit.launch_deadline,
             _active_tree: active_tree,
+        };
+        if let Err(error) = owned.admit_suspended() {
+            // Do not let Drop silently downgrade an uncertain process cleanup
+            // to an ordinary pre-dispatch failure. The durable owner gate must
+            // remain held on unknown termination even if no prompt was sent.
+            owned.abort_and_confirm_sync();
+            if !owned.quiescent.load(Ordering::Acquire) || CLEANUP_FENCED.load(Ordering::Acquire) {
+                return Err(NativeOwnerError::CleanupUnconfirmed);
+            }
+            return Err(error);
         }
+        Ok(owned)
     }
 
     fn admit_suspended(&mut self) -> Result<()> {
