@@ -2,7 +2,7 @@
 $root = Split-Path -Parent $PSScriptRoot
 $router = Get-Content -LiteralPath (Join-Path $root '.github\workflows\module-router.yml') -Raw
 if ($router -notmatch 'name: module router') { throw 'Central module router is missing.' }
-if ($router -notmatch '(?m)^  workflow_dispatch:' -or $router -notmatch '(?m)^  push:' -or $router -notmatch '(?m)^    branches: \[main\]$' -or -not $router.Contains("- 'release-versions/**'")) { throw 'Router must preserve manual dispatch and run on main only for canonical release-version pushes.' }
+if ($router -notmatch '(?m)^  workflow_dispatch:' -or $router -notmatch '(?m)^  push:' -or $router -notmatch '(?m)^    branches: \[main\]\r?$' -or -not $router.Contains("- 'release-versions/**'")) { throw 'Router must preserve manual dispatch and run on main only for canonical release-version pushes.' }
 if ($router -match '(?m)^\s+uses:\s+\.\/\.github/workflows/') { throw 'Router still nests module workflows instead of dispatching separate runs.' }
 if ($router -notmatch 'gh workflow run') { throw 'Router does not dispatch independent module workflow runs.' }
 if ($router -match 'git diff|git log|MANUAL_BASE|base:') { throw 'Router still uses commit/path diff as the production release criterion.' }
