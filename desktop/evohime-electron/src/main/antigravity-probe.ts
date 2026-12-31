@@ -19,7 +19,9 @@ export function buildAntigravityProbeEnvelope(requestId: string) {
 
 /** One explicit owner-requested metadata probe, never replayed on reconnect. */
 export function requestAntigravityProbe(client: CorePipeClient): Promise<AntigravityProbeStatus | null> {
-  if (client.state.connection !== 'connected' || !client.state.capabilities.includes('antigravity_metadata_probe_v1')) return Promise.resolve(null)
+  if (client.state.connection !== 'connected'
+    || !client.state.capabilities.includes('antigravity_metadata_probe_v1')
+    || !client.state.capabilities.includes('antigravity_login_status_v1')) return Promise.resolve(null)
   const requestId = randomUUID()
   return new Promise(resolve => {
     let done = false
@@ -45,7 +47,7 @@ export function requestAntigravityProbe(client: CorePipeClient): Promise<Antigra
       } catch { /* malformed metadata is not authoritative and is never logged */ }
     }
     const onState = (state: ShellState) => { if (state.connection !== 'connected') finish(null) }
-    const timer = setTimeout(() => finish(null), 45_000)
+    const timer = setTimeout(() => finish(null), 60_000)
     timer.unref?.()
     client.on('antigravity-metadata-result', receive)
     client.on('state', onState)

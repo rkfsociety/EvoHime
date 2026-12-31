@@ -355,6 +355,7 @@ impl Drop for NeutralWorkspace {
 enum MetadataCommand {
     Version,
     Models,
+    LoginStatus,
 }
 
 impl MetadataCommand {
@@ -362,6 +363,7 @@ impl MetadataCommand {
         match self {
             Self::Version => "--version",
             Self::Models => "models",
+            Self::LoginStatus => "login --status",
         }
     }
 }
@@ -901,6 +903,40 @@ async fn capture(owned: &mut OwnedMetadataProcess, deadline: Instant) -> Result<
     }
 }
 
+/// Drain status output without retaining or decoding it; only the process exit
+/// code is evidence for the documented `login --status` enum.
+async fn capture_login_status(owned: &mut OwnedMetadataProcess, deadline: Instant) -> Result<u32> {
+    let mut stdout = owned.stdout.take().ok_or(Error::ProcessUnavailable)?;
+    let mut stderr = owned.stderr.take().ok_or(Error::ProcessUnavailable)?;
+    admit_before_resume(owned, deadline)?;
+    let mut stdout_total = 0usize;
+    let mut stderr_total = 0usize;
+    let mut stdout_closed = false;
+    let mut stderr_closed = false;
+    let mut exit: Option<u32> = None;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        if !stdout_closed {
+            stdout_closed = poll_stream(&mut stdout, &mut stdout_total, None)?;
+        }
+        if !stderr_closed {
+            stderr_closed = poll_stream(&mut stderr, &mut stderr_total, None)?;
+        }
+        if exit.is_none() {
+            exit = owned.exit_code()?;
+        }
+        if let Some(code) = exit {
+            if stdout_closed && stderr_closed && owned.active_count()? == 0 {
+                owned.quiescent = true;
+                return Ok(code);
+            }
+        }
+        sleep(POLL_DELAY).await;
+    }
+}
+
 async fn metadata_command(
     binary: &Path,
     workspace: &Path,
@@ -929,6 +965,28 @@ async fn metadata_command(
     }
 }
 
+async fn login_status_command(binary: &Path, workspace: &Path) -> Result<u32> {
+    if CLEANUP_FENCED.load(Ordering::Acquire) {
+        return Err(Error::CleanupUnconfirmed);
+    }
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let mut owned = OwnedMetadataProcess::new(binary, workspace, MetadataCommand::LoginStatus)?;
+    match capture_login_status(&mut owned, deadline).await {
+        Ok(code) => Ok(code),
+        Err(error) => {
+            if owned.terminate().await.is_err() {
+                CLEANUP_FENCED.store(true, Ordering::Release);
+                return Err(Error::CleanupUnconfirmed);
+            }
+            Err(if error == Error::CleanupUnconfirmed {
+                Error::ProcessUnavailable
+            } else {
+                error
+            })
+        }
+    }
+}
+
 pub(super) async fn probe() -> AntigravityProbeStatus {
     let mut status = AntigravityProbeStatus::default();
     let Ok(_guard) = PROBE_LOCK.try_lock() else {
@@ -945,7 +1003,14 @@ pub(super) async fn probe() -> AntigravityProbeStatus {
         let workspace = NeutralWorkspace::create()?;
         let version =
             metadata_command(&binary.path, &workspace.0, MetadataCommand::Version).await?;
-        status.cli_version = Some(parse_version(&version)?);
+        let version = parse_version(&version)?;
+        status.cli_version = Some(version.clone());
+        if crate::antigravity_acp_probe::login_status_command_supported(&version) {
+            if let Ok(code) = login_status_command(&binary.path, &workspace.0).await {
+                status.login_status =
+                    crate::antigravity_acp_probe::login_status_from_exit_code(code);
+            }
+        }
         let models = metadata_command(&binary.path, &workspace.0, MetadataCommand::Models).await?;
         let models = parse_models(&models)?;
         let bytes = serde_json::to_vec(&(&status.cli_version, &models))
@@ -1030,6 +1095,7 @@ mod tests {
     fn only_constant_metadata_arguments_exist() {
         assert_eq!(MetadataCommand::Version.argument(), "--version");
         assert_eq!(MetadataCommand::Models.argument(), "models");
+        assert_eq!(MetadataCommand::LoginStatus.argument(), "login --status");
     }
 
     #[test]

@@ -2,6 +2,26 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-cli-status-1411-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.000278",
+      "model": null,
+      "provider": "Codex CLI",
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "errors": 3
+      },
+      "source": "docs/audit-cli-status-2026-12-31.md",
+      "note": {
+        "ru": "В обезличенной диагностике подтверждены три завершения CLI-сервера; выявлена гонка параллельной проверки. Причина закрытия Desktop не доказана.",
+        "en": "Three CLI-server exits were confirmed in anonymized diagnostics; source inspection identified a concurrent status-check race. The cause of the Desktop exit was not established."
+      }
+    },
+    {
       "id": "auto-update-stage-1409-2026-12-31",
       "date": "2026-12-31",
       "platform": "Windows",

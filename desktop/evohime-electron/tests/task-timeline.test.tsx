@@ -152,6 +152,33 @@ describe('task timeline', () => {
       expect(calls.some(call => call.command === 'provider.select' || call.command === 'core.startTask')).toBe(false)
     })
 
+    it('explains how to enable Antigravity for a new project chat without creating or binding one implicitly', async () => {
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: workspace, options: [] })
+      }
+      render(<TaskTimeline {...props} chatId={null} events={[]} />)
+      const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      expect((nativeOption as HTMLOptionElement).disabled).toBe(true)
+      expect(nativeOption.textContent).toContain('Выберите зарегистрированный проект и откройте или создайте обычный чат в нём.')
+      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask')).toBe(false)
+    })
+
+    it('keeps the persistent personal chat outside the registered-project native route', async () => {
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
+        if (command === 'chat.open') return ok({ id: PERSONAL_CHAT_ID, workspacePath: null, title: 'Личный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] })
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: workspace, options: [] })
+      }
+      render(<TaskTimeline {...props} chatId={PERSONAL_CHAT_ID} events={[]} />)
+      const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      expect((nativeOption as HTMLOptionElement).disabled).toBe(true)
+      await waitFor(() => expect(nativeOption.textContent).toContain('Откройте обычный чат, сохранённый в выбранном зарегистрированном проекте.'))
+      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask')).toBe(false)
+    })
+
     it('never counts queued or paused metadata as started and preserves unavailable state', () => {
       const queued=row(1,'task_queued',second,{state:'queued'})
       const paused=row(2,'task_queue_paused',second,{state:'paused',reason_code:'restart'})

@@ -2117,6 +2117,10 @@ impl IpcBridge {
                     .client_capabilities
                     .iter()
                     .any(|value| value == "antigravity_metadata_probe_v1")
+                || !client
+                    .client_capabilities
+                    .iter()
+                    .any(|value| value == "antigravity_login_status_v1")
             {
                 return Err("permission_denied");
             }

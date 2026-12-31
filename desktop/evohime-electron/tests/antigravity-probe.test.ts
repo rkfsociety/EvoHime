@@ -6,7 +6,7 @@ import type { CorePipeClient } from '../src/main/ipc/pipe-client'
 
 const id = '12345678-1234-4234-8234-1234567890ab'
 const status = {
-  installed: true, cli_version: '1.6.5', models: [{ id: 'gemini-carbon-medium' }],
+  installed: true, cli_version: '1.6.5', login_status: 'unknown', models: [{ id: 'gemini-carbon-medium' }],
   catalog_digest: 'a'.repeat(64), catalog_kind: 'flat_cli',
   acp_protocol_version: null, probe_error: null,
   execution_available: false, execution_block_reason: 'antigravity_execution_policy_unverified'
@@ -25,6 +25,15 @@ describe('Antigravity metadata preview receipt', () => {
     expect(parse()).toEqual(status)
     expect(parseAntigravityProbeReply({ request_id: id, status: null }, id)).toBeNull()
     expect(parseAntigravityProbeReply({ request_id: 'other', status }, id)).toBeUndefined()
+  })
+  it('accepts only the three login status enums and rejects leaking status fields', () => {
+    for (const login_status of ['signed_in', 'signed_out', 'unknown']) {
+      expect(parse({ login_status })).toMatchObject({ login_status })
+    }
+    expect(parse({ login_status: 'email@example.com' })).toBeUndefined()
+    expect(parse({ login_status: 'logged in', login_output: 'token' })).toBeUndefined()
+    expect(parse({ cli_version: '1.5.27', login_status: 'signed_in' })).toBeUndefined()
+    expect(parse({ installed: false, cli_version: null, login_status: 'signed_in' })).toBeUndefined()
   })
   it('rejects forged readiness, unknown or leaking fields and invalid catalog', () => {
     for (const patch of [
@@ -51,6 +60,9 @@ describe('Antigravity owner metadata request', () => {
     expect(await requestAntigravityProbe(typed)).toBeNull()
     expect(client.sent).toHaveLength(0)
     client.state.capabilities = ['antigravity_metadata_probe_v1']
+    expect(await requestAntigravityProbe(typed)).toBeNull()
+    expect(client.sent).toHaveLength(0)
+    client.state.capabilities = ['antigravity_metadata_probe_v1', 'antigravity_login_status_v1']
     const pending = requestAntigravityProbe(typed)
     const requestId = client.sent[0]!.requestId
     client.emit('antigravity-metadata-result', JSON.stringify({request_id: 'unrelated', accepted: true, result: {status}}))

@@ -37,6 +37,7 @@ export class CodexService {
   private output = ''
   private nextId = 1
   private initialized = false
+  private initializing: Promise<void> | null = null
   private readonly pending = new Map<number, PendingRequest>()
   private status: CodexStatus
   private selectedModel: string
@@ -51,6 +52,7 @@ export class CodexService {
     run?: CommandRunner,
     launchLogin?: CodexLoginLauncher,
     environment: NodeJS.ProcessEnv = process.env,
+    private readonly spawnProcess: typeof spawn = spawn,
   ) {
     this.environment = environment
     this.status = emptyStatus(environment)
@@ -177,6 +179,8 @@ export class CodexService {
   }
 
   dispose(): void {
+    this.initializing = null
+    this.output = ''
     this.rejectPending(new Error('Codex завершён.'))
     if (this.process && !this.process.killed) this.process.kill()
     this.process = null
@@ -185,38 +189,63 @@ export class CodexService {
 
   private async ensureServer(): Promise<void> {
     if (this.process && this.initialized) return
+    if (this.initializing) return this.initializing
     this.dispose()
+    const initialization = this.startServer()
+    this.initializing = initialization
+    try {
+      await initialization
+    } finally {
+      if (this.initializing === initialization) this.initializing = null
+    }
+  }
+
+  private async startServer(): Promise<void> {
     const executable = resolveCodexExecutable(this.environment)
-    const child = spawn(executable, ['app-server', '--stdio'], {
+    const child = this.spawnProcess(executable, ['app-server', '--stdio'], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     })
     this.process = child
+    this.output = ''
     child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => this.consumeOutput(chunk))
+    child.stdout.on('data', (chunk: string) => {
+      if (this.process === child) this.consumeOutput(chunk)
+    })
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', () => undefined)
-    child.on('error', (error) => this.rejectPending(error instanceof Error ? error : new Error('Codex не запустился.')))
+    child.on('error', (error) => {
+      if (this.process === child) {
+        this.process = null
+        this.initialized = false
+        this.output = ''
+        this.rejectPending(error instanceof Error ? error : new Error('Codex не запустился.'))
+      }
+    })
     child.on('close', () => {
-      this.initialized = false
-      if (this.process === child) this.process = null
-      this.rejectPending(new Error('Codex app-server завершился.'))
+      if (this.process === child) {
+        this.process = null
+        this.initialized = false
+        this.output = ''
+        this.rejectPending(new Error('Codex app-server завершился.'))
+      }
     })
     await this.request('initialize', {
       clientInfo: { name: 'evohime', version: CLIENT_VERSION, title: 'EvoHime' },
       capabilities: { experimentalApi: true }
-    })
-    this.send({ method: 'initialized', params: {} })
+    }, child)
+    if (this.process !== child) throw new Error('Codex app-server завершился во время запуска.')
+    this.send({ method: 'initialized', params: {} }, child)
     this.initialized = true
   }
 
-  private request(method: string, params: unknown): Promise<any> {
-    if (!this.process) return Promise.reject(new Error('Codex app-server не запущен.'))
+  private request(method: string, params: unknown, child: ChildProcessWithoutNullStreams | null = this.process): Promise<any> {
+    if (!child || child !== this.process) return Promise.reject(new Error('Codex app-server не запущен.'))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       try {
-        this.send({ id, method, params })
+        this.send({ id, method, params }, child)
       } catch (error) {
         this.pending.delete(id)
         reject(error instanceof Error ? error : new Error('Не удалось обратиться к Codex.'))
@@ -224,9 +253,9 @@ export class CodexService {
     })
   }
 
-  private send(message: JsonRecord): void {
-    if (!this.process?.stdin.writable) throw new Error('Канал Codex недоступен.')
-    this.process.stdin.write(`${JSON.stringify(message)}\n`)
+  private send(message: JsonRecord, child: ChildProcessWithoutNullStreams | null = this.process): void {
+    if (!child || child !== this.process || !child.stdin.writable) throw new Error('Канал Codex недоступен.')
+    child.stdin.write(`${JSON.stringify(message)}\n`)
   }
 
   private consumeOutput(chunk: string): void {

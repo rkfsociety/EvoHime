@@ -61,3 +61,46 @@ workspace isolation and an idle queue. Carbon / Medium is the only runnable
 profile. Other catalog IDs remain metadata because no exact native mapping is
 verified. Every actual turn still uses the existing one-shot Windows owner
 confirmation and per-turn native checks. No Hive route is offered.
+
+## ACP model catalog boundary (not implemented)
+
+The flat `agy models` inventory is not a selectable model list. Supporting
+user-selected ACP models needs a separate additive capability,
+`antigravity_acp_model_catalog_v1`, and an owner-only Main request scoped to the
+currently selected registered project ID/version/identity digest and ordinary
+UUID chat revision. It must not reuse or weaken the prompt dispatch receipt.
+The Main owner must explain that ACP `session/new` may contact the installed
+Antigravity service and require an explicit foreground confirmation before the
+read-only catalog operation.
+
+That operation may create one short-lived ACP session in a private neutral
+scratch directory, with the exact pinned `agy.exe`, isolated environment,
+bounded stdio and owned process cleanup. It may call only `initialize`,
+`session/new`, and bounded `session/set_config_option` requests needed to
+retrieve dependent thought-level choices for each ACP model option. It must never
+call `session/prompt`, grant filesystem/terminal callbacks, access project
+content, start unattended work or treat the Job Object as filesystem/network
+isolation. Any callback, malformed or missing option, timeout, version drift or
+unconfirmed cleanup denies the whole catalog and fences another process launch
+as the owner policy requires.
+
+The sanitized catalog must bind protocol/CLI version, executable digest, exact
+ACP model IDs, per-model thought-level IDs, mode and an expiry-bound digest.
+The renderer may offer only those returned model/effort pairs and must retain
+the catalog digest with the selection. Main and Core must recheck the exact
+registered project and chat revision before opening owner consent. Native
+dispatch must bind the chosen ACP model ID and thought level into its durable
+one-use scope, reopen a fresh session, apply those exact values, and verify
+all returned config options before any prompt byte. A mismatch, stale catalog,
+unsupported model or effort, authorization failure, or lost receipt denies the
+request without fallback. Flat CLI model IDs must not be heuristically mapped
+to ACP IDs.
+
+The existing `ordinary_chat_native_owner_v2` permit has no no-prompt catalog
+entry point: its sealed permit is minted from an accepted queued turn and its
+transport proceeds to prompt dispatch. The metadata probe is deliberately
+limited to `--version`, `models`, and read-only `login --status` for supported versions. A separate catalog process owner and
+capability therefore remain required; invoking ACP from either current path
+would cross an existing authority boundary. The installed ACP version's
+session creation, model-option semantics and cleanup still require Windows
+acceptance before this design can become runnable.

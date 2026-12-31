@@ -1,32 +1,58 @@
 /* Specific to the general SettingsModal; no global form restyling. */
-.settings-modal .antigravity-settings__models {
-  display: grid;
-  gap: 8px;
-  margin: 8px 0;
-  padding-left: 20px;
+
+.settings-modal .antigravity-settings__catalog h4 {
+  margin: 6px 0 4px;
+  font-size: 13px;
 }
 
-.settings-modal .antigravity-settings__admission {
+.settings-modal .antigravity-settings__catalog ul {
   display: grid;
   gap: 4px;
-  margin: 12px 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.settings-modal .antigravity-settings__models li {
-  display: grid;
-  gap: 3px;
+.settings-modal .antigravity-settings__catalog li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 8px;
   min-width: 0;
 }
 
-.settings-modal .antigravity-settings__models code {
-  overflow-wrap: anywhere;
+.settings-modal .antigravity-settings__catalog small {
+  color: var(--fg-muted);
 }
 
-.settings-modal .antigravity-settings__models small {
+.settings-modal .antigravity-settings__meta {
+  margin: -4px 0 8px;
   color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.settings-modal .antigravity-settings__diagnostics {
+  min-width: 0;
+  margin-top: 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.settings-modal .antigravity-settings__diagnostics summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.settings-modal .antigravity-settings__diagnostics dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 8px 0 0;
+}
+
+.settings-modal .antigravity-settings__diagnostics dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .settings-modal .settings-page--appearance .theme-switch {

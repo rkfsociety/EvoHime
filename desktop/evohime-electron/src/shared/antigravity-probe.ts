@@ -8,6 +8,7 @@ const PROBE_ERRORS = [
 export interface AntigravityProbeStatus {
   readonly installed: boolean
   readonly cli_version: string | null
+  readonly login_status: 'signed_in' | 'signed_out' | 'unknown'
   readonly models: readonly { readonly id: string }[]
   readonly catalog_digest: string | null
   readonly catalog_kind: 'flat_cli'
@@ -21,6 +22,7 @@ const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null
 const safeModelId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(id)
   && !id.includes('..')
+const supportsLoginStatus = (version: string | null): boolean => version === '1.6.5' || version === '1.6.7'
 const exact = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
   Object.keys(value).length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key))
 
@@ -33,12 +35,14 @@ export function parseAntigravityProbeReply(value: unknown, requestId: string): A
   if (reply.status === null) return null
   const status = record(reply.status)
   if (!status || !exact(status, [
-    'installed', 'cli_version', 'models', 'catalog_digest', 'catalog_kind', 'acp_protocol_version', 'probe_error',
+    'installed', 'cli_version', 'login_status', 'models', 'catalog_digest', 'catalog_kind', 'acp_protocol_version', 'probe_error',
     'execution_available', 'execution_block_reason'
   ])) return undefined
-  const { installed, cli_version, models, catalog_digest, catalog_kind, acp_protocol_version, probe_error, execution_available, execution_block_reason } = status
+  const { installed, cli_version, login_status, models, catalog_digest, catalog_kind, acp_protocol_version, probe_error, execution_available, execution_block_reason } = status
   if (typeof installed !== 'boolean'
     || !(cli_version === null || typeof cli_version === 'string' && cli_version.length <= 32 && /^\d+\.\d+\.\d+$/.test(cli_version))
+    || !['signed_in', 'signed_out', 'unknown'].includes(login_status as string)
+    || login_status !== 'unknown' && (!installed || !supportsLoginStatus(cli_version))
     || catalog_kind !== 'flat_cli' || acp_protocol_version !== null
     || !(probe_error === null || typeof probe_error === 'string' && PROBE_ERRORS.some(error => error === probe_error))
     || execution_available !== false || execution_block_reason !== 'antigravity_execution_policy_unverified'
@@ -58,7 +62,7 @@ export function parseAntigravityProbeReply(value: unknown, requestId: string): A
     parsed.push({ id: model.id })
   }
   return {
-    installed, cli_version, models: parsed, catalog_digest: catalog_digest as string | null, catalog_kind, acp_protocol_version,
+    installed, cli_version, login_status: login_status as AntigravityProbeStatus['login_status'], models: parsed, catalog_digest: catalog_digest as string | null, catalog_kind, acp_protocol_version,
     probe_error: probe_error as AntigravityProbeStatus['probe_error'],
     execution_available, execution_block_reason
   }

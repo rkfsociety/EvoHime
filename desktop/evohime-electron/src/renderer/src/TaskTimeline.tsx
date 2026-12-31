@@ -1144,7 +1144,9 @@ export function TaskTimeline({
   const hasPendingQueue = [...queueStatuses.values()].some(status => status !== 'unavailable')
   const nativeUnavailableReason = connection !== 'connected'
     ? 'Core не подключён.'
-    : !queueScope ? 'Нужен обычный чат зарегистрированного проекта.'
+    : !queueScope ? chatId === null || chat === null
+      ? 'Выберите зарегистрированный проект и откройте или создайте обычный чат в нём.'
+      : 'Откройте обычный чат, сохранённый в выбранном зарегистрированном проекте.'
       : !queueCapability || !nativeCapability ? 'Core не подтвердил native owner v2 и очередь обычного чата.'
         : chatIsolationMode !== 'shared_workspace' ? 'Нативный пилот требует shared workspace.'
           : busy || queueBusy || running || hasPendingQueue ? 'Дождись свободной очереди перед выбором исполнителя.'

@@ -1,5 +1,5 @@
 //! Explicit owner-requested flat Antigravity CLI metadata inspection.
-//! Only the installed executable's --version and models commands are allowed.
+//! Only --version, models, and documented read-only `login --status` are allowed.
 //! No ACP session, prompt, project content, or execution authority is present.
 
 use serde::Serialize;
@@ -110,6 +110,7 @@ pub(crate) struct AntigravityModel {
 pub(crate) struct AntigravityProbeStatus {
     pub(crate) installed: bool,
     pub(crate) cli_version: Option<String>,
+    pub(crate) login_status: AntigravityLoginStatus,
     pub(crate) models: Vec<AntigravityModel>,
     pub(crate) catalog_digest: Option<String>,
     pub(crate) catalog_kind: &'static str,
@@ -119,11 +120,33 @@ pub(crate) struct AntigravityProbeStatus {
     pub(crate) execution_block_reason: &'static str,
 }
 
+/// Minimal result of the documented `agy login --status` command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AntigravityLoginStatus {
+    SignedIn,
+    SignedOut,
+    Unknown,
+}
+
+pub(crate) fn login_status_command_supported(version: &str) -> bool {
+    matches!(version, "1.6.5" | "1.6.7")
+}
+
+pub(crate) fn login_status_from_exit_code(code: u32) -> AntigravityLoginStatus {
+    match code {
+        0 => AntigravityLoginStatus::SignedIn,
+        1 => AntigravityLoginStatus::SignedOut,
+        _ => AntigravityLoginStatus::Unknown,
+    }
+}
+
 impl Default for AntigravityProbeStatus {
     fn default() -> Self {
         Self {
             installed: false,
             cli_version: None,
+            login_status: AntigravityLoginStatus::Unknown,
             models: Vec::new(),
             catalog_digest: None,
             catalog_kind: "flat_cli",
@@ -278,5 +301,30 @@ mod tests {
         assert_eq!(status.catalog_kind, "flat_cli");
         assert_eq!(status.acp_protocol_version, None);
         assert!(!status.execution_available);
+        assert_eq!(status.login_status, AntigravityLoginStatus::Unknown);
+    }
+
+    #[test]
+    fn login_status_is_limited_to_documented_exit_codes_and_versions() {
+        assert_eq!(
+            login_status_from_exit_code(0),
+            AntigravityLoginStatus::SignedIn
+        );
+        assert_eq!(
+            login_status_from_exit_code(1),
+            AntigravityLoginStatus::SignedOut
+        );
+        for code in [2, 3, u32::MAX] {
+            assert_eq!(
+                login_status_from_exit_code(code),
+                AntigravityLoginStatus::Unknown
+            );
+        }
+        assert!(!login_status_command_supported("1.5.27"));
+        assert!(!login_status_command_supported("1.5.28"));
+        assert!(login_status_command_supported("1.6.5"));
+        assert!(login_status_command_supported("1.6.7"));
+        assert!(!login_status_command_supported("2.0.0"));
+        assert!(!login_status_command_supported("unknown"));
     }
 }
