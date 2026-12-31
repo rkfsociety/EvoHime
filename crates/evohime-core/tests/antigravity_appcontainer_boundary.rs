@@ -216,9 +216,8 @@ fn protected_dacl(descriptor: &LocalDescriptor) -> FixtureResult<*mut ACL> {
     let mut defaulted = 0;
     let mut acl = ptr::null_mut();
     // SAFETY: returned ACL belongs to the live descriptor.
-    if unsafe {
-        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
-    } == 0
+    if unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted) }
+        == 0
     {
         return Err(api_error("GetSecurityDescriptorDacl"));
     }
