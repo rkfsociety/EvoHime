@@ -159,7 +159,8 @@ async fn authenticates_and_sends_commands_over_duplex_transport() {
                 "local-assistant-bridge-v1",
                 "ordinary_chat_signed_followup",
                 "ordinary_chat_selected_seed",
-                "ordinary_chat_permission_modes_v1"
+                "ordinary_chat_permission_modes_v1",
+                "ordinary_chat_readback_v1"
             ]
         );
         assert_eq!(

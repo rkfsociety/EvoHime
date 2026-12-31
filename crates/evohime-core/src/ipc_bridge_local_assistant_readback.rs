@@ -222,12 +222,11 @@ fn authorize_project(
     {
         return Err("project_not_available");
     }
-    if scope.scope_kind.has_project() {
-        if scope.project_id != project_id
-            || project_binding_digest(project_id, &project.workspace_path)? != scope.binding_digest
-        {
-            return Err("permission_denied");
-        }
+    if scope.scope_kind.has_project()
+        && (scope.project_id != project_id
+            || project_binding_digest(project_id, &project.workspace_path)? != scope.binding_digest)
+    {
+        return Err("permission_denied");
     }
     Ok(crate::task_memory::project_scope_id(
         &project.workspace_path,
@@ -436,7 +435,7 @@ fn goal_projection(goal: crate::goal::GoalV1) -> Result<ReadbackGoal, &'static s
     let next_action = goal
         .next_action
         .as_deref()
-        .map(|value| bounded_redacted_text(value))
+        .map(&mut bounded_redacted_text)
         .transpose()?;
     let blockers = goal
         .blockers

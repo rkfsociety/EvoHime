@@ -683,9 +683,11 @@ describe('local assistant owner consent',()=>{
     }))
     cleanup()
     const old={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_ordinary_tasks:true,allow_ordinary_chat_readback:false}
-    render(surface([response({grants:[old],projects})]))
+    const oldSurface=render(surface([]))
+    oldSurface.rerender(surface([response({grants:[old],projects})]))
+    oldSurface.rerender(surface([response({proposals:[]})]))
     fireEvent.click(screen.getByRole('button',{name:'Изменить разрешения'}))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('radio',{name:'Настроить'}))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('radio',{name:'Настраиваемый полный доступ'}))
     expect((within(screen.getByRole('dialog')).getByRole('checkbox',{name:/метаданные обычных чатов/}) as HTMLInputElement).checked).toBe(false)
   })
 

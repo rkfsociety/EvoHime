@@ -687,11 +687,13 @@ fn all_projects_scope() -> GrantScope {
 // The existing channel contract bounds owner_scope to 256 bytes. Only the
 // new combined representation uses compact keys; old bytes are unchanged.
 fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
+    if scope.allow_ordinary_chat_readback && scope.scope_kind != GrantScopeKind::FullControl {
+        return Err("invalid_request");
+    }
     let encoded = if scope.scope_kind == GrantScopeKind::ProjectAndHiveInventory {
         serde_json::to_string(&json!({
             "k": scope.scope_kind, "p": scope.project_id,
             "b": scope.binding_digest, "a": scope.allow_proposals,
-            "r": scope.allow_ordinary_chat_readback,
         }))
     } else {
         serde_json::to_string(scope)
@@ -4719,11 +4721,13 @@ mod tests {
         combined_inventory.project_id = format!("shell-project-{}", "c".repeat(64));
         combined_inventory.binding_digest = "d".repeat(64);
         let combined_encoded = encode_scope(&combined_inventory).unwrap();
-        assert!(combined_encoded.contains("\"r\":false"));
+        assert!(!combined_encoded.contains("\"r\":"));
         assert_eq!(
             serde_json::from_str::<GrantScope>(&combined_encoded).unwrap(),
             combined_inventory
         );
+        combined_inventory.allow_ordinary_chat_readback = true;
+        assert_eq!(encode_scope(&combined_inventory), Err("invalid_request"));
 
         let mut maximal = all_projects_scope();
         maximal.allow_app_updates = true;
