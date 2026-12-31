@@ -7,6 +7,7 @@ import { HIVE_SYSTEM_CHAT_ID, PROVIDER_PROFILE_IDS, type ChatIsolationMode, type
 
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
+import { nativePilotPayload, nativePilotSupported } from './native-pilot'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen, HomeSuggestions } from './HomeScreen'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
@@ -445,16 +446,24 @@ export function TaskTimeline({
   const [commandError, setCommandError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [queueCapability, setQueueCapability] = useState(false)
+  const [nativeCapability,setNativeCapability]=useState(false)
+  const [nativePilotScope,setNativePilotScope]=useState<string|null>(null)
+  const nativePilotSelected=nativePilotScope===chatScope
+  const nativeAttempts=useRef(new Set<string>())
   const [queueReceipts, setQueueReceipts] = useState<ReadonlyMap<string, LocalQueueReceipt>>(() => new Map())
   const queueAttempts = useRef(new Set<string>())
   const queueSubmitInFlight = useRef<symbol | null>(null)
   const [queueBusy, setQueueBusy] = useState(false)
   useEffect(() => {
     setQueueCapability(false)
+    setNativeCapability(false)
     if (!api || connection !== 'connected') return
     let live = true
     const apply = (state: { connection?: unknown; capabilities?: unknown }) => {
-      if (live) setQueueCapability(state?.connection === 'connected' && Array.isArray(state.capabilities) && state.capabilities.includes(ORDINARY_QUEUE_CAPABILITY))
+      if(!live)return
+      const caps=state?.connection==='connected'&&Array.isArray(state.capabilities)?state.capabilities:[]
+      setQueueCapability(caps.includes(ORDINARY_QUEUE_CAPABILITY))
+      setNativeCapability(nativePilotSupported(caps))
     }
     void api.invoke('shell.getState', {}).then(result => { if (result.ok) apply(result.value) }).catch(() => undefined)
     const unsubscribe = api.subscribe(event => { if (event.kind === 'state') apply(event.state) })
@@ -465,7 +474,7 @@ export function TaskTimeline({
       && chat.workspacePath.toLowerCase() === workspace.toLowerCase())))
   const uiNavigationSafe = loadedNavigationChat && prompt.length === 0 && attachments.length === 0
     && !stagingAttachments && !goalMode && !webSearchEnabled && !toolsMenuOpen && !busy && !queueBusy && startingTaskId === null
-    && delegationSource === null
+    && delegationSource === null && !nativePilotSelected
   useLayoutEffect(() => {
     onUiNavigationSafetyChange?.({ chatId, workspace, safe: uiNavigationSafe })
   }, [chatId, workspace, uiNavigationSafe, onUiNavigationSafetyChange])
@@ -704,6 +713,7 @@ export function TaskTimeline({
     setBusy(false)
     setQueueReceipts(new Map())
     queueAttempts.current.clear()
+    setNativePilotScope(null)
     queueSubmitInFlight.current = null
     setQueueBusy(false)
     setLoadingOlderHistory(false)
@@ -1101,6 +1111,10 @@ export function TaskTimeline({
     if (!api || !conversationLog || assistantTaskLocked) return
     const message = conversationLog.optimistic.find((item) => item.clientMessageId === clientMessageId)
     if (!message) return
+    if(nativePilotSelected||nativeAttempts.current.has(message.taskId)||chat?.messages.some(item=>item.taskId===message.taskId&&item.nativeExecution==='antigravity_native_v1')){
+      setCommandError(locale==='en'?'Native turns are not retried through the ordinary provider. Submit a new one-shot request explicitly.':'Нативный запрос нельзя повторить через обычного провайдера. Создайте новый разовый запрос явно.')
+      return
+    }
     setConversationProjection((current) => current ? markOptimisticRetry(current, clientMessageId) : current)
     setCommandError(null)
     const outcome = await api.invoke('core.startTask', {
@@ -1121,7 +1135,7 @@ export function TaskTimeline({
       setConversationProjection((current) => current ? markOptimisticFailed(current, clientMessageId) : current)
       setCommandError(outcome.message)
     }
-  }, [api, assistantTaskLocked, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
+  }, [api, assistantTaskLocked, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace, nativePilotSelected, chat, locale])
 
   const running = assistantTaskLocked ? signedTurn.activeTaskId !== null : activeTaskId !== null && !queueStatuses.has(activeTaskId) && (startingTaskId === activeTaskId || !finished)
   const hasPendingQueue = [...queueStatuses.values()].some(status => status !== 'unavailable')
@@ -1133,6 +1147,11 @@ export function TaskTimeline({
   // become the active task or stop target.
   const submitQueuedTurn = useCallback(async (text: string): Promise<boolean> => {
     if (!api || !eligibleQueueChat || !chatId || !workspace || queueSubmitInFlight.current !== null || busy || text.trim().length === 0) return false
+    const native=nativePilotSelected
+    if(native&&(!nativeCapability||chatIsolationMode!=='shared_workspace'||text.length>4096||new TextEncoder().encode(text).byteLength>8192)){
+      setCommandError(locale==='en'?'Native pilot unavailable for this request. Nothing was sent.':'Нативный запуск для этого запроса недоступен. Ничего не отправлено.')
+      return false
+    }
     const scope = JSON.stringify([workspace, chatId])
     const generation = chatScopeGeneration.current
     const visible = () => activeChatScope.current === scope && chatScopeGeneration.current === generation
@@ -1143,19 +1162,22 @@ export function TaskTimeline({
     setQueueBusy(true)
     setCommandError(null)
     queueAttempts.current.add(turn.taskId)
+    if(native){nativeAttempts.current.add(turn.taskId);setNativePilotScope(null)}
     setConversationProjection(current => addOptimisticMessage(current?.conversationId === chatId ? current : createConversationProjection(chatId),
       { ...turn, content: text, status: 'sending' }))
     let admitted = false
     try {
       const outcome = await api.invoke('core.startTask', {
         ...turn, prompt: text, workspacePath: workspace, conversationId: chatId,
-        preferredRouteHint: providerMode === 'codex_cli' ? 'codex_cli' : 'cloud',
-        executionKind: providerMode === 'codex_cli' ? 'coding' : 'dialogue',
-        ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
-        ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
-        ...(chatModel.length > 0 ? { model: chatModel } : {}),
-        ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
-        ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {})
+        ...(native?nativePilotPayload():{
+          preferredRouteHint: providerMode === 'codex_cli' ? 'codex_cli' as const : 'cloud' as const,
+          executionKind: providerMode === 'codex_cli' ? 'coding' as const : 'dialogue' as const,
+          ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+          ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
+          ...(chatModel.length > 0 ? { model: chatModel } : {}),
+          ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
+          ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {})
+        })
       })
       const receipt = outcome.ok ? queueReceipt(outcome.value) : null
       if (!receipt) {
@@ -1190,11 +1212,15 @@ export function TaskTimeline({
         if (visible()) setQueueBusy(false)
       }
     }
-  }, [api, eligibleQueueChat, chatId, workspace, busy, providerMode, chatProfileId, chatModel, chatIsolationMode, chatThinkingLevel, locale, setConversationProjection, onChatTouched])
+  }, [api, eligibleQueueChat, chatId, workspace, busy, providerMode, chatProfileId, chatModel, chatIsolationMode, chatThinkingLevel, locale, setConversationProjection, onChatTouched, nativePilotSelected, nativeCapability])
   // Resume the exact native frozen intent. ChatStore only keeps a bounded
   // prompt preview, so never reconstruct the task or its route from that text.
   const resumeQueuedTurn = useCallback(async (id: string) => {
     if (!api || !eligibleQueueChat || !chatId || running || busy || queueSubmitInFlight.current !== null || id !== firstQueuedTask) return
+    if(nativePilotSelected||(!nativeCapability&&chat?.messages.some(message=>message.taskId===id&&message.nativeExecution==='antigravity_native_v1'))){
+      setCommandError(locale==='en'?'Native queued turn is unavailable. Its frozen route will not be changed.':'Нативная задача в очереди недоступна. Закреплённый маршрут не будет изменён.')
+      return
+    }
     const scope = JSON.stringify([workspace, chatId])
     const generation = chatScopeGeneration.current
     const token = Symbol('queue-resume')
@@ -1214,7 +1240,7 @@ export function TaskTimeline({
         if (activeChatScope.current === scope && chatScopeGeneration.current === generation) setQueueBusy(false)
       }
     }
-  }, [api, eligibleQueueChat, chatId, workspace, running, busy, firstQueuedTask, locale])
+  }, [api, eligibleQueueChat, chatId, workspace, running, busy, firstQueuedTask, locale, nativePilotSelected, nativeCapability, chat])
   // Journal is a view of the existing scoped transcript, not a second event stream.
   const journalScope = JSON.stringify([workspace, chatId, activeTaskId])
   const [journalSelection, setJournalSelection] = useState<{ scope: string; taskId: string; open: boolean } | null>(null)
@@ -1410,7 +1436,7 @@ export function TaskTimeline({
               {translate(delivery.status === 'sending' ? translate("Отправляется…") : null)}
               {translate(delivery.status === 'retry' ? translate("Повторная отправка…") : null)}
               {delivery.status === 'failed' ? (
-                <button type="button" disabled={assistantTaskLocked || queueMode || queueBusy || busy || queueAttempts.current.has(message.taskId)}
+                <button type="button" disabled={assistantTaskLocked || queueMode || queueBusy || busy || nativePilotSelected || message.nativeExecution==='antigravity_native_v1' || nativeAttempts.current.has(message.taskId) || queueAttempts.current.has(message.taskId)}
                   onClick={() => { if (!queueMode && !queueAttempts.current.has(message.taskId)) void retryMessage(delivery.clientMessageId) }}>
                   {translate("Повторить отправку")}</button>
               ) : null}
@@ -1528,7 +1554,7 @@ export function TaskTimeline({
   }, [historyJumpRevision, historyScope, maxTimelineWindowStart, renderedTimelineStart, timelineItemKeys])
 
   const launchTask = useCallback(async (text: string, goalId?: string, chatIdOverride?: string): Promise<boolean> => {
-    if (!api || assistantTaskLocked || text.trim().length === 0 || queueSubmitInFlight.current !== null || (goalId && (running || hasPendingQueue || queueBusy))) return false
+    if (!api || assistantTaskLocked || nativePilotSelected || text.trim().length === 0 || queueSubmitInFlight.current !== null || (goalId && (running || hasPendingQueue || queueBusy))) return false
     const originScope = JSON.stringify([workspace, chatId])
     const originGeneration = chatScopeGeneration.current
     let targetScope = originScope
@@ -1654,13 +1680,17 @@ export function TaskTimeline({
       await api.invoke('core.stopTask', { taskId: nextTaskId })
     }
     return true
-  }, [api, assistantTaskLocked, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace, queueCapability, connection, chat, locale, running, hasPendingQueue, queueBusy])
+  }, [api, assistantTaskLocked, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace, queueCapability, connection, chat, locale, running, hasPendingQueue, queueBusy, nativePilotSelected])
 
   const start = useCallback(async () => {
     if (!api || assistantTaskLocked || (prompt.trim().length === 0 && (attachments.length === 0 || goalMode))) return
     const originScope = JSON.stringify([workspace, chatId])
     const rawPrompt = prompt.trim()
     const parsedGoal = parseGoalSlashCommand(rawPrompt)
+    if(nativePilotSelected&&(!nativeCapability||!eligibleQueueChat||running||hasPendingQueue||queueBusy||busy||goalMode||parsedGoal.isGoalCommand||attachments.length>0||webSearchEnabled||!rawPrompt)){
+      setCommandError(locale==='en'?'Native pilot requires an idle ordinary project chat and one plain prompt. Nothing was sent.':'Для нативного запуска нужен свободный обычный чат проекта и один текстовый запрос. Ничего не отправлено.')
+      return
+    }
     if (queueMode || (eligibleQueueChat && !goalMode && !parsedGoal.isGoalCommand && attachments.length === 0 && !webSearchEnabled)) {
       if (goalMode || parsedGoal.isGoalCommand || attachments.length > 0 || webSearchEnabled || !rawPrompt) return
       const submitted = await submitQueuedTurn(rawPrompt)
@@ -1727,7 +1757,7 @@ export function TaskTimeline({
     setAttachments([])
     setWebSearchEnabled(false)
     if (goalMode) setGoalMode(false)
-  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace, queueMode, eligibleQueueChat, submitQueuedTurn, running, hasPendingQueue, queueBusy, busy])
+  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace, queueMode, eligibleQueueChat, submitQueuedTurn, running, hasPendingQueue, queueBusy, busy, nativePilotSelected, nativeCapability, locale])
 
   const selectFiles = useCallback((files: readonly File[]) => {
     if (assistantTaskLocked || queueMode || files.length === 0) return
@@ -2163,7 +2193,7 @@ export function TaskTimeline({
                     value={providerMode}
                     profileId={chatProfileId}
                     onChange={handleChatProviderChange}
-                    disabled={busy}
+                    disabled={busy||nativePilotSelected}
                   />
                 </div>
                 <div className="composer__control-group composer__control-group--model" title={translate("Модель")}>
@@ -2175,13 +2205,20 @@ export function TaskTimeline({
                     profileId={chatProfileId}
                     selectedModel={chatModel}
                     onSelectChatModel={handleChatModelChange}
+                    disabled={nativePilotSelected}
                     antigravityPreviewContext={ordinaryQueueChat(chat, chatId, workspace) ? JSON.stringify([chatId, workspace]) : null}
                     use="agent"
                   />
                 </div>
+                {(nativeCapability&&eligibleQueueChat||nativePilotSelected)?<button type="button" className="composer__action"
+                  aria-pressed={nativePilotSelected} disabled={!nativePilotSelected&&(busy||queueBusy||running||hasPendingQueue||chatIsolationMode!=='shared_workspace')}
+                  onClick={()=>setNativePilotScope(nativePilotSelected?null:chatScope)}
+                  title={locale==='en'?'One native turn, requires separate Windows confirmation':'Один нативный запрос, отдельное подтверждение Windows'}>
+                  {nativePilotSelected?(locale==='en'?'Cancel Antigravity · Carbon / Medium':'Отмена Antigravity · Carbon / Medium'):'Antigravity · Carbon / Medium'}
+                </button>:null}
                 <div className="composer__control-group composer__control-group--effort" title={translate("Рассуждения")}>
                   <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
-                  <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
+                  <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected || nativePilotSelected} onChange={handleChatThinkingChange} />
                 </div>
               </>}
             </div>

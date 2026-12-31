@@ -2970,6 +2970,8 @@ impl IpcBridge {
                         .client_capabilities
                         .iter()
                         .any(|cap| cap == "ordinary_chat_signed_followup"),
+                    client.has_capability("ordinary_chat_native_antigravity_v1")
+                        && self.journal.owner_shell_is_live(&client.connection_generation),
                 )
                 .await
             }
@@ -3004,6 +3006,15 @@ impl IpcBridge {
                 }
                 let input: crate::ordinary_chat_turn_queue::OwnerAck =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                // Native confirmations/status require the separately negotiated
+                // native Main capability. A generic ordinary queue owner is
+                // never a native authority.
+                if input.is_native()
+                    && (!client.has_capability("ordinary_chat_native_antigravity_v1")
+                        || !self.journal.owner_shell_is_live(&client.connection_generation))
+                {
+                    return Err("permission_denied");
+                }
                 let coordinator = self
                     .coordinator
                     .as_ref()

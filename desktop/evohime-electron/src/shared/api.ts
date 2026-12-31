@@ -1081,6 +1081,8 @@ export interface RepositorySummary {
 /** One prompt the user sent from a chat, and the task it started. */
 export interface ChatMessage {
   readonly taskId: string
+  /** Main-owned immutable one-shot native route marker; never an authority grant. */
+  readonly nativeExecution?: 'antigravity_native_v1'
   readonly clientMessageId?: string
   readonly prompt: string
   readonly atMs: number
@@ -2223,7 +2225,7 @@ export interface CommandPayloads {
   'chat.previewSourceReference': { chatId: string; reference: string }
   'workspace.readAttachmentPreview': { workspacePath: string; relativePath: string }
   'chat.resumeQueuedTurn': { chatId: string; taskId: string }
-  'core.startTask': { taskId: string; prompt: string; workspacePath: string; conversationId?: string; clientMessageId?: string; preferredRouteHint?: 'local' | 'cloud' | 'codex_cli' | 'hive' | null; executionKind?: 'dialogue' | 'coding'; goalId?: string; provider?: ProviderKind; profileId?: ProviderProfileId; model?: string; permissionMode?: PermissionMode; isolationMode?: ChatIsolationMode; reasoningEffort?: ChatThinkingLevel }
+  'core.startTask': { taskId: string; prompt: string; workspacePath: string; conversationId?: string; clientMessageId?: string; preferredRouteHint?: 'local' | 'cloud' | 'codex_cli' | 'hive' | 'antigravity_native' | null; executionKind?: 'dialogue' | 'coding'; goalId?: string; provider?: ProviderKind; profileId?: ProviderProfileId; model?: string; permissionMode?: PermissionMode; isolationMode?: ChatIsolationMode; reasoningEffort?: ChatThinkingLevel }
   'core.getConversationEvents': { conversationId: string; beforeSequence?: number; afterSequence?: number; limit?: number; kindsFilter?: readonly string[] }
   'core.subscribeConversationEvents': { conversationId: string; afterSequence: number; limit?: number; kindsFilter?: readonly string[] }
   'core.getConversationWorkbench': { conversationId: string; workspaceId: string; runId?: string; backendSnapshotHash?: string; capabilitySnapshotHash?: string; afterSequence?: number; limit?: number }

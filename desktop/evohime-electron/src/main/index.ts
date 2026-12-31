@@ -487,7 +487,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       ordinaryTasks.start()
       ownerEffects = new LocalAssistantOwnerEffects(client,workspaces,shellChats)
       ownerEffects.start()
-      ordinaryQueue = new OrdinaryChatQueue(client,workspaces,shellChats,()=>providers!.summary(),()=>codex?.getStatus()??Promise.resolve(null))
+      ordinaryQueue = new OrdinaryChatQueue(client,workspaces,shellChats,()=>providers!.summary(),()=>codex?.getStatus()??Promise.resolve(null),()=>mainWindow)
       ordinaryQueue.start()
       ordinaryProjectCreateQueue = new OrdinaryProjectCreateQueue(client, workspaces, () => {
         broadcast({ kind: 'ordinary-project-created' })

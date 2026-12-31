@@ -277,7 +277,22 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::StartTask(start)) => {
-                if native_antigravity_requested(&start) {
+                let native_requested = native_antigravity_requested(&start);
+                if native_requested && (!crate::ordinary_chat_turn_queue::native_dispatch_available()
+                    || start.preferred_route_hint != "antigravity_native"
+                    || !start.provider.is_empty() || !start.profile_id.is_empty() || !start.goal_id.is_empty()
+                    || !start.hive_project_id.is_empty() || !start.hive_project_root.is_empty()
+                    || start.workspace_path.is_empty() || start.workspace_selection.is_some()
+                    || start.permission_mode != "full" || start.isolation_mode != "shared_workspace"
+                    || start.model != "gemini-4-carbon-medium" || start.reasoning_effort != "medium"
+                    || start.prompt.is_empty() || start.prompt.len()>8192
+                    || !crate::ordinary_chat_turn_queue::ordinary_chat_id(&start.conversation_id)
+                    || !crate::ordinary_chat_turn_queue::ordinary_chat_id(&start.task_id)
+                    || !crate::ordinary_chat_turn_queue::ordinary_chat_id(&start.client_message_id)
+                    || !authenticated_client.is_some_and(|client| client.client_role=="shell" && client.owner_shell_verified
+                       && !client.is_hive_daemon() && client.has_capability("ordinary_chat_turn_queue")
+                       && client.has_capability("ordinary_chat_native_antigravity_v1")
+                       && self.journal.owner_shell_is_live(&client.connection_generation))) {
                     self.write_conversation_event_log_response(
                         writer,
                         conversation_event_log_error(
@@ -547,7 +562,7 @@ impl IpcBridge {
                             project_id,
                             project_version: identity.project_version,
                             identity_digest: identity.identity_digest,
-                            preferred_route_hint: start_task_route_hint(&start),
+                            preferred_route_hint: if native_requested { Some("antigravity_native".into()) } else { start_task_route_hint(&start) },
                             goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id.clone()),
                             session_binding: binding,
                             workspace_selection_version: start
@@ -569,6 +584,7 @@ impl IpcBridge {
                         .await?;
                     return Ok(());
                 }
+                if native_requested {return Err(FrameError::Io("native FIFO unavailable".into()));}
                 let mut should_dispatch = true;
                 let mut conversation_context = None;
                 if has_conversation {

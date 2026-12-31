@@ -49,7 +49,7 @@ import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } 
 import { requestHiveProjectSpecialists } from './hive-project-specialists'
 import { requestAntigravityProbe } from './antigravity-probe'
 import { validateSpecialistRequest } from '@shared/hive-project-specialists'
-import { ChatStoreError, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
+import { ChatStoreError, MAX_PROMPT_CHARS, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
 import { parseProjectRegistration } from './project-registration'
 import { executePersonalDelegation } from './personal-project-delegation'
@@ -95,7 +95,8 @@ const TRACE_URL_PATTERN = /\b(?:https?|wss?|file|ftp):\/\/[^\s"'<>]+/i
 const TRACE_SENSITIVE_ASSIGNMENT_PATTERN = /((?:["'](?:prompt|secret|token|password|api[_-]?key|authorization)["']|\b(?:prompt|secret|token|password|api[_-]?key|authorization))\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi
 
 type QueueAccepted={readonly ok:true;readonly value:{readonly accepted:true;readonly queued:true;readonly queueState:'queued'|'dispatch_unknown'|'dispatched'|'settled'}}
-function requestQueueAdmission(client:CorePipeClient,command:Parameters<CorePipeClient['sendConnectedOnly']>[0],chatId:string,taskId:string,messageId:string):Promise<QueueAccepted|CommandFailure>{
+function requestQueueAdmission(client:CorePipeClient,command:Parameters<CorePipeClient['sendConnectedOnly']>[0],chatId:string,taskId:string,messageId:string,expectedGeneration?:string):Promise<QueueAccepted|CommandFailure>{
+  const live=()=>expectedGeneration===undefined||(!!expectedGeneration&&client.ownerSessionGeneration===expectedGeneration&&client.state.connection==='connected'&&client.state.capabilities.includes('ordinary_chat_native_antigravity_v1'))
   const requestId=randomUUID()
   return new Promise(resolve=>{
     let done=false
@@ -104,6 +105,7 @@ function requestQueueAdmission(client:CorePipeClient,command:Parameters<CorePipe
       done=true;clearTimeout(timer);client.off('core-event',receive);resolve(result)
     }
     const receive=(event:CoreEvent)=>{
+      if(!live()){finish(failure('timeout','Поступление сообщения в очередь не подтверждено.'));return}
       if(event.eventType!=='conversation.turn_queue.result'||event.sequenceId!==0)return
       try{
         const body=asRecord(JSON.parse(event.payload))
@@ -118,7 +120,7 @@ function requestQueueAdmission(client:CorePipeClient,command:Parameters<CorePipe
     }
     const timer=setTimeout(()=>finish(failure('timeout','Поступление сообщения в очередь не подтверждено.')),8000)
     client.on('core-event',receive)
-    if(!client.sendConnectedOnly({ ...command,requestId }))finish(failure('timeout','Поступление сообщения в очередь не подтверждено.'))
+    if(!live()||!client.sendConnectedOnly({ ...command,requestId }))finish(failure('timeout','Поступление сообщения в очередь не подтверждено.'))
   })
 }
 function resumeQueuedTurn(client:CorePipeClient,chatId:string,taskId:string):Promise<{ok:true;value:{accepted:true}}|CommandFailure>{
@@ -339,6 +341,16 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
           return failure('protocol-error', 'Операция доступна только в основном окне Евы.')
         }
       } catch { return failure('protocol-error', 'Операция доступна только в основном окне Евы.') }
+    }
+    if (command === 'core.startTask' && asRecord(payload)['preferredRouteHint'] === 'antigravity_native') {
+      const owner = options.ownerProjectSpecialistsWindow?.()
+      try {
+        if (!owner || owner.isDestroyed() || !owner.isVisible() || !owner.isFocused()
+          || owner.webContents.isDestroyed() || _event.sender !== owner.webContents
+          || _event.senderFrame !== owner.webContents.mainFrame) {
+          return failure('protocol-error', 'Нативный запуск доступен только в активном основном окне Евы.')
+        }
+      } catch { return failure('protocol-error', 'Нативный запуск доступен только в активном основном окне Евы.') }
     }
     if (command === 'core.antigravityProbe') {
       return (async () => {
@@ -702,7 +714,7 @@ function dispatch(
       const goalId = value['goalId'] === undefined ? '' : asGoalToken(value['goalId'])
       const preferredRouteHint = value['preferredRouteHint'] === undefined || value['preferredRouteHint'] === null
         ? null
-        : value['preferredRouteHint'] === 'local' || value['preferredRouteHint'] === 'cloud' || value['preferredRouteHint'] === 'codex_cli' || value['preferredRouteHint'] === 'hive' ? value['preferredRouteHint'] : undefined
+        : value['preferredRouteHint'] === 'local' || value['preferredRouteHint'] === 'cloud' || value['preferredRouteHint'] === 'codex_cli' || value['preferredRouteHint'] === 'hive' || value['preferredRouteHint'] === 'antigravity_native' ? value['preferredRouteHint'] : undefined
       const executionKind = value['executionKind'] === undefined ? 'dialogue'
         : value['executionKind'] === 'dialogue' || value['executionKind'] === 'coding' ? value['executionKind'] : undefined
       const provider = value['provider'] === undefined ? undefined : asProviderKind(value['provider'])
@@ -751,6 +763,8 @@ function dispatch(
       ) {
         return failure('invalid-payload', 'Некорректные параметры задачи.')
       }
+      const native=preferredRouteHint==='antigravity_native'
+      if(native&&conversationId===HIVE_SYSTEM_CHAT_ID)return failure('invalid-payload','Antigravity CLI не поддерживает запуск из Улья.')
       const effectiveRouteHint = conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (preferredRouteHint ?? '')
       // Only a previously confirmed native project configuration is eligible.
       // Renderer task payloads cannot choose root IDs, versions, or grants.
@@ -759,7 +773,12 @@ function dispatch(
         || (effectiveRouteHint !== 'cloud' && effectiveRouteHint !== 'local') || isolationMode === 'isolated_worktree')) {
         return failure('invalid-payload', 'Для проекта с дополнительными папками выбери обычный чат без отдельного worktree и Codex CLI.')
       }
+      const nativeGeneration=native?client.ownerSessionGeneration:undefined
       const ordinaryQueue = client.state.capabilities.includes('ordinary_chat_turn_queue') && workspacePath.length > 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(conversationId)
+      if(native&&(client.state.connection!=='connected'||!ordinaryQueue||!client.state.capabilities.includes('ordinary_chat_native_antigravity_v1')||
+        !client.ownerSessionGeneration||provider!==undefined||profileId!==undefined||workspaceSelection||goalId.length!==0||
+        permissionMode!=='full'||isolationMode!=='shared_workspace'||model!=='gemini-4-carbon-medium'||reasoningEffort!=='medium'||
+        Buffer.byteLength(prompt.trim(),'utf8')>8192||prompt.trim().length>MAX_PROMPT_CHARS||!prompt.trim()))return failure('invalid-payload','Antigravity CLI: нативный запуск недоступен или выбран непроверенный режим.')
       if (ordinaryQueue && ownerOrdinaryChatIds(conversationId,taskId,clientMessageId).length>0) return failure('invalid-payload','Некорректный идентификатор очереди.')
       return retireDisposableBeforeMutation(chats,[conversationId,taskId,clientMessageId],()=>{
         log('info', 'shell.command_forwarded', { command })
@@ -796,24 +815,34 @@ function dispatch(
             // Freeze a selected model even when the composer omitted the default.
             // No silent default substitution after a queued turn was accepted.
             const summary=providers.summary()
-            const chosenProvider=effectiveRouteHint==='codex_cli'?undefined:(provider??summary.provider)
+            const chosenProvider=effectiveRouteHint==='codex_cli'||native?undefined:(provider??summary.provider)
             const chosenProfile=chosenProvider==='openai_compatible'?(profileId??summary.profileId):undefined
             const currentProfile=chosenProvider==='openai_compatible'&&chosenProfile?summary.compatibleProfiles?.[chosenProfile]:chosenProvider?summary.profiles[chosenProvider]:undefined
-            const chosenModel=model||(effectiveRouteHint==='codex_cli'?(await codex.getStatus()).selectedModel:currentProfile?.model)
+            const chosenModel=native?model:model||(effectiveRouteHint==='codex_cli'?(await codex.getStatus()).selectedModel:currentProfile?.model)
             if(!chosenModel)return failure('invalid-payload','Выберите модель перед отправкой сообщения.')
             return workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async path=>{
               if(path!==workspacePath||workspaces.list().selected!==path)return null
-              return chats.withQueuedOrdinaryMessage({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt}, async()=>{
-                const result=await requestQueueAdmission(client,{startTask:{...startTask,prompt:queuePrompt,...(chosenProvider?{provider:chosenProvider}:{}),...(chosenProfile?{profileId:chosenProfile}:{}),model:chosenModel,conversationId,clientMessageId}},conversationId,taskId,clientMessageId)
+              if(native&&(!nativeGeneration||client.ownerSessionGeneration!==nativeGeneration||client.state.connection!=='connected'
+                ||!client.state.capabilities.includes('ordinary_chat_native_antigravity_v1')))return null
+              return chats.withQueuedOrdinaryMessage({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt,...(native?{nativeExecution:'antigravity_native_v1' as const}:{})}, async()=>{
+                const result=await requestQueueAdmission(client,{startTask:{...startTask,prompt:queuePrompt,...(chosenProvider?{provider:chosenProvider}:{}),...(chosenProfile?{profileId:chosenProfile}:{}),model:chosenModel,conversationId,clientMessageId}},conversationId,taskId,clientMessageId,nativeGeneration)
                 return {value:result,rejected:!result.ok&&result.code!=='timeout'}
               })
             })
           })().then(result=>result??failure('workspace-unavailable','Чат или проект недоступен.'))
             .catch(()=>failure('timeout','Не удалось подтвердить очередь; сохраните идентификатор сообщения.'))
         }
-        return accepted(client.send({ startTask: conversationId.length > 0
+        if(native)return failure('invalid-payload','Antigravity CLI требует подтверждённую очередь обычного чата.')
+        const sendLegacy=()=>accepted(client.send({ startTask: conversationId.length > 0
           ? { ...startTask, conversationId, clientMessageId }
           : startTask }))
+        // A downgraded/older Core must not resend a durable native turn through its normal gateway.
+        if(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(conversationId))return chats.open(conversationId).then(chat=>{
+          if(chat?.messages.some(message=>(message.taskId===taskId||message.clientMessageId===clientMessageId)&&message.nativeExecution==='antigravity_native_v1'))
+            return failure('invalid-payload','Нативный запрос нельзя отправить через обычный маршрут.')
+          return sendLegacy()
+        }).catch(()=>failure('workspace-unavailable','Не удалось подтвердить маршрут сообщения.'))
+        return sendLegacy()
       })
     }
 

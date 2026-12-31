@@ -10,6 +10,244 @@ const MAX_PENDING_CHAT: i64 = 16;
 const MAX_PENDING_TOTAL: i64 = 128;
 const MAX_INTENT_BYTES: usize = 512 * 1024;
 
+// Native authority is deliberately a separate owner lane. The scope row may
+// only be staged by a future trusted Core native-preflight producer, never
+// from renderer data or generic StartTask. A receipt is consumed exactly once
+// in the FIFO transaction, before native launch; it is not an Eva Full grant.
+const NATIVE_FIFO_AVAILABLE: bool = false;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeScope {
+    pub(crate) schema_version: u32,
+    pub(crate) task_id: String,
+    pub(crate) chat_id: String,
+    pub(crate) client_message_id: String,
+    pub(crate) project_id: String,
+    pub(crate) project_version: i64,
+    pub(crate) identity_digest: String,
+    pub(crate) prompt_digest: String,
+    pub(crate) intent_digest: String,
+    pub(crate) executable_path: String,
+    pub(crate) executable_sha256: String,
+    pub(crate) executable_volume: u32,
+    pub(crate) executable_index: String,
+    pub(crate) canonical_cwd: String,
+    pub(crate) cwd_volume: u32,
+    pub(crate) cwd_index: String,
+    pub(crate) flat_model: String,
+    pub(crate) base_model: String,
+    pub(crate) thought_level: Option<String>,
+    pub(crate) selected_effort: Option<String>,
+    pub(crate) mapping_digest: String,
+    pub(crate) native_mode: String,
+    pub(crate) authority: String,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeConsent {
+    scope_digest: String,
+    confirmation_id: String,
+}
+#[derive(Debug)]
+struct NativeDispatchTicket {
+    scope: NativeScope,
+    confirmation_id: String,
+}
+
+/// Private launch witness: only this FIFO module can construct it after the
+/// durable consent, accepted message and launch_unknown transaction commits.
+#[cfg(windows)]
+pub(crate) struct NativeCommittedTurn {
+    turn: Turn,
+    ticket: NativeDispatchTicket,
+    scope_digest: String,
+    owner_session: String,
+    lease: String,
+    deadline: std::time::Instant,
+}
+#[cfg(windows)]
+impl NativeCommittedTurn {
+    pub(crate) fn scope(&self) -> &NativeScope { &self.ticket.scope }
+    pub(crate) fn confirmation_id(&self) -> &str { &self.ticket.confirmation_id }
+    pub(crate) fn scope_digest(&self) -> &str { &self.scope_digest }
+    pub(crate) fn prompt(&self) -> &str { &self.turn.prompt }
+    pub(crate) fn deadline(&self) -> std::time::Instant { self.deadline }
+}
+fn native_route(turn: &Turn) -> bool {
+    turn.preferred_route_hint.as_deref().is_some_and(|route| {
+        ["antigravity", "antigravity_native", "antigravity-native"]
+            .iter()
+            .any(|value| route.trim().eq_ignore_ascii_case(value))
+    })
+}
+fn native_scope_schema(db: &Connection) -> Result<(), &'static str> {
+    err(db.execute_batch("CREATE TABLE IF NOT EXISTS ordinary_native_scope (
+        task_id TEXT PRIMARY KEY NOT NULL,
+        scope_json BLOB NOT NULL,
+        scope_digest TEXT NOT NULL UNIQUE,
+        intent_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('prepared','consumed')),
+        owner_session TEXT,
+        lease TEXT,
+        confirmation_id TEXT UNIQUE,
+        consumed_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS ordinary_native_effect (
+       task_id TEXT PRIMARY KEY NOT NULL, scope_digest TEXT NOT NULL, confirmation_id TEXT NOT NULL UNIQUE,
+       owner_session TEXT NOT NULL, lease TEXT NOT NULL, generation TEXT NOT NULL,
+       state TEXT NOT NULL CHECK(state IN ('launch_unknown','prompt_unknown','terminal','unknown')),
+       process_generation TEXT, acp_session TEXT, rpc_id INTEGER, terminal_code TEXT
+    );"))
+}
+fn native_selection(turn: &Turn) -> Result<(String, Option<String>), &'static str> {
+    let binding = turn.session_binding.as_ref().ok_or("native_scope_changed")?;
+    let flat = binding.model.clone().ok_or("native_scope_changed")?;
+    let effort: Option<String> = serde_json::from_value(
+        serde_json::to_value(&binding.reasoning_effort).map_err(|_| "native_scope_changed")?
+    ).map_err(|_| "native_scope_changed")?;
+    if !native_route(turn) || turn.signed_authority.is_some()
+        || turn.workspace_selection_version.is_some()
+        || binding.permission_mode != Some(evohime_permissions::PermissionMode::Allow)
+        || binding.profile_id.is_some() || binding.provider.is_some() || binding.isolation_mode != crate::IsolationMode::SharedWorkspace || turn.goal_id.is_some()
+        || turn.prompt.is_empty() || turn.prompt.len() > 8192
+        || !crate::antigravity_acp_probe::exact_native_mapping(&flat, effort.as_deref()) {
+        return Err("native_scope_changed");
+    }
+    Ok((flat, effort))
+}
+
+fn native_scope_from_preflight(
+    turn: &Turn, evidence: crate::antigravity_acp_probe::NativePreflightEvidence,
+) -> Result<NativeScope, &'static str> {
+    let (flat, effort) = native_selection(turn)?;
+    if evidence.canonical_cwd != turn.canonical_workspace
+        || evidence.flat_model != flat || evidence.base_model != "gemini-4-carbon"
+        || evidence.thought_level != "medium"
+        || evidence.executable_volume == 0 || evidence.executable_index == 0
+        || evidence.cwd_volume == 0 || evidence.cwd_index == 0 {
+        return Err("native_scope_changed");
+    }
+    let valid_digest = |v: &str| v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid_digest(&evidence.executable_sha256) || !valid_digest(&evidence.mapping_digest) {
+        return Err("native_scope_changed");
+    }
+    Ok(NativeScope {
+        schema_version: 1, task_id: turn.task_id.clone(), chat_id: turn.conversation_id.clone(),
+        client_message_id: turn.client_message_id.clone(), project_id: turn.project_id.clone(),
+        project_version: turn.project_version, identity_digest: turn.identity_digest.clone(),
+        prompt_digest: crate::sha256_hex(turn.prompt.as_bytes()),
+        intent_digest: crate::sha256_hex(&serde_json::to_vec(turn).map_err(|_| "invalid_request")?),
+        executable_path: evidence.executable_path, executable_sha256: evidence.executable_sha256,
+        executable_volume: evidence.executable_volume, executable_index: evidence.executable_index.to_string(),
+        canonical_cwd: evidence.canonical_cwd, cwd_volume: evidence.cwd_volume,
+        cwd_index: evidence.cwd_index.to_string(), flat_model: flat, base_model: evidence.base_model,
+        thought_level: Some(evidence.thought_level), selected_effort: effort,
+        mapping_digest: evidence.mapping_digest, native_mode: "default".into(),
+        authority: "ambient_windows_user".into(),
+    })
+}
+
+fn stage_native_scope(
+    db: &Connection, turn: &Turn, scope: NativeScope,
+) -> Result<(), &'static str> {
+    native_scope_schema(db)?;
+    let bytes = serde_json::to_vec(&scope).map_err(|_|"storage_failed")?;
+    let hash = crate::sha256_hex(&bytes);
+    // Exact fresh FIFO head only. Never replace consumed evidence or accept a
+    // different scope for an already-staged intent, even on an identical retry.
+    let tx = err(Transaction::new_unchecked(db, TransactionBehavior::Immediate))?;
+    let changed = err(tx.execute(
+        "INSERT INTO ordinary_native_scope(task_id,scope_json,scope_digest,intent_digest,state)
+         SELECT ?1,?2,?3,?4,'prepared'
+         WHERE EXISTS(SELECT 1 FROM ordinary_chat_turn_queue q
+          WHERE q.task_id=?1 AND q.intent_digest=?4 AND q.generation=?5 AND q.state='queued'
+           AND NOT EXISTS(SELECT 1 FROM ordinary_chat_turn_queue earlier
+            WHERE earlier.conversation_id=q.conversation_id AND earlier.ordinal<q.ordinal
+              AND earlier.state NOT IN ('settled','rejected')))
+         ON CONFLICT(task_id) DO NOTHING",
+        params![turn.task_id,bytes,hash,scope.intent_digest,generation()]
+    ))?;
+    if changed != 1 {
+        let (stored, stored_hash) = native_scope(&tx, turn)?;
+        if stored != scope || stored_hash != hash { return Err("native_scope_changed"); }
+        let current: bool = err(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ordinary_chat_turn_queue q
+              WHERE q.task_id=?1 AND q.intent_digest=?2 AND q.generation=?3 AND q.state='queued'
+                AND NOT EXISTS(SELECT 1 FROM ordinary_chat_turn_queue earlier
+                 WHERE earlier.conversation_id=q.conversation_id AND earlier.ordinal<q.ordinal
+                   AND earlier.state NOT IN ('settled','rejected')))",
+            params![turn.task_id, scope.intent_digest, generation()], |r|r.get(0)))?;
+        if !current { return Err("native_scope_changed"); }
+    }
+    // Readback validates the same bytes and Full native selection before commit.
+    if native_scope(&tx, turn)?.0 != scope { return Err("native_scope_changed"); }
+    err(tx.commit())
+}
+
+fn native_scope(db: &Connection, turn: &Turn) -> Result<(NativeScope, String), &'static str> {
+    let (bytes, hash, intent): (Vec<u8>, String, String) = err(db.query_row(
+        "SELECT scope_json,scope_digest,intent_digest FROM ordinary_native_scope WHERE task_id=?1 AND state='prepared'",
+        [&turn.task_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    ).optional())?.ok_or("native_scope_unavailable")?;
+    let scope: NativeScope = serde_json::from_slice(&bytes).map_err(|_| "native_scope_unavailable")?;
+    let current = crate::sha256_hex(&serde_json::to_vec(turn).map_err(|_| "invalid_request")?);
+    let digest_ok = |v: &str| v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if scope.schema_version != 1
+        || scope.task_id != turn.task_id
+        || scope.chat_id != turn.conversation_id
+        || scope.client_message_id != turn.client_message_id
+        || scope.project_id != turn.project_id
+        || scope.project_version != turn.project_version
+        || scope.identity_digest != turn.identity_digest
+        || scope.prompt_digest != crate::sha256_hex(turn.prompt.as_bytes())
+        || scope.intent_digest != current || intent != current
+        || scope.canonical_cwd != turn.canonical_workspace
+        || scope.authority != "ambient_windows_user"
+        || scope.native_mode != "default"
+        || scope.base_model != "gemini-4-carbon"
+        || scope.thought_level.as_deref() != Some("medium")
+        || native_selection(turn).is_err()
+        || turn.signed_authority.is_some()
+        || !native_route(turn)
+        || turn.workspace_selection_version.is_some()
+        || !turn.session_binding.as_ref().is_some_and(|binding| binding.permission_mode == Some(evohime_permissions::PermissionMode::Allow)
+            && binding.model.as_deref() == Some(scope.flat_model.as_str()) && binding.profile_id.is_none()
+            && serde_json::to_value(&binding.reasoning_effort).ok()==serde_json::to_value(&scope.selected_effort).ok())
+        || !digest_ok(&scope.executable_sha256) || !digest_ok(&scope.mapping_digest)
+        || !std::path::Path::new(&scope.executable_path).is_absolute()
+        || scope.executable_index.parse::<u64>().ok().filter(|n| *n > 0).is_none()
+        || scope.cwd_index.parse::<u64>().ok().filter(|n| *n > 0).is_none()
+        || scope.executable_volume == 0 || scope.cwd_volume == 0
+        || turn.prompt.len() > 8192
+        || hash != crate::sha256_hex(&bytes)
+    { return Err("native_scope_changed"); }
+    Ok((scope, hash))
+}
+fn consume_native_confirmation(
+    tx: &Transaction<'_>, turn: &Turn, session: &str, lease: &str, confirmation: &NativeConsent,
+) -> Result<NativeDispatchTicket, &'static str> {
+    let (scope, hash) = native_scope(tx, turn)?;
+    if confirmation.scope_digest != hash || !ordinary_chat_id(&confirmation.confirmation_id) {
+        return Err("native_consent_changed");
+    }
+    // Must run in the same IMMEDIATE transaction which claims the exact
+    // FIFO head and marks dispatch_unknown. A failed CAS must roll back both.
+    let changed = err(tx.execute(
+        "UPDATE ordinary_native_scope SET state='consumed',owner_session=?2,lease=?3,confirmation_id=?4,consumed_at=?5
+         WHERE task_id=?1 AND state='prepared' AND scope_digest=?6 AND EXISTS(
+          SELECT 1 FROM ordinary_chat_turn_queue q WHERE q.task_id=?1 AND q.state='claimed'
+          AND q.owner_session=?2 AND q.lease=?3 AND q.lease_expires>?5 AND q.generation=?7 AND q.intent_digest=ordinary_native_scope.intent_digest)",
+        params![turn.task_id,session,lease,confirmation.confirmation_id,current_time(),hash,generation()]
+    ))?;
+    if changed != 1 { return Err("native_consent_changed"); }
+    Ok(NativeDispatchTicket { scope, confirmation_id: confirmation.confirmation_id.clone() })
+}
+// Until the actual sealed permit producer and effect owner are wired, this
+// private adapter refuses before a receipt is consumed or generic dispatch.
+pub(crate) fn native_dispatch_available() -> bool { cfg!(windows) && NATIVE_FIFO_AVAILABLE }
+
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Turn {
     pub conversation_id: String,
@@ -443,6 +681,7 @@ pub(crate) async fn owner_poll(
     session: &str,
     bridge: &crate::IpcBridge,
     supports_signed: bool,
+    supports_native: bool,
 ) -> Result<serde_json::Value, &'static str> {
     if session.is_empty() {
         return Err("permission_denied");
@@ -476,6 +715,7 @@ pub(crate) async fn owner_poll(
         }
     }
     for turn in candidates {
+        if native_route(&turn) && (!supports_native || !journal.owner_shell_is_live(session)) { continue; }
         if turn.signed_authority.is_some() && !supports_signed {
             continue;
         }
@@ -540,6 +780,18 @@ pub(crate) async fn owner_poll(
                 continue;
             }
         }
+        // Native metadata is obtained only in the authenticated live owner
+        // lane, outside the DB lock. Capability remains false until the durable
+        // native effect adapter exists; no speculative session/new or prompt.
+        let native_preflight = if native_route(&turn) && native_dispatch_available() {
+            if !journal.owner_shell_is_live(session) { return Err("permission_denied"); }
+            let (flat, effort) = native_selection(&turn)?;
+            let evidence = crate::antigravity_acp_probe::native_preflight(
+                &turn.canonical_workspace, &flat, effort.as_deref(),
+            ).await;
+            Some(evidence.map_err(|_| "native_preflight_unavailable")
+                .and_then(|e| native_scope_from_preflight(&turn, e)))
+        } else { None };
         let db = journal.database().lock().await;
         if !matches!(inspect(db.connection(),&turn,generation())?,Step::CheckLegacy(ref current) if current==&ids)
         {
@@ -558,10 +810,25 @@ pub(crate) async fn owner_poll(
             pause(db.connection(), coordinator, &turn, reason)?;
             continue;
         }
+        if native_route(&turn) && !journal.owner_shell_is_live(session) { continue; }
+        if let Some(result) = native_preflight {
+            if !journal.owner_shell_is_live(session) { return Err("permission_denied"); }
+            match result.and_then(|scope| stage_native_scope(db.connection(), &turn, scope)) {
+                Ok(()) => {}
+                Err(reason) => {
+                    pause(db.connection(), coordinator, &turn, reason)?;
+                    continue;
+                }
+            }
+        }
         let lease = uuid::Uuid::new_v4().to_string();
         let deadline = current_time().saturating_add(15_000);
         if err(db.connection().execute("UPDATE ordinary_chat_turn_queue SET state='leased',lease=?2,owner_session=?3,lease_expires=?4 WHERE task_id=?1 AND state='queued' AND generation=?5",params![turn.task_id,lease,session,deadline,generation()]))?!=1{continue}
         let binding = turn.session_binding.as_ref().ok_or("invalid_request")?;
+        if native_route(&turn) && !native_dispatch_available() {
+            pause(db.connection(), coordinator, &turn, "antigravity_native_execution_unavailable")?;
+            continue;
+        }
         let mut result = serde_json::json!({"request": {
             "chat_id":turn.conversation_id,"task_id":turn.task_id,"client_message_id":turn.client_message_id,
             "prompt_digest":crate::sha256_hex(turn.prompt.as_bytes()),
@@ -572,6 +839,12 @@ pub(crate) async fn owner_poll(
             "workspace_selection_version":turn.workspace_selection_version,
             "lease":lease,"lease_expires_at_ms":deadline
         }});
+        if native_route(&turn) {
+            native_scope_schema(db.connection())?;
+            let (scope, digest) = native_scope(db.connection(), &turn)?;
+            result["request"]["native_scope"] = serde_json::to_value(scope).map_err(|_|"storage_failed")?;
+            result["request"]["native_scope_digest"] = serde_json::json!(digest);
+        }
         if let Some(authority) = &turn.signed_authority {
             let request = &mut result["request"];
             request["authority"] = serde_json::json!("signed_followup");
@@ -623,7 +896,10 @@ pub(crate) struct OwnerAck {
     pub task_id: String,
     pub lease: String,
     pub outcome: String,
+    #[serde(default)]
+    native_consent: Option<NativeConsent>,
 }
+impl OwnerAck {pub(crate) fn is_native(&self)->bool{self.native_consent.is_some()||self.outcome=="native_status"}}
 fn leased_turn(db: &Connection, session: &str, ack: &OwnerAck) -> Result<Turn, &'static str> {
     let row:Option<Vec<u8>>=err(db.query_row("SELECT intent_json FROM ordinary_chat_turn_queue WHERE task_id=?1 AND state='leased' AND lease=?2 AND owner_session=?3 AND lease_expires>?4 AND generation=?5",params![ack.task_id,ack.lease,session,current_time(),generation()],|r|r.get(0)).optional())?;
     serde_json::from_slice(&row.ok_or("queue_lease_stale")?).map_err(|_| "storage_failed")
@@ -636,6 +912,12 @@ pub(crate) async fn owner_ack(
     bridge: &crate::IpcBridge,
     supports_signed: bool,
 ) -> Result<serde_json::Value, &'static str> {
+    if ack.outcome=="native_status" {
+        #[cfg(windows)]
+        return native_status(journal,session,&ack).await;
+        #[cfg(not(windows))]
+        return Err("antigravity_native_execution_unavailable");
+    }
     if !matches!(ack.outcome.as_str(), "reserved" | "policy_changed") {
         return Err("invalid_request");
     }
@@ -672,6 +954,22 @@ pub(crate) async fn owner_ack(
         pause(db.connection(), coordinator, &turn, "owner_policy_changed")?;
         return Ok(serde_json::json!({"state":"paused","task_id":turn.task_id}));
     }
+    if native_route(&turn) {
+        if !native_dispatch_available() || !journal.owner_shell_is_live(session) {
+            pause(db.connection(), coordinator, &turn, "antigravity_native_execution_unavailable")?;
+            return Err("antigravity_native_execution_unavailable");
+        }
+        // No generic coordinator dispatch may accept a native task.
+        // The native adapter owns admission, process generation and outcome.
+        drop(db);
+        #[cfg(windows)]
+        return native_owner_dispatch(journal, coordinator, turn, session, ack).await;
+        #[cfg(not(windows))]
+        return Err("antigravity_native_execution_unavailable");
+    }
+    if ack.native_consent.is_some() {
+        return Err("invalid_request");
+    }
     match dispatch(db.connection(), coordinator, &turn, &ack.lease, session) {
         Ok(dispatched) => Ok(
             serde_json::json!({"state":if dispatched{"dispatched"}else{"rejected"},"task_id":turn.task_id}),
@@ -688,6 +986,262 @@ pub(crate) async fn owner_ack(
     }
 }
 
+#[cfg(windows)]
+async fn native_status(journal:&crate::EventJournal,session:&str,ack:&OwnerAck)->Result<serde_json::Value,&'static str>{
+    if !native_dispatch_available()||!journal.owner_shell_is_live(session){return Err("permission_denied");}
+    let consent=ack.native_consent.as_ref().ok_or("native_consent_required")?;
+    let db=journal.database().lock().await;
+    if !journal.owner_shell_is_live(session){return Err("permission_denied");}
+    let row:Option<(String,Option<String>,String)>=err(db.connection().query_row(
+       "SELECT state,terminal_code,generation FROM ordinary_native_effect WHERE task_id=?1 AND scope_digest=?2 AND confirmation_id=?3 AND lease=?4",
+        params![ack.task_id,consent.scope_digest,consent.confirmation_id,ack.lease],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional())?;
+    let Some((state,code,owner))=row else {
+        let safe:bool=err(db.connection().query_row("SELECT EXISTS(SELECT 1 FROM ordinary_native_scope s JOIN ordinary_chat_turn_queue q USING(task_id)
+          WHERE s.task_id=?1 AND s.scope_digest=?2 AND s.state='prepared' AND (q.state IN ('paused','rejected') OR
+            (q.state='leased' AND q.lease=?3 AND (q.lease_expires<=?4 OR q.generation<>?5))))",
+          params![ack.task_id,consent.scope_digest,ack.lease,current_time(),generation()],|r|r.get(0)))?;
+        if safe{return Ok(serde_json::json!({"state":"not_dispatched","task_id":ack.task_id,"scope_digest":consent.scope_digest,"confirmation_id":consent.confirmation_id,"cleanup_verified":true,"core_restarted":false}));}
+        return Err("native_effect_unavailable");
+    };
+    // A Core restart cannot prove an earlier native Job's quiescence.
+    // Only persisted terminal/known-cleanup unknown can release the Main lock.
+    let cleanup_verified=state=="terminal" || (state=="unknown" && code.as_deref()==Some("native_cleanup_verified_effect_unknown"));
+    Ok(serde_json::json!({"state":state,"task_id":ack.task_id,"scope_digest":consent.scope_digest,
+        "confirmation_id":consent.confirmation_id,"cleanup_verified":cleanup_verified,"core_restarted":owner!=generation()}))
+}
+
+#[cfg(windows)]
+async fn native_owner_dispatch(
+    journal: &crate::EventJournal, coordinator: &crate::TaskCoordinator,
+    turn: Turn, session: &str, ack: OwnerAck,
+) -> Result<serde_json::Value, &'static str> {
+    if !native_dispatch_available() { return Err("antigravity_native_execution_unavailable"); }
+    let consent = ack.native_consent.as_ref().ok_or("native_consent_required")?;
+    // The global owner-effect gate is held by the native worker through
+    // actual process quiescence and durable result. Never wait for it with
+    // the SQLite mutex held.
+    let gate = tokio::time::timeout(std::time::Duration::from_secs(2), journal.owner_effect_gate().lock_owned())
+        .await.map_err(|_| "effect_busy")?;
+    let cancel = coordinator.reserve_native_turn(&turn.task_id).await.ok_or("effect_busy")?;
+    let claim_result = async {
+        let db = journal.database().lock().await;
+        if cancel.is_cancelled() || !journal.owner_shell_is_live(session) || !same_project(&db, &turn)
+            || leased_turn(db.connection(), session, &ack)? != turn
+            || legacy_ready(db.connection(), &turn)?.is_none() {
+            return Err("native_consent_changed");
+        }
+        let draft = crate::conversation_event_log::user_message_draft(&turn.prompt).map_err(|_|"invalid_request")?;
+        let tx = err(Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate))?;
+        if crate::local_assistant_chat_lifecycle::admission_fenced(&tx,Some(&turn.conversation_id),&turn.task_id).map_err(|_|"storage_failed")? {
+            return Err("chat_lifecycle_fenced");
+        }
+        if err(tx.execute("UPDATE ordinary_chat_turn_queue SET state='claimed' WHERE task_id=?1 AND state='leased' AND generation=?2 AND lease=?3 AND owner_session=?4 AND lease_expires>?5
+           AND NOT EXISTS(SELECT 1 FROM ordinary_chat_turn_queue ahead WHERE ahead.conversation_id=?6 AND ahead.ordinal<
+           (SELECT ordinal FROM ordinary_chat_turn_queue WHERE task_id=?1) AND ahead.state NOT IN ('settled','rejected'))",
+           params![turn.task_id,generation(),ack.lease,session,current_time(),turn.conversation_id]))? != 1 { return Err("queue_conflict"); }
+        let ticket = consume_native_confirmation(&tx, &turn, session, &ack.lease, consent)?;
+        let workspace_id = crate::task_memory::project_scope_id(&turn.workspace_path);
+        let accepted = audit::accept_message_in_transaction(&tx,audit::AcceptMessageInput {
+            conversation_id:&turn.conversation_id, workspace_id:&workspace_id,
+            task_id:&turn.task_id,client_message_id:&turn.client_message_id,
+            authoritative_payload:&draft.authoritative_payload,renderer_payload:&draft.renderer_payload,
+            content_hash:&ticket.scope.prompt_digest,timestamp_ms:current_time(),
+        }).map_err(|_|"conversation_accept_failed")?;
+        if accepted.deduplicated || accepted.task_id != turn.task_id
+             || !audit::claim_message_dispatch(&tx,&turn.conversation_id,&turn.client_message_id).map_err(|_|"conversation_accept_failed")? {
+            return Err("conversation_accept_failed");
+        }
+        let renderer=crate::conversation_event_log::renderer_event(&accepted.event).map_err(|_|"storage_failed")?;
+        let payload=serde_json::to_vec(&renderer).map_err(|_|"storage_failed")?;
+        let sequence=LocalDatabase::append_event_in_transaction(&tx,&turn.task_id,"conversation.event",&payload).map_err(|_|"storage_failed")?;
+        err(tx.execute("INSERT INTO ordinary_native_effect(task_id,scope_digest,confirmation_id,owner_session,lease,generation,state) VALUES(?1,?2,?3,?4,?5,?6,'launch_unknown')",
+            params![turn.task_id,consent.scope_digest,ticket.confirmation_id,session,ack.lease,generation()]))?;
+        if err(tx.execute("UPDATE ordinary_chat_turn_queue SET state='dispatch_unknown',intent_json=X'' WHERE task_id=?1 AND state='claimed'",[&turn.task_id]))? != 1 {
+            return Err("queue_conflict");
+        }
+        if cancel.is_cancelled() || !journal.owner_shell_is_live(session) { return Err("native_consent_changed"); }
+        err(tx.commit())?;
+        coordinator.notify_journalled(sequence.max(0) as u64);
+        Ok(NativeCommittedTurn { turn:turn.clone(), ticket,scope_digest:consent.scope_digest.clone(),owner_session:session.into(),lease:ack.lease.clone(),
+            deadline:std::time::Instant::now()+std::time::Duration::from_secs(20) })
+    }.await;
+    let committed = match claim_result {
+        Ok(ticket)=>ticket,
+        Err(error)=>{coordinator.release_native_turn(&turn.task_id).await;return Err(error);}
+    };
+    let task=turn.task_id.clone();
+    let worker_coordinator=coordinator.clone();
+    let worker_journal=journal.clone();
+    tokio::spawn(async move {
+        let _owned_gate=gate;
+        let result=crate::antigravity_acp_transport::execute_committed_native(&worker_journal,&committed,&cancel).await;
+        let durable=finish_native_effect(&worker_journal,&worker_coordinator,&committed,result).await;
+        // An unknown cleanup or durable failure retains the coordinator
+        // blocker. A caller cannot mistake a failed write for successful drain.
+        if durable {worker_coordinator.release_native_turn(&committed.turn.task_id).await;} else {std::future::pending::<()>().await;}
+    });
+    Ok(serde_json::json!({"state":"dispatch_unknown","task_id":task}))
+}
+
+// This marker is a private durable one-use launch reservation, not an actual
+// process generation or evidence that CreateProcess succeeded. It must be
+// replaced only by the exact process/session prompt claim.
+const NATIVE_LAUNCH_CLAIMED: &str = "native_launch_claimed";
+
+fn claim_native_launch_tx(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    scope_digest: &str,
+    confirmation_id: &str,
+    owner_session: &str,
+    lease: &str,
+) -> Result<bool, &'static str> {
+    let changed = err(tx.execute(
+        "UPDATE ordinary_native_effect SET process_generation=?7
+         WHERE task_id=?1 AND scope_digest=?2 AND confirmation_id=?3
+          AND owner_session=?4 AND lease=?5 AND generation=?6
+          AND state='launch_unknown' AND process_generation IS NULL AND acp_session IS NULL AND rpc_id IS NULL
+          AND EXISTS(SELECT 1 FROM ordinary_native_scope s JOIN ordinary_chat_turn_queue q USING(task_id)
+            WHERE s.task_id=?1 AND s.scope_digest=?2 AND s.confirmation_id=?3
+              AND s.owner_session=?4 AND s.lease=?5 AND s.state='consumed'
+              AND q.state='dispatch_unknown' AND q.generation=?6
+              AND q.owner_session=?4 AND q.lease=?5 AND q.intent_digest=s.intent_digest)",
+        params![task_id, scope_digest, confirmation_id, owner_session, lease, generation(), NATIVE_LAUNCH_CLAIMED],
+    ))?;
+    Ok(changed == 1)
+}
+
+#[cfg(windows)]
+impl NativeCommittedTurn {
+    pub(crate) async fn claim_launch(&self, journal: &crate::EventJournal) -> bool {
+        if std::time::Instant::now() >= self.deadline || !journal.owner_shell_is_live(&self.owner_session) {
+            return false;
+        }
+        let db = journal.database().lock().await;
+        if std::time::Instant::now() >= self.deadline
+            || !journal.owner_shell_is_live(&self.owner_session)
+            || !same_project(&db, &self.turn)
+        {
+            return false;
+        }
+        let Ok(tx) = Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate) else {
+            return false;
+        };
+        if crate::local_assistant_chat_lifecycle::admission_fenced(
+            &tx, Some(&self.turn.conversation_id), &self.turn.task_id,
+        ).unwrap_or(true) {
+            return false;
+        }
+        matches!(
+            claim_native_launch_tx(
+                &tx, &self.turn.task_id, &self.scope_digest, &self.ticket.confirmation_id,
+                &self.owner_session, &self.lease,
+            ), Ok(true)
+        ) && journal.owner_shell_is_live(&self.owner_session)
+            && std::time::Instant::now() < self.deadline
+            && tx.commit().is_ok()
+    }
+
+    pub(crate) async fn live(&self, journal:&crate::EventJournal) -> bool {
+        if !journal.owner_shell_is_live(&self.owner_session) {return false;}
+        let db=journal.database().lock().await;
+        same_project(&db,&self.turn) && journal.owner_shell_is_live(&self.owner_session)
+        && !crate::local_assistant_chat_lifecycle::admission_fenced(db.connection(),Some(&self.turn.conversation_id),&self.turn.task_id).unwrap_or(true)
+        && db.connection().query_row("SELECT EXISTS(SELECT 1 FROM ordinary_native_effect e JOIN ordinary_native_scope s USING(task_id)
+          JOIN ordinary_chat_turn_queue q USING(task_id)
+          WHERE e.task_id=?1 AND e.scope_digest=?2 AND e.confirmation_id=?3 AND e.owner_session=?4 AND e.lease=?5 AND e.generation=?6
+            AND e.state IN ('launch_unknown','prompt_unknown') AND s.state='consumed' AND s.scope_digest=e.scope_digest AND s.confirmation_id=e.confirmation_id
+            AND s.owner_session=e.owner_session AND s.lease=e.lease AND s.intent_digest=q.intent_digest
+            AND q.state='dispatch_unknown' AND q.generation=e.generation AND q.owner_session=e.owner_session AND q.lease=e.lease)",
+            params![self.turn.task_id,self.scope_digest,self.ticket.confirmation_id,self.owner_session,self.lease,generation()],|r|r.get::<_,bool>(0)).unwrap_or(false)
+    }
+
+    pub(crate) async fn claim_prompt(&self, journal:&crate::EventJournal, process:&str, acp:&str, rpc:u64) -> bool {
+        if rpc != 5 || process == NATIVE_LAUNCH_CLAIMED || process.is_empty() || process.len()>128 || acp.is_empty() || acp.len()>128 || process.chars().any(char::is_control) || acp.chars().any(char::is_control)
+            || !self.live(journal).await {return false;}
+        let db=journal.database().lock().await;
+        if !journal.owner_shell_is_live(&self.owner_session)||!same_project(&db,&self.turn) {return false;}
+        let Ok(tx)=Transaction::new_unchecked(db.connection(),TransactionBehavior::Immediate) else {return false;};
+        if crate::local_assistant_chat_lifecycle::admission_fenced(&tx,Some(&self.turn.conversation_id),&self.turn.task_id).unwrap_or(true) {return false;}
+        let changed=tx.execute("UPDATE ordinary_native_effect SET state='prompt_unknown',process_generation=?7,acp_session=?8,rpc_id=5
+          WHERE task_id=?1 AND scope_digest=?2 AND confirmation_id=?3 AND owner_session=?4 AND lease=?5 AND generation=?6 AND state='launch_unknown'
+          AND process_generation=?9 AND acp_session IS NULL AND rpc_id IS NULL
+          AND EXISTS(SELECT 1 FROM ordinary_native_scope s JOIN ordinary_chat_turn_queue q USING(task_id)
+            WHERE s.task_id=?1 AND s.scope_digest=?2 AND s.confirmation_id=?3 AND s.state='consumed'
+              AND s.owner_session=?4 AND s.lease=?5 AND s.intent_digest=q.intent_digest
+              AND q.state='dispatch_unknown' AND q.owner_session=?4 AND q.lease=?5 AND q.generation=?6)",
+            params![self.turn.task_id,self.scope_digest,self.ticket.confirmation_id,self.owner_session,self.lease,generation(),process,acp,NATIVE_LAUNCH_CLAIMED]);
+        matches!(changed,Ok(1))&&journal.owner_shell_is_live(&self.owner_session)&&tx.commit().is_ok()
+    }
+}
+
+#[cfg(windows)]
+async fn finish_native_effect(
+    journal:&crate::EventJournal, coordinator:&crate::TaskCoordinator,
+    ticket:&NativeCommittedTurn, result:crate::antigravity_acp_transport::NativeTurnResult,
+)->bool{
+    use crate::antigravity_acp_transport::NativeTurnResult;
+    let (state,code,text,known,prompt_dispatched,cleanup_unknown)=match result {
+        NativeTurnResult::Terminal{text,code}=>("terminal",code,Some(text),true,true,false),
+        NativeTurnResult::Refused(code)=>("terminal",code,None,true,false,false),
+        // Persist an explicit cleanup outcome, not the absence of a particular
+        // failure code. No unknown path may imply cleanup success by default.
+        NativeTurnResult::Unknown{cleanup_unconfirmed,..}=>("unknown",
+            if cleanup_unconfirmed {"native_cleanup_unconfirmed"} else {"native_cleanup_verified_effect_unknown"},
+            None,false,false,cleanup_unconfirmed),
+    };
+    let db=journal.database().lock().await;
+    let result=(||->Result<u64,&'static str>{
+        let tx=err(Transaction::new_unchecked(db.connection(),TransactionBehavior::Immediate))?;
+        let source_state: String=err(tx.query_row("SELECT state FROM ordinary_native_effect WHERE task_id=?1 AND scope_digest=?2 AND confirmation_id=?3 AND owner_session=?4 AND lease=?5 AND generation=?6",
+            params![ticket.turn.task_id,ticket.scope_digest,ticket.ticket.confirmation_id,ticket.owner_session,ticket.lease,generation()],|r|r.get(0)))?;
+        if (prompt_dispatched && source_state!="prompt_unknown") || (!prompt_dispatched && known && source_state!="launch_unknown")
+            || !matches!(source_state.as_str(),"prompt_unknown"|"launch_unknown") {return Err("native_effect_changed");}
+        if err(tx.execute("UPDATE ordinary_native_effect SET state=?7,terminal_code=?8 WHERE task_id=?1 AND scope_digest=?2 AND confirmation_id=?3 AND owner_session=?4 AND lease=?5 AND generation=?6 AND state=?9",
+            params![ticket.turn.task_id,ticket.scope_digest,ticket.ticket.confirmation_id,ticket.owner_session,ticket.lease,generation(),state,code,source_state]))?!=1{
+            return Err("native_effect_changed");
+        }
+        let mut sequence=0;
+        if known {
+            audit::finish_message_dispatch(&tx,&ticket.turn.conversation_id,&ticket.turn.client_message_id,prompt_dispatched).map_err(|_|"storage_failed")?;
+            if err(tx.execute("UPDATE ordinary_chat_turn_queue SET state=?2 WHERE task_id=?1 AND state='dispatch_unknown' AND generation=?3",
+               params![ticket.turn.task_id,if prompt_dispatched{"settled"}else{"rejected"},generation()]))?!=1 {
+                return Err("queue_conflict");
+            }
+        }
+        if let Some(text)=text {
+            let payload=serde_json::to_vec(&serde_json::json!({"final_message":text,"terminal_status":if code=="native_completed"{"success"}else{"partial"}})).map_err(|_|"storage_failed")?;
+            let mut drafts=crate::conversation_event_log::project_core_event("task.completed",&payload).map_err(|_|"storage_failed")?;
+            if code=="native_cancelled" {
+                drafts.retain(|draft|draft.kind=="assistant_message_finalized");
+                drafts.extend(crate::conversation_event_log::project_core_event("task.stopped",&payload).map_err(|_|"storage_failed")?);
+            }
+            let workspace_id=crate::task_memory::project_scope_id(&ticket.turn.workspace_path);
+            for draft in drafts {
+                let event=audit::append_event_in_transaction(&tx,audit::NewConversationEvent{
+                    conversation_id:&ticket.turn.conversation_id,workspace_id:&workspace_id,
+                    kind:&draft.kind,category:&draft.category,authoritative_payload:&draft.authoritative_payload,renderer_payload:&draft.renderer_payload,
+                    correlation_id:Some(&ticket.turn.task_id),causation_id:None,task_id:Some(&ticket.turn.task_id),run_id:None,turn_id:None,
+                    client_message_id:None,persistence_class:&draft.persistence_class,sensitivity:&draft.sensitivity,timestamp_ms:current_time(),
+                }).map_err(|_|"storage_failed")?;
+                let renderer=crate::conversation_event_log::renderer_event(&event).map_err(|_|"storage_failed")?;
+                let bytes=serde_json::to_vec(&renderer).map_err(|_|"storage_failed")?;
+                sequence=sequence.max(LocalDatabase::append_event_in_transaction(&tx,&ticket.turn.task_id,"conversation.event",&bytes).map_err(|_|"storage_failed")?.max(0) as u64);
+            }
+        } else {
+            // Unknown failure code is not in terminal_safe's retry/settlement
+            // whitelist. Reconciliation is required even if the tree drained.
+            sequence=event_tx(&tx,&ticket.turn,"task_failed",code)?;
+        }
+        err(tx.commit())?;
+        Ok(sequence)
+    })();
+    match result {
+        Ok(sequence)=>{coordinator.notify_journalled(sequence);!cleanup_unknown},
+        Err(_)=>false,
+    }
+}
+
 fn dispatch(
     db: &Connection,
     coordinator: &crate::TaskCoordinator,
@@ -695,6 +1249,7 @@ fn dispatch(
     lease: &str,
     session: &str,
 ) -> Result<bool, &'static str> {
+    if native_route(turn) { return Err("antigravity_native_execution_unavailable"); }
     let path = std::path::PathBuf::from(&turn.workspace_path);
     let canonical = path.canonicalize().map_err(|_| "workspace_unavailable")?;
     if canonical.to_str() != Some(&turn.canonical_workspace) || !canonical.is_dir() {
@@ -850,6 +1405,121 @@ mod tests {
             workspace_selection_version: None,
             signed_authority: None,
         }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn native_preflight_scope_changes_reject_and_cannot_replace_staged_evidence() {
+        use crate::antigravity_acp_probe::NativePreflightEvidence;
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
+        let c = db.connection();
+        let mut turn = turn("native");
+        turn.preferred_route_hint = Some("antigravity_native".into());
+        turn.canonical_workspace = dir.path().to_str().unwrap().to_owned();
+        let binding = turn.session_binding.as_mut().unwrap();
+        binding.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
+        binding.model = Some("gemini-4-carbon-medium".into());
+        let evidence = || NativePreflightEvidence {
+            executable_path: dir.path().join("agy.exe").to_str().unwrap().to_owned(),
+            executable_sha256: "a".repeat(64), executable_volume: 1,
+            executable_index: 2, canonical_cwd: turn.canonical_workspace.clone(),
+            cwd_volume: 1, cwd_index: 3, flat_model: "gemini-4-carbon-medium".into(),
+            base_model: "gemini-4-carbon".into(), thought_level: "medium".into(),
+            mapping_digest: "b".repeat(64),
+        };
+        let mut wrong = evidence(); wrong.canonical_cwd.push_str("-other");
+        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        let mut wrong = evidence(); wrong.flat_model = "gemini-4-neon-medium".into();
+        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        let mut wrong = evidence(); wrong.thought_level = "high".into();
+        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        let mut wrong = evidence(); wrong.executable_index = 0;
+        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        enqueue(c, &turn, generation()).unwrap();
+        let scope = native_scope_from_preflight(&turn, evidence()).unwrap();
+        stage_native_scope(c, &turn, scope.clone()).unwrap();
+        stage_native_scope(c, &turn, scope.clone()).unwrap();
+        let mut wrong = scope.clone(); wrong.executable_sha256 = "c".repeat(64);
+        assert!(stage_native_scope(c, &turn, wrong).is_err());
+        let mut wrong = scope.clone(); wrong.cwd_index = "4".into();
+        assert!(stage_native_scope(c, &turn, wrong).is_err());
+        assert_eq!(native_scope(c, &turn).unwrap().0, scope);
+    }
+
+    #[test]
+    fn native_receipt_is_exact_single_use_and_transactional() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
+        let c = db.connection();
+        let mut turn = turn("native");
+        turn.preferred_route_hint = Some("antigravity_native".into());
+        turn.canonical_workspace = dir.path().to_str().unwrap().to_owned();
+        let binding = turn.session_binding.as_mut().unwrap();
+        binding.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
+        binding.model = Some("gemini-4-carbon-medium".into());
+        enqueue(c, &turn, generation()).unwrap();
+        native_scope_schema(c).unwrap();
+        let intent_digest = crate::sha256_hex(&serde_json::to_vec(&turn).unwrap());
+        let scope = NativeScope {
+            schema_version: 1, task_id: turn.task_id.clone(), chat_id: turn.conversation_id.clone(),
+            client_message_id: turn.client_message_id.clone(), project_id: turn.project_id.clone(),
+            project_version: turn.project_version, identity_digest: turn.identity_digest.clone(),
+            prompt_digest: crate::sha256_hex(turn.prompt.as_bytes()), intent_digest: intent_digest.clone(),
+            executable_path: dir.path().join("agy.exe").to_str().unwrap().to_owned(), executable_sha256: "a".repeat(64),
+            executable_volume: 1, executable_index: "2".into(), canonical_cwd: turn.canonical_workspace.clone(),
+            cwd_volume: 1, cwd_index: "3".into(), flat_model: "gemini-4-carbon-medium".into(),
+            base_model: "gemini-4-carbon".into(), thought_level: Some("medium".into()), selected_effort: None,
+            mapping_digest: "b".repeat(64), native_mode: "default".into(), authority: "ambient_windows_user".into(),
+        };
+        let bytes = serde_json::to_vec(&scope).unwrap();
+        let digest = crate::sha256_hex(&bytes);
+        c.execute("INSERT INTO ordinary_native_scope(task_id,scope_json,scope_digest,intent_digest,state) VALUES(?1,?2,?3,?4,'prepared')",
+            params![turn.task_id,bytes,digest,intent_digest]).unwrap();
+        c.execute("UPDATE ordinary_chat_turn_queue SET state='claimed',owner_session='owner',lease='lease',lease_expires=?2 WHERE task_id=?1",
+            params![turn.task_id,current_time()+15000]).unwrap();
+        let consent = NativeConsent { scope_digest: digest, confirmation_id: uuid::Uuid::new_v4().to_string() };
+        {
+            let tx = Transaction::new_unchecked(c,TransactionBehavior::Immediate).unwrap();
+            assert!(consume_native_confirmation(&tx,&turn,"other","lease",&consent).is_err());
+            assert!(consume_native_confirmation(&tx,&turn,"owner","other",&consent).is_err());
+            let receipt = consume_native_confirmation(&tx,&turn,"owner","lease",&consent).unwrap();
+            assert_eq!(receipt.scope,scope);
+            assert!(consume_native_confirmation(&tx,&turn,"owner","lease",&consent).is_err());
+            // Rollback: native adapter cannot mint merely by asserting it launched.
+        }
+        let tx=Transaction::new_unchecked(c,TransactionBehavior::Immediate).unwrap();
+        assert!(consume_native_confirmation(&tx,&turn,"owner","lease",&consent).is_ok());
+        tx.commit().unwrap();
+        let tx=Transaction::new_unchecked(c,TransactionBehavior::Immediate).unwrap();
+        assert!(consume_native_confirmation(&tx,&turn,"owner","lease",&consent).is_err());
+        drop(tx);
+        c.execute(
+            "INSERT INTO ordinary_native_effect(task_id,scope_digest,confirmation_id,owner_session,lease,generation,state)
+             VALUES(?1,?2,?3,'owner','lease',?4,'launch_unknown')",
+            params![turn.task_id,consent.scope_digest,consent.confirmation_id,generation()],
+        ).unwrap();
+        c.execute(
+            "UPDATE ordinary_chat_turn_queue SET state='dispatch_unknown' WHERE task_id=?1",
+            [&turn.task_id],
+        ).unwrap();
+        {
+            let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).unwrap();
+            assert!(!claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,&consent.confirmation_id,"other","lease").unwrap());
+            assert!(!claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,&consent.confirmation_id,"owner","other").unwrap());
+            assert!(!claim_native_launch_tx(&tx,&turn.task_id,"wrong",&consent.confirmation_id,"owner","lease").unwrap());
+            assert!(!claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,"wrong","owner","lease").unwrap());
+            assert!(claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,&consent.confirmation_id,"owner","lease").unwrap());
+            assert!(!claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,&consent.confirmation_id,"owner","lease").unwrap());
+            // Uncommitted/ambiguous reservations cannot mint a permit.
+        }
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).unwrap();
+        assert!(claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,&consent.confirmation_id,"owner","lease").unwrap());
+        tx.commit().unwrap();
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).unwrap();
+        assert!(!claim_native_launch_tx(&tx,&turn.task_id,&consent.scope_digest,&consent.confirmation_id,"owner","lease").unwrap());
+        let marker: String = tx.query_row("SELECT process_generation FROM ordinary_native_effect WHERE task_id=?1",
+            [&turn.task_id], |r|r.get(0)).unwrap();
+        assert_eq!(marker, NATIVE_LAUNCH_CLAIMED);
     }
     #[test]
     fn exact_queue_idempotency_fifo_and_restart_explicit_resume() {

@@ -37,3 +37,32 @@ it('rejects altered signed followup goal, authority, permission and cross-chat I
   for(const changed of [{goal:prompt+' '},{permission_mode:'allow'},{authority:undefined},{origin_task_id:'other'},{client_message_id:'foreign'}])
     expect(parseOrdinaryQueueLease({...x,...changed},now)).toBeNull()
 })
+
+it('requires native consent to pin exactly the pilot route, scope order, identity and model',()=>{
+  const now=1000,lease='12345678-1234-4234-8234-123456789abd'
+  const native={chat_id:chat.id,task_id:taskId,client_message_id:messageId,prompt_digest:digest,
+    project_id:'shell-project-'+'a'.repeat(64),project_version:1,identity_digest:'b'.repeat(64),
+    provider:null,profile_id:null,model:'gemini-4-carbon-medium',permission_mode:'allow',isolation_mode:'SharedWorkspace',
+    reasoning_effort:'medium',route_hint:'antigravity_native',workspace_selection_version:null,lease,lease_expires_at_ms:now+1000}
+  const scope={schema_version:1,task_id:native.task_id,chat_id:native.chat_id,client_message_id:native.client_message_id,
+    project_id:native.project_id,project_version:native.project_version,identity_digest:native.identity_digest,
+    prompt_digest:native.prompt_digest,intent_digest:'c'.repeat(64),executable_path:'C:\\Tools\\agy.exe',
+    executable_sha256:'d'.repeat(64),executable_volume:1,executable_index:'2',
+    canonical_cwd:chat.workspacePath,cwd_volume:3,cwd_index:'4',
+    flat_model:native.model,base_model:'gemini-4-carbon',thought_level:'medium',selected_effort:'medium',
+    mapping_digest:'e'.repeat(64),native_mode:'default',authority:'ambient_windows_user'}
+  const digestOf=(item:unknown)=>createHash('sha256').update(JSON.stringify(item),'utf8').digest('hex')
+  const x={...native,native_scope:scope,native_scope_digest:digestOf(scope)}
+  expect(parseOrdinaryQueueLease(x,now)).toEqual(x)
+  for(const changed of [{provider:'literouter'},{profile_id:'openrouter'},{reasoning_effort:'high'},{route_hint:'hive'},
+    {permission_mode:'deny'},{native_scope_digest:'f'.repeat(64)},{lease_expires_at_ms:now}])
+    expect(parseOrdinaryQueueLease({...x,...changed},now)).toBeNull()
+  for(const changed of [{chat_id:lease},{canonical_cwd:'C:\\other'},{thought_level:'high'},{base_model:'gemini-4-neon'}]) {
+    const changedScope={...scope,...changed}
+    // Path is independently attested by membership; an altered path without the
+    // original digest fails here; even rehashed non-pilot mapping is rejected.
+    expect(parseOrdinaryQueueLease({...x,native_scope:changedScope},now)).toBeNull()
+    if(!('canonical_cwd' in changed))
+      expect(parseOrdinaryQueueLease({...x,native_scope:changedScope,native_scope_digest:digestOf(changedScope)},now)).toBeNull()
+  }
+})

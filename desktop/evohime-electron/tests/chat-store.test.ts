@@ -326,6 +326,20 @@ describe('chat store', () => {
     expect((await store.open(chatId))?.messages).toHaveLength(1)
   })
 
+  it('keeps the immutable one-shot native route on unknown admission, reopen and append replay',async()=>{
+    const path=storePath(),chatId='12345678-1234-4234-8234-123456789abc',workspacePath='C:\\work\\project'
+    const store=new ChatStore(path,()=>1,()=>chatId)
+    await store.create(workspacePath)
+    const seed={chatId,workspacePath,taskId:'native-task',clientMessageId:'native-message',prompt:'same message'}
+    const ack=async()=>({value:'unknown',rejected:false})
+    expect(await store.withQueuedOrdinaryMessage({...seed,nativeExecution:'antigravity_native_v1'},ack)).toBe('unknown')
+    const reopened=newStore(path)
+    expect(await reopened.withQueuedOrdinaryMessage(seed,ack)).toBeNull()
+    expect(await reopened.withQueuedOrdinaryMessage({...seed,nativeExecution:'antigravity_native_v1'},ack)).toBe('unknown')
+    await reopened.appendPrompt(chatId,seed.taskId,seed.prompt,seed.clientMessageId)
+    expect((await newStore(path).open(chatId))?.messages[0]?.nativeExecution).toBe('antigravity_native_v1')
+  })
+
   it('reserves an ordinary assistant chat before ack, never evicts, and keeps ambiguous admissions', async () => {
     const path = storePath()
     const store = newStore(path)
