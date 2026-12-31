@@ -36,9 +36,9 @@ try {
         $before = @(git show "${baseSha}:$path") -join ''
         if ($LASTEXITCODE -ne 0) { throw "Could not read the prior version for $id." }
         $after = (Get-Content -LiteralPath (Join-Path $repoRoot $path) -Raw).Trim()
-        if ($before.Trim() -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Invalid prior version for $id: $before" }
+        if ($before.Trim() -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Invalid prior version for ${id}: $before" }
         $beforeMajor = [int]$Matches[1]; $beforeMinor = [int]$Matches[2]; $beforePatch = [int]$Matches[3]
-        if ($after -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Invalid current version for $id: $after" }
+        if ($after -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Invalid current version for ${id}: $after" }
         if ([int]$Matches[1] -ne $beforeMajor -or [int]$Matches[2] -ne $beforeMinor -or [int]$Matches[3] -ne ($beforePatch + 1)) {
             throw "$id must advance exactly one patch version from the immediately preceding main commit."
         }
