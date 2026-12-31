@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { API_NAMESPACE, API_VERSION } from '../src/shared/api'
-import { EVENT_CHANNEL, INVOKE_CHANNEL, SET_NOTIFICATION_SOUNDS_CHANNEL } from '../src/shared/channels'
+import { AUTO_APPLY_WORK_STATE_CHANNEL, EVENT_CHANNEL, INVOKE_CHANNEL, SET_NOTIFICATION_SOUNDS_CHANNEL } from '../src/shared/channels'
 
 /**
  * The preload bridge is the entire renderer-visible attack surface, so its
@@ -61,6 +61,7 @@ describe('preload bridge', () => {
       'invoke',
       'openExternal',
       'pathForFile',
+      'setAutoApplyWorkState',
       'setLocale',
       'setNotificationSounds',
       'setTheme',
@@ -102,6 +103,17 @@ describe('preload bridge', () => {
     const setSounds = api().v1['setNotificationSounds'] as (enabled: boolean) => void
     setSounds(false)
     expect(sends).toEqual([[SET_NOTIFICATION_SOUNDS_CHANNEL, false]])
+  })
+
+  it('reports only the boolean auto-apply work state through its dedicated channel', () => {
+    const setWorkState = api().v1['setAutoApplyWorkState'] as (busy: boolean) => void
+    const start = sends.length
+    setWorkState(true)
+    setWorkState(false)
+    expect(sends.slice(start)).toEqual([
+      [AUTO_APPLY_WORK_STATE_CHANNEL, true],
+      [AUTO_APPLY_WORK_STATE_CHANNEL, false]
+    ])
   })
 
   it('hands back an unsubscribe function instead of an emitter', () => {
