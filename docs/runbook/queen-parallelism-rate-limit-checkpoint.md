@@ -47,7 +47,7 @@ CI на `acd297f3` успешно собрал и протестировал б�
 
 - локальный `3a86085e` сохранён как `083ff128`, задача опубликована в `main`;
 - локальная `main` синхронизирована с опубликованным коммитом безопасным merge; рабочее дерево содержит только следующее изменение этого handoff;
-- выполнить разрешённые проверки `git diff --check`, `pwsh -NoProfile -File .\scripts\check-modules-manifest.ps1` и `pwsh -NoProfile -File .\scripts\pre-push-check.ps1`;
+- выполнить source-only review и `git diff --check`; проверку реестра, версий, notes и тегов выполняет CI router;
 - локальные сборки и тесты запрещены `AGENTS.md`; в отчёте указать, что их не было;
 - дождаться отсутствия активных runs, повторно проверить недавние failure workflows и свободный module tag;
 - после этих проверок push разрешён постоянным разрешением Романа от 2026-12-14: `GIT_TERMINAL_PROMPT=0 git push origin main`; затем сравнить `git ls-remote origin main` с `git rev-parse HEAD` и дождаться зелёного CI всех вызванных workflows.

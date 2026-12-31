@@ -34,7 +34,7 @@
   cancellation, restart загрузки estimates и отсутствия restart resume для
   pending wait.
 - IPC compatibility/typecheck, UI tests для Auto/Manual и старых профилей.
-- `pre-push-check.ps1`, `git diff --check` и все затронутые CI workflows; на
+- source-only review, `git diff --check` и все затронутые CI workflows; на
   рабочей машине не запускать локальные сборки или тесты согласно `AGENTS.md`.
 - До push не делать внешних изменений; push выполняется только по прямой
   просьбе пользователя с соблюдением CI-протокола проекта.

@@ -26,6 +26,11 @@ foreach ($marker in @(
 if ($workflow -match '(?m)^\s{2}workflow_run:' -or $workflow -notmatch 'workflow_dispatch:' -or $workflow -notmatch 'router_run_id:' -or $workflow -notmatch 'router_run_attempt:') {
     throw 'Compatible manifest must be manually dispatched with exact router receipt identity.'
 }
+foreach ($event in @('workflow_dispatch', 'push')) { if (-not (Test-BatchRouterEvent $event)) { throw "Exact $event router identity must remain eligible." } }
+foreach ($event in @('pull_request', 'schedule', 'workflow_run')) { if (Test-BatchRouterEvent $event) { throw "Unrelated $event router identity must be rejected." } }
+if ($workflow -notmatch 'Test-BatchRouterEvent \$router\.event' -or $workflow -notmatch "head_branch -cne 'main'" -or $workflow -notmatch 'head_sha -cne \$env:SOURCE_SHA' -or $workflow -notmatch 'run_attempt -cne \$env:ROUTER_RUN_ATTEMPT' -or -not $workflow.Contains("router.path -notmatch '^\.github/workflows/module-router\.yml(?:@.*)?$'")) {
+    throw 'Push router acceptance must preserve exact workflow, ref, SHA and attempt identity gates.'
+}
 if ($workflow -notmatch 'cancel-in-progress: false') { throw 'Compatible manifest publication must be serialized.' }
 $bootstrap = Get-Content -LiteralPath (Join-Path $root 'scripts\validate-manifest-bootstrap.ps1') -Raw
 foreach ($marker in @('releases/latest', 'gh release download $installerTag', '$setupMeta.installerVersion -ne $installerTag.Substring')) {

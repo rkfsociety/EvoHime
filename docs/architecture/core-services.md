@@ -88,7 +88,7 @@ IPC (`desktop-ipc`, `pipe_server`, `ipc_bridge*`), хранилище SQLite и 
 (`id`, `kind`, `artifact`, `restart`, `version_file`, `workflow`,
 `dependencies`). Его согласованность с `module-router.yml`, релизными
 маркерами и упаковкой проверяют `scripts/check-modules-manifest.ps1`
-(входит в `pre-push-check.ps1`) и `scripts/module-router.tests.ps1`.
+и `scripts/module-router.tests.ps1`; первый запускается в `module-router` CI.
 
 ## Пакет данных `core-assets`
 

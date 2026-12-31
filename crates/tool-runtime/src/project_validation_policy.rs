@@ -16,7 +16,7 @@ pub(crate) struct RuleDenial {
 
 const FILE_EDIT_ALLOWED: &str = "Допустимо: чтение, поиск (grep, glob, list_dir), git status/diff/log и другие операции без изменения файлов. Изменения может внести только человек.";
 const PUBLICATION_ALLOWED: &str = "Допустимо: подготовить коммит локально (git add, git commit) и сообщить хозяину, что публикация готова и ожидает его решения. Просмотр релизов (gh release view) разрешён.";
-const LOCAL_BUILD_ALLOWED: &str = "Допустимо: встроенные read/grep/glob для файлов; отдельные команды git status/diff/log/add/commit, git show HEAD:путь и git ls-remote origin refs/tags/префикс* через структурированные program/args, git ls-remote origin refs/heads/main, gh run list/view, журналы задания CI через bash program gh с args [api, repos/OWNER/REPO/actions/jobs/JOB_ID/logs] и expected_ci_sha (точный SHA), GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), статический cargo_fmt с check=true (без сборки и тестов), run_script с interpreter=powershell и script=scripts/pre-push-check.ps1, без args. Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
+const LOCAL_BUILD_ALLOWED: &str = "Допустимо: встроенные read/grep/glob для файлов; отдельные команды git status/diff/log/add/commit, git show HEAD:путь и git ls-remote origin refs/tags/префикс* через структурированные program/args, git ls-remote origin refs/heads/main, gh run list/view, журналы задания CI через bash program gh с args [api, repos/OWNER/REPO/actions/jobs/JOB_ID/logs] и expected_ci_sha (точный SHA), GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), статический cargo_fmt с check=true (без сборки и тестов). Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
 
 fn file_edit_denial(scope: &str) -> RuleDenial {
     RuleDenial {
@@ -465,23 +465,7 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<RuleDenial>
                             .and_then(Value::as_str)
                             .is_some_and(allowed_project_command)))
         }
-        "run_script" => {
-            let script = input
-                .get("script")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let interpreter = input
-                .get("interpreter")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let no_args = input
-                .get("args")
-                .map(|a| a.as_array().map(Vec::is_empty).unwrap_or(false))
-                .unwrap_or(true);
-            !(script.replace('\\', "/").trim_start_matches("./") == "scripts/pre-push-check.ps1"
-                && interpreter.eq_ignore_ascii_case("powershell")
-                && no_args)
-        }
+        "run_script" => true,
         _ => false,
     };
     denied.then(|| local_build_denial("project_rule_denied: AGENTS.md prohibits local builds and tests; use authorized CI. Use one supported command per call. For remote read use bash program git with args [ls-remote, origin, refs/heads/main], or program gh with args [api, repos/OWNER/REPO/commits?sha=main&per_page=3]. No shell chaining or mutating API options".to_owned()))
@@ -774,13 +758,13 @@ mod tests {
         assert!(denial_for_root(
             root.path(),
             "run_script",
-            &serde_json::json!({"interpreter":"powershell","script":"scripts/pre-push-check.ps1"})
+            &serde_json::json!({"interpreter":"powershell","script":"scripts/maintenance.ps1"})
         )
-        .is_none());
+        .is_some());
         assert!(
             denial_for_root(root.path(), "cargo_fmt", &serde_json::json!({"check":true})).is_none()
         );
-        assert!(denial_for_root(root.path(), "bash", &serde_json::json!({"program":"pwsh","args":["-NoProfile","-File","scripts/pre-push-check.ps1"]})).is_some());
+        assert!(denial_for_root(root.path(), "bash", &serde_json::json!({"program":"pwsh","args":["-NoProfile","-File","scripts/maintenance.ps1"]})).is_some());
         // Generic cargo/PowerShell execution stays forbidden.
         std::fs::write(
             root.path().join("AGENTS.md"),

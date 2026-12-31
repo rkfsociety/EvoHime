@@ -2,10 +2,10 @@
 $root = Split-Path -Parent $PSScriptRoot
 $router = Get-Content -LiteralPath (Join-Path $root '.github\workflows\module-router.yml') -Raw
 if ($router -notmatch 'name: module router') { throw 'Central module router is missing.' }
-if ($router -notmatch '(?m)^on:\s*\r?\n  workflow_dispatch:' -or $router -match '(?m)^  (push|workflow_run):') { throw 'Router must be manual-dispatch only.' }
+if ($router -notmatch '(?m)^  workflow_dispatch:' -or $router -notmatch '(?m)^  push:' -or $router -notmatch '(?m)^    branches: \[main\]$' -or -not $router.Contains("- 'release-versions/**'")) { throw 'Router must preserve manual dispatch and run on main only for canonical release-version pushes.' }
 if ($router -match '(?m)^\s+uses:\s+\.\/\.github/workflows/') { throw 'Router still nests module workflows instead of dispatching separate runs.' }
 if ($router -notmatch 'gh workflow run') { throw 'Router does not dispatch independent module workflow runs.' }
-if ($router -match 'git diff|git log|github\.event\.before|MANUAL_BASE|base:') { throw 'Router still uses commit/path diff as the production release criterion.' }
+if ($router -match 'git diff|git log|MANUAL_BASE|base:') { throw 'Router still uses commit/path diff as the production release criterion.' }
 if ($router -notmatch 'module-\$module-v|Latest-Version|release-versions/\$module\.txt') { throw 'Router does not compare module versions with module releases.' }
 if ($router -notmatch 'release-versions/installer\.txt') { throw 'Router does not track installer version.' }
 if ($router -notmatch 'installerNeedsUpdaterSync') { throw 'Router does not rebuild installer when updater changes.' }
@@ -25,6 +25,12 @@ foreach ($workflow in @('core.yml','core-assets.yml','supervisor.yml','cli.yml',
     if ($text -notmatch [regex]::Escape('group: evohime-module-${{ github.workflow }}')) { throw "$workflow does not isolate its own concurrency group." }
     if ($text -notmatch '(?m)^\s+cancel-in-progress:\s*false\s*$') { throw "$workflow must serialize module runs." }
 }
+$workflowRoot = Join-Path $root '.github\workflows'
+foreach ($workflowFile in (Get-ChildItem -LiteralPath $workflowRoot -Filter '*.yml' -File)) {
+    if ($workflowFile.Name -in @('module-router.yml', 'actions-history-cleanup.yml')) { continue }
+    if ((Get-Content -LiteralPath $workflowFile.FullName -Raw) -match '(?m)^  push:') { throw "$($workflowFile.Name) must not have a push trigger; module-router owns release-batch pushes and hourly cleanup stays independent." }
+}
+if ($router -notmatch 'check-modules-manifest\.ps1' -or $router -notmatch 'check-release-version-bumps\.ps1') { throw 'Module registry and exact release-bump checks must run in module-router CI.' }
 $cliWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\cli.yml') -Raw
 if ($cliWorkflow -notmatch '(?m)^\s+needs:\s+linux-contract\s*$') { throw 'CLI publication is not gated by the Linux contract job.' }
 $shellWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\shell-host.yml') -Raw

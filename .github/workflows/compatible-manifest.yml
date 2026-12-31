@@ -41,6 +41,7 @@ jobs:
           ROUTER_RUN_ID: ${{ inputs.router_run_id }}
           ROUTER_RUN_ATTEMPT: ${{ inputs.router_run_attempt }}
         run: |
+          . ./scripts/compatible-manifest-contract.ps1
           if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:ROUTER_RUN_ID -notmatch '^[1-9][0-9]*$' -or $env:ROUTER_RUN_ATTEMPT -notmatch '^[1-9][0-9]*$') { throw 'Invalid batch receipt identity inputs.' }
           $routerJson = gh api "repos/$env:REPOSITORY/actions/runs/$env:ROUTER_RUN_ID"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot read the batch router run.' }
@@ -48,7 +49,7 @@ jobs:
           if ($env:SOURCE_SHA -cne '${{ github.sha }}') { throw 'Manifest workflow ref does not equal the pinned batch source SHA.' }
           $routerActive = $router.status -ceq 'in_progress'
           $routerFinishedSuccessfully = $router.status -ceq 'completed' -and $router.conclusion -ceq 'success'
-          if ($router.event -cne 'workflow_dispatch' -or $router.head_branch -cne 'main' -or $router.head_sha -cne $env:SOURCE_SHA -or [string]$router.run_attempt -cne $env:ROUTER_RUN_ATTEMPT -or (-not $routerActive -and -not $routerFinishedSuccessfully) -or $router.path -notmatch 'module-router\.yml') { throw 'Router run is not the exact active/successful batch router attempt.' }
+          if (-not (Test-BatchRouterEvent $router.event) -or $router.head_branch -cne 'main' -or $router.head_sha -cne $env:SOURCE_SHA -or [string]$router.run_attempt -cne $env:ROUTER_RUN_ATTEMPT -or (-not $routerActive -and -not $routerFinishedSuccessfully) -or $router.path -notmatch '^\.github/workflows/module-router\.yml(?:@.*)?$') { throw 'Router run is not the exact active/successful batch router attempt.' }
           $routerJobsJson = gh api "repos/$env:REPOSITORY/actions/runs/$env:ROUTER_RUN_ID/attempts/$env:ROUTER_RUN_ATTEMPT/jobs?per_page=100"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot verify the router dispatch job.' }
           $routerJobs = $routerJobsJson | ConvertFrom-Json
@@ -62,7 +63,6 @@ jobs:
           $receiptPath = Join-Path $receiptDir 'evohime-batch-receipt.json'
           if (-not (Test-Path -LiteralPath $receiptPath)) { throw 'Batch receipt artifact is incomplete.' }
           $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
-          . ./scripts/compatible-manifest-contract.ps1
           Test-BatchReceiptShape $receipt $env:SOURCE_SHA $env:ROUTER_RUN_ID $env:ROUTER_RUN_ATTEMPT | Out-Null
           if ($receipt.schema -cne 'evohime.batch-receipt.v1' -or [string]$receipt.router_run_id -cne $env:ROUTER_RUN_ID -or [string]$receipt.router_run_attempt -cne $env:ROUTER_RUN_ATTEMPT -or $receipt.source_sha -cne $env:SOURCE_SHA -or $receipt.ref -cne 'main') { throw 'Batch receipt identity or source SHA mismatch.' }
           $expectedGateJobs = @{

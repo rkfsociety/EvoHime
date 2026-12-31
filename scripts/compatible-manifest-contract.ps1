@@ -64,6 +64,11 @@ function Assert-ExpectedCompatibleSet {
 }
 
 # A receipt binds manifest publication to the exact router run and successful child jobs.
+function Test-BatchRouterEvent {
+    param([Parameter(Mandatory)] [string]$Event)
+    return $Event -ceq 'workflow_dispatch' -or $Event -ceq 'push'
+}
+
 function Test-BatchReceiptShape {
     param([Parameter(Mandatory)] $Receipt, [string]$SourceSha, [string]$RouterRunId, [string]$RouterRunAttempt)
     if ($Receipt.schema -cne 'evohime.batch-receipt.v1' -or $Receipt.source_sha -cne $SourceSha -or

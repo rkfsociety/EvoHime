@@ -26,7 +26,7 @@
 - Electron: `npm run typecheck`, `npm run check:protocol`, точечные `npx vitest run`
   изменённых тестов, `npm test` adapter/security — по масштабу изменений.
 - `git diff --check` и итоговый diff перед коммитом/пушем;
-  `pwsh -NoProfile -File .\scripts\pre-push-check.ps1` перед пушем (правило 18).
+  source-only review и проверку версии/тега; актуальная проверка выполняется CI.
 - Согласованность: инвариант «approval-bearing шаблоны не планируются»
   покрыт тестом; typed `unavailable`-состояния UI не подменяются нулями.
 

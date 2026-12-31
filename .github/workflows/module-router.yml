@@ -1,6 +1,10 @@
 name: module router
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'release-versions/**'
   workflow_dispatch:
     inputs:
       modules:
@@ -49,7 +53,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 1
+          fetch-depth: 2
+      - name: Validate module registry
+        shell: pwsh
+        run: ./scripts/check-modules-manifest.ps1
+      - name: Validate exact release version bumps
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: ./scripts/check-release-version-bumps.ps1
       - id: select
         name: Сопоставить версии модулей с последними релизами
         shell: pwsh
@@ -58,7 +72,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           MANUAL_MODULES: ${{ inputs.modules }}
         run: |
-          if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Batch router must be dispatched from main.' }
+          if ($env:GITHUB_REF -ne 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -notin @('push', 'workflow_dispatch')) { throw 'Batch router must run on main from a release-version push or an explicit manual dispatch.' }
           $modules = @('shell-host', 'ui-bundle', 'core', 'core-assets', 'supervisor', 'cli', 'analysis-worker', 'listener', 'listener-runtime', 'transaction', 'verifier', 'updater', 'hive', 'evals', 'media-voice', 'research', 'remote-a2a', 'ambient', 'computer-use', 'workflow-engine', 'rag-memory', 'tools-workspace', 'tools-exec', 'model-adapters', 'model-router')
           $manual = @($env:MANUAL_MODULES -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
           $manualSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

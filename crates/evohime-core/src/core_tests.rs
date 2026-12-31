@@ -1236,14 +1236,6 @@ mod tests {
         assert_eq!(
             super::classify_tool_verification(
                 "run_script",
-                r#"{"interpreter":"powershell","script":"scripts/pre-push-check.ps1"}"#,
-                &failed,
-            ),
-            (Some(false), None)
-        );
-        assert_eq!(
-            super::classify_tool_verification(
-                "run_script",
                 r#"{"interpreter":"python","script":"scripts/generate.py"}"#,
                 &success,
             ),
