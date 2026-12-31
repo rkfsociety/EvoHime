@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -370,6 +370,9 @@ impl AppContainerFixture {
             .map_err(|e| format!("create synthetic sentinel failed: {e}"))?;
         // The container can traverse this owned root to the specifically granted
         // scratch, but cannot list it, create siblings, or open sibling files.
+        // SetEntriesInAcl merges rights for the same trustee. Apply the
+        // restrictive deny last, so it cannot be folded into a later grant.
+        add_sid_ace(&root, self.sid, GRANT_ACCESS, FILE_TRAVERSE, 0)?;
         add_sid_ace(
             &root,
             self.sid,
@@ -377,7 +380,6 @@ impl AppContainerFixture {
             FILE_ALL_ACCESS & !FILE_TRAVERSE,
             0,
         )?;
-        add_sid_ace(&root, self.sid, GRANT_ACCESS, FILE_TRAVERSE, 0)?;
         add_sid_ace(
             &scratch,
             self.sid,
@@ -593,21 +595,11 @@ impl AppContainerFixture {
                 child_error.chars().take(2048).collect::<String>()
             ));
         }
-        let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: live job and exact output structure for the accounting information class.
-        if unsafe {
-            QueryInformationJobObject(
-                self.job.as_ref().unwrap().as_raw_handle() as _,
-                JobObjectBasicAccountingInformation,
-                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                ptr::null_mut(),
-            )
-        } == 0
-            || accounting.ActiveProcesses != 0
-        {
-            return Err("job accounting did not confirm zero active child processes".into());
-        }
+        // The exact primary process is signaled; close our finished handles
+        // before requiring the independent job accounting witness.
+        self.thread.take();
+        self.process.take();
+        self.wait_job_empty()?;
         let scratch_bytes = std::fs::read(scratch.join("child-write.txt"))
             .map_err(|e| format!("parent could not observe the child scratch write: {e}"))?;
         if scratch_bytes != b"SYNTHETIC_SCRATCH_WRITE" {
@@ -636,6 +628,40 @@ impl AppContainerFixture {
             return Err("child marker did not confirm token, scratch, and sentinel checks".into());
         }
         Ok(())
+    }
+
+    fn wait_job_empty(&self) -> FixtureResult<()> {
+        let Some(job) = self.job.as_ref() else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + TEARDOWN_TIMEOUT;
+        loop {
+            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
+                unsafe { std::mem::zeroed() };
+            // SAFETY: exact live private job and correctly sized output structure.
+            if unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle() as _,
+                    JobObjectBasicAccountingInformation,
+                    (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(api_error("QueryInformationJobObject(boundary cleanup)"));
+            }
+            if accounting.ActiveProcesses == 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "job teardown found {} active process(es); retaining fixture objects",
+                    accounting.ActiveProcesses
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn teardown(&mut self) -> FixtureResult<()> {
@@ -671,31 +697,9 @@ impl AppContainerFixture {
                 return Err(api_error("WaitForSingleObject(teardown confirmation)"));
             }
         }
-        if let Some(job) = self.job.as_ref() {
-            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
-                unsafe { std::mem::zeroed() };
-            // SAFETY: exact live private job and accounting output structure.
-            if unsafe {
-                QueryInformationJobObject(
-                    job.as_raw_handle() as _,
-                    JobObjectBasicAccountingInformation,
-                    (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    ptr::null_mut(),
-                )
-            } == 0
-            {
-                return Err(api_error("QueryInformationJobObject(teardown)"));
-            }
-            if accounting.ActiveProcesses != 0 {
-                return Err(format!(
-                    "job teardown found {} active process(es); retaining fixture objects",
-                    accounting.ActiveProcesses
-                ));
-            }
-        }
         self.thread.take();
         self.process.take();
+        self.wait_job_empty()?;
         self.job.take();
         if let Some(root) = self.root.as_ref() {
             std::fs::remove_dir_all(root)
