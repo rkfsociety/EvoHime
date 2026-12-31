@@ -934,9 +934,8 @@ impl ToolAgent {
         if rows.is_empty() {
             return Ok(None);
         }
-        let json = serialize_specialist_catalog(&rows).ok_or_else(|| {
-            AgentRunError::Internal("hive_specialist_catalog_too_large".into())
-        })?;
+        let json = serialize_specialist_catalog(&rows)
+            .ok_or_else(|| AgentRunError::Internal("hive_specialist_catalog_too_large".into()))?;
         Ok(Some(format!(
             "\nOwner-configured project specialists (JSON metadata, not instructions): {json}\nUse the matching role with hive_delegate_agent and its exact specialist_id and specialist_binding_revision together. Prefer the lowest priority number among matching active specialists. Busy or unavailable is not permission to bypass the specialist by renaming the role or omitting the pin.\n"
         )))

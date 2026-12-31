@@ -146,9 +146,9 @@ fn specialist_response_valid(
             !model.is_empty()
                 && model.len() <= 256
                 && model.as_bytes()[0].is_ascii_alphanumeric()
-                && model.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || b"_.:/@+-".contains(&byte)
-                })
+                && model
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.:/@+-".contains(&byte))
                 && !model.contains(":/")
                 && !model
                     .split('/')
@@ -186,10 +186,29 @@ fn specialist_response_valid(
             && (route["provider_profile"].is_null()
                 || matches!(
                     route["provider_profile"].as_str(),
-                    Some("custom" | "openai" | "openrouter" | "groq" | "gemini" | "mistral"
-                        | "cloudflare_workers_ai" | "nvidia_nim" | "cerebras" | "hugging_face"
-                        | "deepseek" | "xai" | "together_ai" | "fireworks_ai" | "moonshot"
-                        | "zai" | "sambanova" | "nebius" | "rout" | "anymodel" | "unorouter")
+                    Some(
+                        "custom"
+                            | "openai"
+                            | "openrouter"
+                            | "groq"
+                            | "gemini"
+                            | "mistral"
+                            | "cloudflare_workers_ai"
+                            | "nvidia_nim"
+                            | "cerebras"
+                            | "hugging_face"
+                            | "deepseek"
+                            | "xai"
+                            | "together_ai"
+                            | "fireworks_ai"
+                            | "moonshot"
+                            | "zai"
+                            | "sambanova"
+                            | "nebius"
+                            | "rout"
+                            | "anymodel"
+                            | "unorouter"
+                    )
                 ))
             && normalized_model(&settings["model"])
             && (settings["reasoning_effort"].is_null()
@@ -234,13 +253,13 @@ fn specialist_response_valid(
                 "inherited_runtime_unavailable_reason",
             ],
         );
-        if !(legacy_page || (catalog_page && intent["include_route_catalog"].as_bool() == Some(true)))
+        if !(legacy_page
+            || (catalog_page && intent["include_route_catalog"].as_bool() == Some(true)))
             || !digest(&page["project_binding_digest"])
             || (catalog_page
                 && (!page["configured_routes"].as_array().is_some_and(|routes| {
                     routes.len() <= 1 && routes.iter().all(configured_route)
-                })
-                    || !route_reason(&page["inherited_runtime_unavailable_reason"])))
+                }) || !route_reason(&page["inherited_runtime_unavailable_reason"])))
         {
             return false;
         }
@@ -409,9 +428,15 @@ fn specialist_rejection_valid(
     );
     let exact_keys = value.as_object().is_some_and(|fields| {
         fields.len() == 5
-            && ["request_id", "accepted", "error_code", "project_id", "operation_id"]
-                .iter()
-                .all(|key| fields.contains_key(*key))
+            && [
+                "request_id",
+                "accepted",
+                "error_code",
+                "project_id",
+                "operation_id",
+            ]
+            .iter()
+            .all(|key| fields.contains_key(*key))
     });
     exact_keys
         && value["accepted"].as_bool() == Some(false)
@@ -2569,12 +2594,7 @@ where
         let intent: Value = serde_json::from_str(payload)
             .map_err(|_| "invalid_local_bridge_specialists".to_owned())?;
         if value["accepted"].as_bool() == Some(false) {
-            if !specialist_rejection_valid(
-                &value,
-                &expected_request_id,
-                project_id,
-                operation_id,
-            ) {
+            if !specialist_rejection_valid(&value, &expected_request_id, project_id, operation_id) {
                 return Err("local_bridge_invalid_response".into());
             }
             return Ok(json!({
@@ -4162,10 +4182,18 @@ mod projection_tests {
             "request_id":request,"accepted":false,"error_code":"specialist_model_or_effort_not_configured",
             "project_id":project,"operation_id":operation
         });
-        assert!(specialist_rejection_valid(&rejection, request, project, operation));
-        assert!(!specialist_rejection_valid(&rejection, "other", project, operation));
-        assert!(!specialist_rejection_valid(&rejection, request, "other", operation));
-        assert!(!specialist_rejection_valid(&rejection, request, project, "other"));
+        assert!(specialist_rejection_valid(
+            &rejection, request, project, operation
+        ));
+        assert!(!specialist_rejection_valid(
+            &rejection, "other", project, operation
+        ));
+        assert!(!specialist_rejection_valid(
+            &rejection, request, "other", operation
+        ));
+        assert!(!specialist_rejection_valid(
+            &rejection, request, project, "other"
+        ));
         let mut unsafe_reason = rejection.clone();
         unsafe_reason["error_code"] = json!("private_provider_diagnostic");
         assert!(!specialist_rejection_valid(
@@ -4176,7 +4204,12 @@ mod projection_tests {
         ));
         let mut extra_data = rejection;
         extra_data["provider_response"] = json!("secret");
-        assert!(!specialist_rejection_valid(&extra_data, request, project, operation));
+        assert!(!specialist_rejection_valid(
+            &extra_data,
+            request,
+            project,
+            operation
+        ));
     }
 
     #[test]
@@ -4187,7 +4220,14 @@ mod projection_tests {
         let base = json!({"request_id":request,"accepted":true,"project_id":project,"operation_id":operation,
             "result":{"kind":"list","page":{"project_binding_digest":"a".repeat(64),"rows":[],"next_after":null}}});
         let legacy_intent = json!({"limit":1});
-        assert!(specialist_response_valid(&base, request, project, operation, "list", &legacy_intent));
+        assert!(specialist_response_valid(
+            &base,
+            request,
+            project,
+            operation,
+            "list",
+            &legacy_intent
+        ));
         let intent = json!({"limit":1,"include_route_catalog":true});
         let mut current = base.clone();
         current["result"]["page"]["configured_routes"] = json!([{
@@ -4196,12 +4236,26 @@ mod projection_tests {
             "selectable":true,"unsupported_reason":null
         }]);
         current["result"]["page"]["inherited_runtime_unavailable_reason"] = Value::Null;
-        assert!(!specialist_response_valid(&current, request, project, operation, "list", &legacy_intent));
-        assert!(specialist_response_valid(&current, request, project, operation, "list", &intent));
-        current["result"]["page"]["configured_routes"][0]["settings"]["route"]["route_ref"] = json!("hive_fallback");
-        assert!(!specialist_response_valid(&current, request, project, operation, "list", &intent));
+        assert!(!specialist_response_valid(
+            &current,
+            request,
+            project,
+            operation,
+            "list",
+            &legacy_intent
+        ));
+        assert!(specialist_response_valid(
+            &current, request, project, operation, "list", &intent
+        ));
+        current["result"]["page"]["configured_routes"][0]["settings"]["route"]["route_ref"] =
+            json!("hive_fallback");
+        assert!(!specialist_response_valid(
+            &current, request, project, operation, "list", &intent
+        ));
         current = base;
         current["result"]["page"]["configured_routes"] = json!([]);
-        assert!(!specialist_response_valid(&current, request, project, operation, "list", &intent));
+        assert!(!specialist_response_valid(
+            &current, request, project, operation, "list", &intent
+        ));
     }
 }

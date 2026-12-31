@@ -1122,7 +1122,10 @@ pub(crate) fn execute_signed(
     // closed legacy list response and need no new pairing.
     let include_route_catalog = matches!(
         &request,
-        Request::List { include_route_catalog: true, .. }
+        Request::List {
+            include_route_catalog: true,
+            ..
+        }
     );
     // The signed caller authenticates a distinct grant/revision/target/intent
     // domain. Never reuse the native owner's raw payload hash for replay.
@@ -1346,12 +1349,24 @@ mod tests {
             assert!(page.get("configured_routes").is_none());
             assert!(page.get("inherited_runtime_unavailable_reason").is_none());
             let catalog_list = json!({"operation":"list","project_id":project_id,"limit":1,
-                "include_route_catalog":true}).to_string();
-            let catalog_result =
-                execute_signed(db.connection_mut(), &settings, None, &catalog_list, now, &grant_a);
+                "include_route_catalog":true})
+            .to_string();
+            let catalog_result = execute_signed(
+                db.connection_mut(),
+                &settings,
+                None,
+                &catalog_list,
+                now,
+                &grant_a,
+            );
             assert_eq!(catalog_result["accepted"], true);
-            assert_eq!(catalog_result["result"]["page"]["configured_routes"], json!([]));
-            assert!(catalog_result["result"]["page"].get("inherited_runtime_unavailable_reason").is_some());
+            assert_eq!(
+                catalog_result["result"]["page"]["configured_routes"],
+                json!([])
+            );
+            assert!(catalog_result["result"]["page"]
+                .get("inherited_runtime_unavailable_reason")
+                .is_some());
             assert!(page["rows"][0].get("model_policy").is_none());
             assert!(page["rows"][0].get("membership").is_none());
             assert!(!result.to_string().contains("Private instruction fixture"));
@@ -1644,6 +1659,7 @@ mod tests {
 
     #[test]
     fn configured_route_catalog_matches_exact_model_and_effort_without_credentials() {
+        use evohime_hive_contract::project_specialists::{ModelSelection, ReasoningPolicy};
         use evohime_model_gateway::{ModelRouteConfig, ProviderProfileId};
         let settings = HiveSettings {
             hive_provider_profile: Some("rout".into()),
@@ -1664,8 +1680,14 @@ mod tests {
         let configured = configured_routes(&settings, Some(&gateway));
         assert_eq!(configured.len(), 1);
         assert_eq!(configured[0].route.route_ref, "hive");
-        assert_eq!(configured[0].route.provider.as_deref(), Some("openai_compatible"));
-        assert_eq!(configured[0].route.provider_profile.as_deref(), Some("rout"));
+        assert_eq!(
+            configured[0].route.provider.as_deref(),
+            Some("openai_compatible")
+        );
+        assert_eq!(
+            configured[0].route.provider_profile.as_deref(),
+            Some("rout")
+        );
         assert_eq!(configured[0].model, "qwen/qwen4-35b");
         assert_eq!(configured[0].reasoning_effort, None);
         let serialized = serde_json::to_string(&route_choices(configured.clone())).unwrap();
