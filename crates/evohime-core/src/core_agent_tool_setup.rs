@@ -144,6 +144,7 @@ impl ToolAgent {
             routing_approvals: None,
             journal: None,
             selected_model: SelectedModel::default(),
+            selected_codex_model: crate::core_agent::SelectedCodexModel::default(),
             receipt_keys: None,
             extraction_guard: Arc::new(
                 Mutex::new(crate::memory_extraction::ExtractionGuard::new()),
@@ -192,6 +193,15 @@ impl ToolAgent {
     /// Shares the shell's model selection with this agent.
     pub fn with_selected_model(mut self, selected: SelectedModel) -> Self {
         self.selected_model = selected;
+        self
+    }
+
+    /// Shares the shell's live Codex CLI model selection with new tasks.
+    pub fn with_selected_codex_model(
+        mut self,
+        selected: crate::core_agent::SelectedCodexModel,
+    ) -> Self {
+        self.selected_codex_model = selected;
         self
     }
 

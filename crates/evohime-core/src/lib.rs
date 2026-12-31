@@ -361,8 +361,8 @@ mod core_agent;
 pub(crate) use core_agent::*;
 mod sqlite_inspection_tool;
 pub use core_agent::{
-    AgentRunError, ApprovalCoordinator, ModelAgent, RoutingApprovalRegistry, SelectedModel,
-    SharedModelGateway, TaskExecutor, ToolAgent, WorkflowRuntimeState,
+    AgentRunError, ApprovalCoordinator, ModelAgent, RoutingApprovalRegistry, SelectedCodexModel,
+    SelectedModel, SharedModelGateway, TaskExecutor, ToolAgent, WorkflowRuntimeState,
 };
 mod core_coordinator;
 pub use core_coordinator::TaskCoordinator;

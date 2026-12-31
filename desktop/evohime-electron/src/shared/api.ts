@@ -1104,7 +1104,7 @@ export type ChatThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xh
 
 /** Per-chat session settings persisted additively in `chats.json`. */
 export interface ChatSessionSettings {
-  readonly provider?: ProviderKind
+  readonly provider?: ChatProviderMode
   readonly profileId?: ProviderProfileId
   readonly model?: string
   readonly permissionMode?: PermissionMode

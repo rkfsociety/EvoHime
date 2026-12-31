@@ -646,6 +646,7 @@ pub struct IpcBridge {
     /// Shared shutdown signal for automatic and manual provider probes.
     free_access_probe_cancellation: CancellationToken,
     selected_model: SelectedModel,
+    selected_codex_model: crate::core_agent::SelectedCodexModel,
     core_instance_id: String,
     session_epoch: u64,
     review_tasks: Arc<tokio::sync::Mutex<HashMap<String, CancellationToken>>>,

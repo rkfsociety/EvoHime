@@ -129,14 +129,14 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
           ? [{ key: provider, provider, label: LABELS[provider] }]
           : []
     ))
-    const withCodex: readonly ChatProviderOption[] = codex?.installed
+    const withCodex: readonly ChatProviderOption[] = codex?.installed || value === 'codex_cli'
       // Installation and readiness are different states. Keep an installed
       // CLI selectable even after a transient app-server/auth failure; the
       // model picker performs a fresh refresh when this route is selected.
       ? [...apiOptions, { key: 'codex_cli', provider: 'codex_cli', label: LABELS.codex_cli }]
       : apiOptions
     return withCodex
-  }, [codex?.installed, summary])
+  }, [codex?.installed, summary, value])
 
   useEffect(() => {
     if (nativeSelected) return

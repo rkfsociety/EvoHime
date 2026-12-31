@@ -6,7 +6,10 @@ import type { spawn } from 'node:child_process'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { CoreEvent, ShellState } from '../src/shared/api'
+import type { CorePipeClient } from '../src/main/ipc/pipe-client'
 import { CodexService, normalizeModels, resolveCodexExecutableForEnvironment } from '../src/main/codex-service'
+import { applyCodexModelSelection } from '../src/main/codex-model-selection'
 
 const directories: string[] = []
 
@@ -50,6 +53,98 @@ describe('Codex CLI installation', () => {
     expect(calls[0]?.args).toContain('--disable-interactivity')
     expect(status.installing).toBe(false)
     expect(status.error).toContain('Установка Codex CLI не выполнена')
+  })
+})
+
+describe('Codex CLI model selection', () => {
+  it('persists consecutive model selections only after exact Core acknowledgements', async () => {
+    const saved: string[] = []
+    const sent: Array<{ readonly requestId: string; readonly updateProviderConfig: { readonly envJson: Buffer } }> = []
+    const log = vi.fn()
+    const identity = { coreInstanceId: 'core-current', sessionEpoch: 7 }
+    const client = Object.assign(new EventEmitter(), {
+      state: { connection: 'connected' } as ShellState,
+      sessionIdentity: identity,
+      sendConnectedOnly: vi.fn((command: { requestId: string; updateProviderConfig: { envJson: Buffer } }) => {
+        sent.push(command)
+        queueMicrotask(() => client.emit('core-event', {
+          sequenceId: 0,
+          coreInstanceId: identity.coreInstanceId,
+          sessionEpoch: identity.sessionEpoch,
+          taskId: '',
+          eventType: 'provider.config.updated',
+          payload: JSON.stringify({ request_id: command.requestId, applied: true }),
+          executionEvent: null
+        } satisfies CoreEvent))
+        return true
+      })
+    }) as unknown as CorePipeClient
+    const dependencies = {
+      saveModel: (next: string) => { saved.push(next) },
+      client,
+      log
+    }
+
+    await applyCodexModelSelection('gpt-5.5', dependencies)
+    await applyCodexModelSelection('gpt-5.6-sol', dependencies)
+
+    expect(saved).toEqual(['gpt-5.5', 'gpt-5.6-sol'])
+    expect(sent.map(command => JSON.parse(command.updateProviderConfig.envJson.toString('utf8')))).toEqual([
+      { CODEX_MODEL: 'gpt-5.5' },
+      { CODEX_MODEL: 'gpt-5.6-sol' }
+    ])
+    expect(log).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not save when the command is rejected by the IPC queue', async () => {
+    let saved = false
+    const identity = { coreInstanceId: 'core-current', sessionEpoch: 7 }
+    const client = Object.assign(new EventEmitter(), {
+      state: { connection: 'connected' } as ShellState,
+      sessionIdentity: identity,
+      sendConnectedOnly: vi.fn(() => false)
+    }) as unknown as CorePipeClient
+    await expect(applyCodexModelSelection('gpt-5.6-sol', {
+      saveModel: () => { saved = true },
+      client,
+      log: () => undefined
+    })).rejects.toThrow('Команда обновления модели Codex не принята Core.')
+    expect(saved).toBe(false)
+  })
+
+  it('ignores an old-session acknowledgement after an epoch change drains the command', async () => {
+    let saved = false
+    const identity = { coreInstanceId: 'core-current', sessionEpoch: 7 }
+    let client!: CorePipeClient
+    client = Object.assign(new EventEmitter(), {
+      state: { connection: 'connected' } as ShellState,
+      sessionIdentity: identity,
+      sendConnectedOnly: vi.fn((command: { requestId: string }) => {
+        queueMicrotask(() => {
+          identity.sessionEpoch = 8
+          const state = { connection: 'resyncing' } as ShellState
+          Object.assign(client, { state })
+          client.emit('state', state)
+          client.emit('core-event', {
+            sequenceId: 0,
+            coreInstanceId: 'core-current',
+            sessionEpoch: 7,
+            taskId: '',
+            eventType: 'provider.config.updated',
+            payload: JSON.stringify({ request_id: command.requestId, applied: true }),
+            executionEvent: null
+          } satisfies CoreEvent)
+        })
+        return true
+      })
+    }) as unknown as CorePipeClient
+
+    await expect(applyCodexModelSelection('gpt-5.6-sol', {
+      saveModel: () => { saved = true },
+      client,
+      log: () => undefined
+    })).rejects.toThrow('Сессия Core изменилась; подтверждение модели Codex не получено.')
+    expect(saved).toBe(false)
   })
 })
 

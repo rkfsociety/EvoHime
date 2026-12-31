@@ -2458,7 +2458,7 @@ function dispatch(
       const value = asRecord(payload)
       const chatId = asBoundedString(value['chatId'])
       const sessionRecord = asRecord(value['session'])
-      const provider = sessionRecord['provider'] === undefined ? undefined : asProviderKind(sessionRecord['provider'])
+      const provider = sessionRecord['provider'] === 'codex_cli' ? 'codex_cli' : sessionRecord['provider'] === undefined ? undefined : asProviderKind(sessionRecord['provider'])
       const profileId = sessionRecord['profileId'] === undefined ? undefined : asProviderProfileId(sessionRecord['profileId'])
       const model = sessionRecord['model'] === undefined ? undefined : normalizeModel(sessionRecord['model'])
       const permissionMode =

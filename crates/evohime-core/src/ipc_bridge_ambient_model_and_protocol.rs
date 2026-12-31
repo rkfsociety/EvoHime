@@ -912,6 +912,20 @@ impl IpcBridge {
         let Ok(vars) = serde_json::from_slice::<HashMap<String, String>>(env_json) else {
             return serde_json::json!({ "applied": false, "error": "invalid_payload" });
         };
+        // The authenticated shell can update its CLI default without rebuilding
+        // or touching API/Hive configuration. Full API snapshots never change it.
+        if vars.len() == 1 {
+            if let Some(model) = vars.get("CODEX_MODEL") {
+                if model.is_empty()
+                    || model.len() > 128
+                    || model.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return serde_json::json!({ "applied": false, "error": "invalid_codex_model" });
+                }
+                self.selected_codex_model.set(model);
+                return serde_json::json!({ "applied": true });
+            }
+        }
         let mut config = match evohime_model_gateway::ModelGatewayConfig::from_env_map(&vars) {
             Ok(config) => config,
             Err(error) => {
@@ -1479,17 +1493,32 @@ mod tests {
 
         let existing_task_gateway = shared_slot.read().expect("read lock").clone();
         assert_eq!(existing_task_gateway.model_name(), "mock-model");
+        let dedicated = serde_json::to_vec(&serde_json::json!({"CODEX_MODEL": "gpt-5.6-sol"}))
+            .expect("serialize Codex selection");
+        assert_eq!(
+            bridge.apply_live_provider_config(&dedicated).await["applied"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            shared_slot.read().expect("read lock").model_name(),
+            "mock-model"
+        );
 
         let env_map = serde_json::json!({
             "MODEL_PROVIDER": "openai_compatible",
             "OPENAI_API_KEY": "sk-new-live-key",
             "OPENAI_BASE_URL": "https://api.example.com/v1",
             "OPENAI_MODEL": "gpt-4o-mini",
+            "CODEX_MODEL": "stale-codex-model",
             "MODEL_PROVIDER_MODEL_RATE_LIMITS_JSON": r#"{"*":{"enabled":true,"rpm":15,"daily_token_quota":10000,"reset_schedule_enabled":true,"reset_time_minutes":120,"reset_utc_offset_hours":2}}"#
         });
         let payload = serde_json::to_vec(&env_map).expect("serialize env map");
         let outcome = bridge.apply_live_provider_config(&payload).await;
         assert_eq!(outcome["applied"], serde_json::json!(true));
+        assert_eq!(
+            bridge.selected_codex_model.get().as_deref(),
+            Some("gpt-5.6-sol")
+        );
 
         let next_task_gateway = shared_slot.read().expect("read lock").clone();
         assert_eq!(next_task_gateway.model_name(), "gpt-4o-mini");
@@ -1505,6 +1534,34 @@ mod tests {
         assert_eq!(
             bridge.current_model_config().map(|cfg| cfg.model),
             Some("gpt-4o-mini".to_string())
+        );
+
+        let invalid = serde_json::json!({
+            "MODEL_PROVIDER": "mock",
+            "CODEX_MODEL": "gpt-5.6-luna"
+        });
+        let invalid_payload = serde_json::to_vec(&invalid).expect("serialize invalid config");
+        assert_eq!(
+            bridge.apply_live_provider_config(&invalid_payload).await["applied"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            bridge.selected_codex_model.get().as_deref(),
+            Some("gpt-5.6-sol")
+        );
+
+        let mut api_only = env_map;
+        if let Some(object) = api_only.as_object_mut() {
+            object.remove("CODEX_MODEL");
+        }
+        let api_only_payload = serde_json::to_vec(&api_only).expect("serialize API-only config");
+        assert_eq!(
+            bridge.apply_live_provider_config(&api_only_payload).await["applied"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            bridge.selected_codex_model.get().as_deref(),
+            Some("gpt-5.6-sol")
         );
     }
 

@@ -578,7 +578,7 @@ export function TaskTimeline({
         ? chatProfileId
         : (patch.profileId ?? null)
       const nextSession: ChatSessionSettings = {
-        ...(provider !== 'codex_cli' ? { provider } : {}),
+        provider,
         ...(provider === 'openai_compatible' && profileId ? { profileId } : {}),
         ...(chatModel.length > 0 ? { model: chatModel } : {}),
         ...(workspace !== null && chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
@@ -618,7 +618,9 @@ export function TaskTimeline({
       setProviderMode(next)
       setChatProfileId(profileId)
       window.localStorage.setItem(CHAT_PROVIDER_STORAGE_KEY, chatProviderOptionKey(next, profileId))
-      const stored = window.localStorage.getItem(chatModelStorageKey(next, profileId))
+      const stored = next === 'codex_cli'
+        ? null
+        : window.localStorage.getItem(chatModelStorageKey(next, profileId))
       const profileModel = next === 'openai_compatible'
         ? (profileId ? providerSummary?.compatibleProfiles?.[profileId]?.model : undefined)
           ?? providerSummary?.profiles?.openai_compatible?.model
@@ -638,9 +640,7 @@ export function TaskTimeline({
           if (outcome.ok) applyProviderSummary(outcome.value.summary)
         })
       }
-      if (next !== 'codex_cli') {
-        persistChatSession({ provider: next, model: remembered, ...(profileId ? { profileId } : {}) })
-      }
+      persistChatSession({ provider: next, model: remembered, ...(profileId ? { profileId } : {}) })
     },
     [api, applyProviderSummary, persistChatSession, routeConfigured, providerSummary?.compatibleProfiles, providerSummary?.profiles]
   )
@@ -648,16 +648,12 @@ export function TaskTimeline({
   const handleChatModelChange = useCallback(
     (nextModel: string) => {
       setChatModel(nextModel)
-      if (nextModel.length > 0) {
+      if (nextModel.length > 0 && providerMode !== 'codex_cli') {
         window.localStorage.setItem(chatModelStorageKey(providerMode, chatProfileId), nextModel)
-        if (api) {
-          if (providerMode === 'codex_cli') {
-            void api.invoke('codex.selectModel', { model: nextModel })
-          } else if (routeConfigured(providerMode, chatProfileId)) {
-            // Core persists the selection for its active route. A route still
-            // waiting for a key has no active counterpart there.
-            void api.invoke('core.selectModel', { model: nextModel })
-          }
+        if (api && routeConfigured(providerMode, chatProfileId)) {
+          // Core persists the selection for its active route. A route still
+          // waiting for a key has no active counterpart there.
+          void api.invoke('core.selectModel', { model: nextModel })
         }
       }
       persistChatSession({ model: nextModel })
@@ -1601,7 +1597,7 @@ export function TaskTimeline({
       targetScope = JSON.stringify([workspace, targetChatId])
       let initialChat = created.value
       const initialSession: ChatSessionSettings = {
-        ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+        provider: providerMode,
         ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
         ...(chatModel.length > 0 ? { model: chatModel } : {}),
         ...(workspace !== null && chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),

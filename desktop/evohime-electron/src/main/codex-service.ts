@@ -41,6 +41,7 @@ export class CodexService {
   private readonly pending = new Map<number, PendingRequest>()
   private status: CodexStatus
   private selectedModel: string
+  private modelSelectionQueue: Promise<void> = Promise.resolve()
   private readonly run: CommandRunner
   private readonly launchLogin: CodexLoginLauncher
   private readonly environment: NodeJS.ProcessEnv
@@ -161,7 +162,13 @@ export class CodexService {
     return this.status
   }
 
-  async selectModel(model: string): Promise<CodexStatus> {
+  selectModel(model: string): Promise<CodexStatus> {
+    const selection = this.modelSelectionQueue.then(() => this.applyModelSelection(model))
+    this.modelSelectionQueue = selection.then(() => undefined, () => undefined)
+    return selection
+  }
+
+  private async applyModelSelection(model: string): Promise<CodexStatus> {
     const normalized = model.trim()
     if (!normalized || normalized.length > 128 || /[\s\0]/.test(normalized)) {
       throw new Error('Некорректная модель Codex.')
@@ -170,9 +177,9 @@ export class CodexService {
     if (!current.models.some((item) => item.id === normalized || item.model === normalized)) {
       throw new Error('Эта модель не опубликована локальным Codex.')
     }
+    await this.onModelSelected?.(normalized)
     this.selectedModel = normalized
     writeSelectedModel(this.filePath, normalized)
-    await this.onModelSelected?.(normalized)
     this.status = { ...current, selectedModel: normalized }
     this.log('info', 'shell.codex_model_selected', {})
     return this.status

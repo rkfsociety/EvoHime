@@ -837,6 +837,75 @@ impl SelectedModel {
     }
 }
 
+/// The Codex CLI model selected by the shell for upcoming Codex tasks.
+#[derive(Clone, Default)]
+pub struct SelectedCodexModel(Arc<std::sync::RwLock<Option<Arc<str>>>>);
+
+impl SelectedCodexModel {
+    /// Selects a Codex CLI model; blank input clears the selection.
+    pub fn set(&self, model: &str) {
+        if let Ok(mut current) = self.0.write() {
+            *current = (!model.trim().is_empty()).then(|| Arc::<str>::from(model.trim()));
+        }
+    }
+
+    /// Returns the currently selected Codex CLI model, if any.
+    pub fn get(&self) -> Option<Arc<str>> {
+        self.0.read().ok().and_then(|value| value.clone())
+    }
+}
+
+pub(crate) fn codex_model_for_task(
+    session_binding: Option<&crate::core_protocol::SessionBinding>,
+    selected: &SelectedCodexModel,
+) -> Option<Arc<str>> {
+    session_binding
+        .and_then(|binding| binding.model.as_deref())
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(Arc::<str>::from)
+        .or_else(|| selected.get())
+}
+
+#[cfg(test)]
+mod codex_model_binding_tests {
+    use super::{codex_model_for_task, SelectedCodexModel};
+    use crate::core_protocol::SessionBinding;
+
+    #[test]
+    fn each_chat_keeps_its_codex_model_across_global_changes() {
+        let selected = SelectedCodexModel::default();
+        selected.set("global-default");
+        let chat_a = SessionBinding {
+            model: Some("chat-a-model".into()),
+            ..Default::default()
+        };
+        let chat_b = SessionBinding {
+            model: Some("chat-b-model".into()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            codex_model_for_task(Some(&chat_a), &selected).as_deref(),
+            Some("chat-a-model")
+        );
+        assert_eq!(
+            codex_model_for_task(Some(&chat_b), &selected).as_deref(),
+            Some("chat-b-model")
+        );
+
+        selected.set("new-global-default");
+        assert_eq!(
+            codex_model_for_task(Some(&chat_a), &selected).as_deref(),
+            Some("chat-a-model")
+        );
+        assert_eq!(
+            codex_model_for_task(None, &selected).as_deref(),
+            Some("new-global-default")
+        );
+    }
+}
+
 /// Executes an explicitly selected coding task through the user's authenticated
 /// Codex CLI. The Core owns the workspace boundary and task lifecycle; the CLI
 /// is only a bounded child process and never becomes an API provider.
@@ -844,6 +913,7 @@ pub(crate) async fn run_codex_cli(
     task_id: String,
     prompt: String,
     workspace_root: PathBuf,
+    selected_model: Option<Arc<str>>,
     cancellation: CancellationToken,
     events: EventSink,
 ) -> Result<String, AgentRunError> {
@@ -853,7 +923,7 @@ pub(crate) async fn run_codex_cli(
             "codex_cli: prompt exceeds 128 KiB".into(),
         ));
     }
-    let model = std::env::var("CODEX_MODEL").unwrap_or_default();
+    let model = selected_model.unwrap_or_default();
     if model.trim().is_empty() {
         return Err(AgentRunError::Internal(
             "codex_cli: no selected model".into(),
@@ -1213,6 +1283,7 @@ pub struct ToolAgent {
     routing_approvals: Option<RoutingApprovalRegistry>,
     journal: Option<EventJournal>,
     selected_model: SelectedModel,
+    selected_codex_model: SelectedCodexModel,
     receipt_keys: Option<Arc<ReceiptKeyManager>>,
     /// Per-workspace rate limit, token budget and circuit breaker for memory
     /// extraction. Shared across turns because the limits are hourly.
@@ -1546,6 +1617,7 @@ impl ToolAgent {
             routing_approvals: self.routing_approvals.clone(),
             journal: self.journal.clone(),
             selected_model: self.selected_model.clone(),
+            selected_codex_model: self.selected_codex_model.clone(),
             receipt_keys: self.receipt_keys.clone(),
             extraction_guard: Arc::clone(&self.extraction_guard),
             extraction_lease: Arc::clone(&self.extraction_lease),
@@ -1699,6 +1771,7 @@ impl TaskExecutor for ToolAgent {
                 task_id,
                 prompt,
                 workspace_root,
+                self.selected_codex_model.get(),
                 cancellation,
                 events,
             ));
@@ -1750,10 +1823,13 @@ impl TaskExecutor for ToolAgent {
         }
         if context.preferred_route_hint.as_deref() == Some("codex_cli") {
             let prompt = conversation_prompt_for_cli(&context.history, &prompt);
+            let selected_model =
+                codex_model_for_task(context.session_binding.as_ref(), &self.selected_codex_model);
             return Box::pin(run_codex_cli(
                 task_id,
                 prompt,
                 workspace_root,
+                selected_model,
                 cancellation,
                 events,
             ));

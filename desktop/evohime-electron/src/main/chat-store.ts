@@ -11,11 +11,11 @@ import {
   type AutomationChatMode,
   type ChatIsolationMode,
   type ChatMessage,
+  type ChatProviderMode,
   type ChatRecord,
   type ChatSessionSettings,
   type ChatSummary,
   type PermissionMode,
-  type ProviderKind,
   type ProviderProfileId,
   type WorkbenchPresentation
 } from '@shared/api'
@@ -1410,8 +1410,8 @@ function parseSessionSettings(value: unknown): ChatSessionSettings | undefined {
   if (typeof value !== 'object' || value === null) return undefined
   const record = value as Record<string, unknown>
   const provider =
-    typeof record['provider'] === 'string' && (PROVIDER_KINDS as readonly string[]).includes(record['provider'])
-      ? (record['provider'] as ProviderKind)
+    typeof record['provider'] === 'string' && (record['provider'] === 'codex_cli' || (PROVIDER_KINDS as readonly string[]).includes(record['provider']))
+      ? (record['provider'] as ChatProviderMode)
       : undefined
   const profileId =
     provider === 'openai_compatible' &&

@@ -181,6 +181,23 @@ describe('shared provider state', () => {
     })
   })
 
+  it('preserves an explicitly selected Codex route while status is unavailable and never substitutes LiteRouter', async () => {
+    current = summary(true)
+    const changes: ChatProviderMode[] = []
+    render(
+      <ProviderStateProvider>
+        <ChatProviderPicker perChat connection="connected" value="codex_cli"
+          onChange={(next) => changes.push(next)} />
+      </ProviderStateProvider>
+    )
+
+    const picker = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
+    await waitFor(() => expect(picker.querySelector('option[value="codex_cli"]')).toBeTruthy())
+    expect((picker as HTMLSelectElement).value).toBe('codex_cli')
+    expect(changes).toEqual([])
+    expect(calls.some(call => call.command === 'provider.select')).toBe(false)
+  })
+
   it('offers only routes that can actually run a task', async () => {
     current = summary(false)
     render(

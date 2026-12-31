@@ -495,6 +495,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // One selection shared by the agent and the IPC bridge: the shell changes
     // it, the next request picks it up without a Core restart.
     let selected_model = evohime_core::SelectedModel::default();
+    let selected_codex_model = evohime_core::SelectedCodexModel::default();
+    selected_codex_model.set(&std::env::var("CODEX_MODEL").unwrap_or_default());
     // Один реестр проактивности на процесс: производитель предложений внутри
     // агента и мост, отвечающий на клик, обязаны считать один и тот же
     // потолок. Координатор подключается ниже — он рождается позже агента.
@@ -529,7 +531,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .with_proactivity(proactivity.clone())
                 .with_workflow_runtime_state(workflow_state.clone())
                 .with_module_registry(module_registry.clone())
-                .with_selected_model(selected_model.clone()),
+                .with_selected_model(selected_model.clone())
+                .with_selected_codex_model(selected_codex_model.clone()),
             ) as std::sync::Arc<dyn evohime_core::TaskExecutor>
         });
     #[cfg(windows)]
@@ -673,6 +676,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         gateway_config,
     )
     .with_selected_model(selected_model)
+    .with_selected_codex_model(selected_codex_model)
     .with_analysis_kernels(analysis_kernels)
     .with_external_observation_proxy(observation_proxy)
     .with_proactivity(proactivity)

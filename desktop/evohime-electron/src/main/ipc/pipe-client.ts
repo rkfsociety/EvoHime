@@ -227,6 +227,11 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     }
   }
 
+  /** Identity of the authenticated Core session currently owning commands. */
+  get sessionIdentity(): { readonly coreInstanceId: string; readonly sessionEpoch: number } {
+    return { coreInstanceId: this.coreInstanceId, sessionEpoch: this.sessionEpoch }
+  }
+
   /** Per-socket authenticated generation for correlated owner lease replies. */
   get ownerSessionGeneration(): string {
     return this.authenticated && this.connection === 'connected' && this.ownerSocketGeneration > 0

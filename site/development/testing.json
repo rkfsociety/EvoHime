@@ -2,6 +2,26 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-codex-model-1412-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.1412",
+      "model": null,
+      "provider": "Codex CLI",
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "errors": 1
+      },
+      "source": "docs/audit-codex-model-1412-2026-12-31.md",
+      "note": {
+        "ru": "Обычный чат завершился ошибкой; диагностика подтвердила три запроса перезапуска Core и двенадцать потерянных команд. Исправление требует CI и повторной проверки.",
+        "en": "An ordinary chat failed; diagnostics confirmed three Core restart requests and twelve dropped commands. The correction requires CI and a subsequent live test."
+      }
+    },
+    {
       "id": "windows-cli-status-1411-2026-12-31",
       "date": "2026-12-31",
       "platform": "Windows",

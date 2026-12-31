@@ -422,6 +422,15 @@ impl IpcBridge {
         self
     }
 
+    /// Shares the shell's Codex CLI model selection with upcoming tasks.
+    pub fn with_selected_codex_model(
+        mut self,
+        selected: crate::core_agent::SelectedCodexModel,
+    ) -> Self {
+        self.selected_codex_model = selected;
+        self
+    }
+
     /// Shares the process-wide [`crate::core_agent::SharedModelGateway`] slot
     /// so live provider configuration updates apply to newly started tasks
     /// without interrupting in-flight work.

@@ -86,6 +86,7 @@ function sessionMatches(lease:Lease,chat:ChatRecord,summary:ProviderSummary,code
   }
   if(lease.route_hint!=='cloud'&&lease.route_hint!=='local')return false
   const provider=session?.provider??summary.provider
+  if(provider==='codex_cli')return false
   if(lease.provider!==provider)return false
   const profile=provider==='openai_compatible'?(session?.profileId??summary.profileId):null
   if((lease.profile_id??null)!==(profile??null))return false

@@ -14,6 +14,7 @@ import { LocalAssistantUiSnapshot, OWNER_SNAPSHOT_REPLY } from './local-assistan
 import { LocalAssistantChatLifecycle, OWNER_CHAT_LIFECYCLE_REPLY } from './local-assistant-chat-lifecycle'
 import { materializeDelegatedChatReceipt } from './delegated-chat-receipt'
 import { CodexService } from './codex-service'
+import { applyCodexModelSelection } from './codex-model-selection'
 import { JsonlLogger } from './diagnostics/logger'
 import { guardDiagnosticStdio } from './diagnostics/stdio-guard'
 import { diagnosticDeviceId } from './diagnostics/device-id'
@@ -196,8 +197,12 @@ if (process.argv.includes('--evohime-browser-backend')) {
       decrypt: (value) => safeStorage.decryptString(value)
     })
     codex = new CodexService(CodexService.defaultPath(dataDirectory()), log, async (model) => {
-      providers?.saveCodexModel(model)
-      await restartCore()
+      if (!client) throw new Error('Core не подключён; модель Codex не сохранена.')
+      await applyCodexModelSelection(model, {
+        saveModel: (selectedModel) => providers?.saveCodexModel(selectedModel),
+        client,
+        log
+      })
     })
 
     // The client is created before the supervisor exists: it re-reads the launch

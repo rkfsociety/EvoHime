@@ -729,3 +729,19 @@ describe('chat store', () => {
     expect(await store.saveWorkbenchPresentation(first.id, { activeTab: 'secret', splitRatio: -1, collapsed: false })).toEqual({ activeTab: 'tasks', splitRatio: 0.2, collapsed: false })
   })
 })
+
+
+describe('local Codex chat preferences', () => {
+  it('retains separate providers and models when ordinary chats are reopened', async () => {
+    const path = storePath()
+    const store = newStore(path)
+    const first = await store.create(null)
+    const second = await store.create(null)
+    if (!first || !second) throw new Error('chat creation failed')
+    await store.saveSessionSettings(first.id, { provider: 'codex_cli', model: 'chat-a-model' })
+    await store.saveSessionSettings(second.id, { provider: 'literouter', model: 'chat-b-model' })
+    const reopened = newStore(path)
+    expect((await reopened.open(first.id))?.session).toEqual({ provider: 'codex_cli', model: 'chat-a-model' })
+    expect((await reopened.open(second.id))?.session).toEqual({ provider: 'literouter', model: 'chat-b-model' })
+  })
+})

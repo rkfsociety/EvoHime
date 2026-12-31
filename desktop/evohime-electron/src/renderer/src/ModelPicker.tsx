@@ -101,6 +101,7 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
   const [current, setCurrent] = useState('')
   const [codexModels, setCodexModels] = useState<readonly CodexModel[]>([])
   const [codexRateLimits, setCodexRateLimits] = useState<readonly CodexRateLimit[]>([])
+  const [codexDefaultModel, setCodexDefaultModel] = useState('')
   const [hideConfirmedUnsupported, setHideConfirmedUnsupported] = useState(false)
   const [manualModel, setManualModel] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -117,6 +118,8 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
   const catalogAnswered = useRef(false)
   const onModelChangeRef = useRef(onModelChange)
   onModelChangeRef.current = onModelChange
+  const onSelectChatModelRef = useRef(onSelectChatModel)
+  onSelectChatModelRef.current = onSelectChatModel
   const selectedModelRef = useRef(selectedModel)
   selectedModelRef.current = selectedModel
   const chatScoped = onSelectChatModel !== undefined
@@ -128,6 +131,7 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
     setCurrent(chatScoped ? (selectedModelRef.current ?? '') : '')
     setCodexModels([])
     setCodexRateLimits([])
+    setCodexDefaultModel('')
     setHideConfirmedUnsupported(false)
     setManualModel('')
     setError(null)
@@ -211,6 +215,7 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
       if (outcome.ok) {
         setCodexModels(outcome.value.models)
         setCodexRateLimits(outcome.value.rateLimits)
+        setCodexDefaultModel(outcome.value.selectedModel)
         if (!chatScoped) {
           setCurrent(outcome.value.selectedModel)
           if (outcome.value.selectedModel.length > 0) onModelChangeRef.current?.(outcome.value.selectedModel)
@@ -219,6 +224,14 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
       }
     })
   }, [api, connected, provider])
+
+  useEffect(() => {
+    if (!chatScoped || provider !== 'codex_cli') return
+    const selected = selectedModel?.trim() ?? ''
+    const next = selected || codexDefaultModel
+    setCurrent(next)
+    if (!selected && next) onSelectChatModelRef.current?.(next)
+  }, [chatScoped, codexDefaultModel, provider, selectedModel])
 
   const catalog = useMemo(() => latest(events, 'model.catalog'), [events])
   const config = useMemo(() => latest(events, 'model.config'), [events])
@@ -325,7 +338,7 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
       setCurrent(model)
       setError(null)
       setSelectionError(null)
-      if (onSelectChatModel && provider !== 'codex_cli') {
+      if (onSelectChatModel) {
         onSelectChatModel(model)
         onModelChangeRef.current?.(model)
         return
@@ -390,12 +403,13 @@ function ActiveModelPicker({ connection, events, provider = 'literouter', profil
   // default, which need not even exist in this tier. Commit to what is shown.
   useEffect(() => {
     const available = visibleModels.map((model) => model.value)
-    if (!configLoaded || disabled || autoSelectionBlocked.current || available.length === 0) return
+    if (!configLoaded || disabled || autoSelectionBlocked.current || available.length === 0
+      || (chatScoped && provider === 'codex_cli')) return
     if (chatScoped && selectedModel !== undefined && selectedModel.length > 0) return
     if (current !== '' && catalogModels.some((model) => model.value === current)) return
     const first = available[0]
     if (first !== undefined) void select(first)
-  }, [catalogModels, chatScoped, configLoaded, current, disabled, select, selectedModel, visibleModels])
+  }, [catalogModels, chatScoped, configLoaded, current, disabled, provider, select, selectedModel, visibleModels])
 
   const discoveryUnsupported = catalogStatus?.state === 'discovery_unsupported'
   const retryingCatalog = error !== null
