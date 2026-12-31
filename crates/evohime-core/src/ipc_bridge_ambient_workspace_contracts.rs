@@ -14,6 +14,10 @@ fn local_assistant_bridge_response_event(operation: &str) -> &'static str {
         | "local_bridge.owner_task_ack"
         | "local_bridge.owner_queue_poll"
         | "local_bridge.owner_queue_ack"
+        | "local_bridge.owner_native_hello_v2"
+        | "local_bridge.owner_native_cancel_v2"
+        | "local_bridge.owner_native_prepare_v2"
+        | "local_bridge.owner_native_commit_v2"
         | "local_bridge.owner_queue_resume" => "local_assistant_owner_task.result",
         "local_bridge.owner_project_create_poll"
         | "local_bridge.owner_project_create_commit"
@@ -1355,6 +1359,17 @@ mod handoff_auth_tests {
             assert_eq!(
                 local_assistant_bridge_response_event(operation),
                 "local_assistant_owner_project_create.result"
+            );
+        }
+        for operation in [
+            "local_bridge.owner_native_hello_v2",
+            "local_bridge.owner_native_prepare_v2",
+            "local_bridge.owner_native_commit_v2",
+            "local_bridge.owner_native_cancel_v2",
+        ] {
+            assert_eq!(
+                local_assistant_bridge_response_event(operation),
+                "local_assistant_owner_task.result"
             );
         }
         assert_eq!(

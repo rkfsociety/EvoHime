@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
@@ -50,6 +50,7 @@ type RepairOperation = 'diagnose' | 'commit' | 'push'
 
 export class RepairService {
   private current: RepairStatus
+  private currentStatusKnown: boolean
   private operation: RepairOperation | null = null
   private interruptedDiagnosisTaskId: string | null = null
   private inspectingTaskId: string | null = null
@@ -57,7 +58,9 @@ export class RepairService {
   private readonly failureKeys = new Set<string>()
 
   constructor(private readonly options: RepairServiceOptions) {
-    const { failureKeys, failurePatterns, interruptedDiagnosisTaskId, ...status } = readStatus(options.filePath)
+    const loaded = readStatus(options.filePath)
+    const { failureKeys, failurePatterns, interruptedDiagnosisTaskId, statusKnown: _statusKnown, ...status } = loaded
+    this.currentStatusKnown = loaded.statusKnown
     this.current = status
     if (status.phase === 'failed' && interruptedDiagnosisTaskId && interruptedDiagnosisTaskId === status.taskId) {
       this.interruptedDiagnosisTaskId = interruptedDiagnosisTaskId
@@ -117,6 +120,10 @@ export class RepairService {
 
   get status(): RepairStatus {
     return this.current
+  }
+
+  get statusKnown(): boolean {
+    return this.currentStatusKnown
   }
 
   observe(event: CoreEvent, isLive = true, recentEvents?: readonly CoreEvent[]): void {
@@ -380,6 +387,7 @@ export class RepairService {
   }
 
   private set(patch: Partial<RepairStatus>): RepairStatus {
+    this.currentStatusKnown = true
     const updatedAtMs = Date.now()
     const next = { ...this.current, ...patch, updatedAtMs }
     const phaseChanged = patch.phase !== undefined && patch.phase !== this.current.phase
@@ -422,12 +430,22 @@ function emptyStatus(): RepairStatus {
   return { phase: 'idle', repairId: null, workspacePath: null, baseCommit: null, branch: null, taskId: null, errorCount: 0, repeatedPatterns: 0, summary: 'Ошибок для repair-run пока нет.', diffStat: '', tests: [], commit: null, ciState: 'unknown', error: null, updatedAtMs: 0, provider: null, model: null, evidence: [] }
 }
 
-function readStatus(filePath: string): StoredRepairStatus {
+type ReadRepairStatus = StoredRepairStatus & { readonly statusKnown: boolean }
+
+function readStatus(filePath: string): ReadRepairStatus {
+  if (!existsSync(filePath)) return { ...emptyStatus(), statusKnown: true }
   try {
-    const value = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<StoredRepairStatus>
-    return { ...emptyStatus(), ...value }
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...emptyStatus(), statusKnown: false }
+    const value = raw as Partial<StoredRepairStatus>
+    const phases: readonly RepairPhase[] = ['idle', 'available', 'preparing', 'diagnosing', 'ready_to_commit', 'committing', 'ready_to_push', 'pushing', 'waiting_ci', 'ready_to_update', 'failed', 'cancelled']
+    const statusKnown = typeof value.phase === 'string' && phases.includes(value.phase as RepairPhase)
+      && typeof value.updatedAtMs === 'number' && Number.isFinite(value.updatedAtMs)
+      && typeof value.errorCount === 'number' && Number.isSafeInteger(value.errorCount) && value.errorCount >= 0
+      && value.repairId !== undefined && value.taskId !== undefined
+    return { ...emptyStatus(), ...value, statusKnown }
   } catch {
-    return emptyStatus()
+    return { ...emptyStatus(), statusKnown: false }
   }
 }
 

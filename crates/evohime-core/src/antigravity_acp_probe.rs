@@ -10,8 +10,11 @@ const VERIFIED_FLAT_MODEL: &str = "gemini-4-carbon-medium";
 #[cfg(any(windows, test))]
 const VERIFIED_BASE_MODEL: &str = "gemini-4-carbon";
 const VERIFIED_THOUGHT: &str = "medium";
-#[cfg(any(windows, test))]
-const VERIFIED_CLI_VERSION: &str = "1.6.5";
+// 1.6.7 is a catalog-qualified candidate. ACP must still confirm the
+// exact model, thought level and mode after owner consent.
+pub(crate) fn supported_native_cli_version(version: &str) -> bool {
+    matches!(version, "1.6.5" | "1.6.7")
+}
 
 // Only the exact mapping observed in ACP v1 on agy 1.6.5. The flat catalog
 // does not prove ACP selection: after consent the real transport must still
@@ -22,6 +25,7 @@ pub(crate) fn exact_native_mapping(flat: &str, effort: Option<&str>) -> bool {
 
 // Internal evidence, never a launch permit or public renderer response.
 pub(crate) struct NativePreflightEvidence {
+    pub(crate) cli_version: String,
     pub(crate) executable_path: String,
     pub(crate) executable_sha256: String,
     pub(crate) executable_volume: u32,
@@ -36,6 +40,7 @@ pub(crate) struct NativePreflightEvidence {
 }
 #[cfg(any(windows, test))]
 fn native_mapping_digest(
+    cli_version: &str,
     executable_sha256: &str,
     catalog_digest: &str,
     effort: Option<&str>,
@@ -43,8 +48,8 @@ fn native_mapping_digest(
     // Includes effective native effort even when Eva's separate preference is
     // Auto/None. No suffix splitting and no claim of ACP success pre-consent.
     let bytes = serde_json::to_vec(&(
-        "EvoHime.agy.v1.observed_mapping",
-        VERIFIED_CLI_VERSION,
+        "EvoHime.agy.v2.catalog_candidate",
+        cli_version,
         1_u32,
         executable_sha256,
         catalog_digest,
@@ -247,19 +252,24 @@ mod tests {
         ] {
             assert!(!exact_native_mapping(flat, effort));
         }
-        let a = native_mapping_digest(&"a".repeat(64), &"b".repeat(64), None);
+        let a = native_mapping_digest("1.6.5", &"a".repeat(64), &"b".repeat(64), None);
         assert_ne!(
             a,
-            native_mapping_digest(&"c".repeat(64), &"b".repeat(64), None)
+            native_mapping_digest("1.6.5", &"c".repeat(64), &"b".repeat(64), None)
         );
         assert_ne!(
             a,
-            native_mapping_digest(&"a".repeat(64), &"b".repeat(64), Some("medium"))
+            native_mapping_digest("1.6.5", &"a".repeat(64), &"b".repeat(64), Some("medium"))
         );
         assert_ne!(
             a,
-            native_mapping_digest(&"a".repeat(64), &"c".repeat(64), None)
+            native_mapping_digest("1.6.5", &"a".repeat(64), &"c".repeat(64), None)
         );
+        assert_ne!(
+            a,
+            native_mapping_digest("1.6.7", &"a".repeat(64), &"b".repeat(64), None)
+        );
+        assert!(!supported_native_cli_version("1.6.8"));
     }
 
     #[test]

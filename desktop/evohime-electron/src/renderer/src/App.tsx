@@ -21,6 +21,7 @@ import { SidebarAccount } from './SidebarAccount'
 import { SidebarResizeHandle, useSidebarWidth } from './SidebarResizeHandle'
 import { FileReferencePreview } from './FileReferencePreview'
 import { TaskTimeline } from './TaskTimeline'
+import { rendererHasUnsafeWork } from '@shared/auto-apply-idle'
 import { ActivityIndicator } from './ActivityObservationPanel'
 import { ContextIndicator } from './ContextIndicator'
 import { ChatUtilityDock, type ChatDockPanel } from './ChatUtilityDock'
@@ -438,8 +439,26 @@ function AppContent(): React.JSX.Element {
   const [accessNavigationBlocked, setAccessNavigationBlocked] = useState<boolean | null>(null)
   const [updateNavigationBlocked, setUpdateNavigationBlocked] = useState<boolean | null>(null)
   const [composerNavigation, setComposerNavigation] = useState<{ chatId: string | null; workspace: string | null; safe: boolean } | null>(null)
-  const composerSafe = composerNavigation !== null && composerNavigation.chatId === chatId
-    && composerNavigation.workspace === workspace && composerNavigation.safe
+  const [composerDraftBusy, setComposerDraftBusy] = useState(false)
+  const [hiveChatComposerBusy, setHiveChatComposerBusy] = useState<boolean | null>(null)
+  const onComposerSafetyChange = useCallback((safety: { readonly chatId: string | null; readonly workspace: string | null; readonly safe: boolean; readonly draftBusy: boolean }) => {
+    setComposerNavigation(safety)
+    setComposerDraftBusy(safety.draftBusy)
+  }, [])
+  const composerNavigationMatches = composerNavigation !== null && composerNavigation.chatId === chatId
+    && composerNavigation.workspace === workspace
+  const composerSafe = composerNavigationMatches && composerNavigation.safe
+  const rendererWorkBusy = rendererHasUnsafeWork({
+    view,
+    passivePanelOpen: dockPanel !== null,
+    composerSafe: composerNavigationMatches ? composerNavigation?.safe ?? null : null,
+    hiddenDraftBusy: composerDraftBusy,
+    hiveComposerBusy: hiveChatComposerBusy,
+    pendingApprovals: state?.connection === 'connected' && Array.isArray(state.activeTaskIds) ? pendingApprovals : null,
+    settingsOpen,
+    reportRequestOpen: reportRequest !== null
+  })
+  useEffect(() => { api?.setAutoApplyWorkState?.(rendererWorkBusy) }, [api, rendererWorkBusy])
   const uiViewSnapshot: UiViewSnapshot = {
     view, chatId, workspace, auxPanel, settingsOpen, settingsTab: presentedSettingsTab ?? 'unpresented', composerSafe,
     protectedState: state?.connection !== 'connected' || !everConnected || pendingApprovals > 0
@@ -769,7 +788,7 @@ function AppContent(): React.JSX.Element {
                     workspace={workspace}
                     chatId={chatId}
                     onContextSelection={setContextSelection}
-                    onUiNavigationSafetyChange={setComposerNavigation}
+                    onUiNavigationSafetyChange={onComposerSafetyChange}
                     onReportError={(taskId) => {
                       if (!chatId) return
                       setReportRequest({ chatId, taskId, nonce: ++reportNonce.current })
@@ -910,6 +929,7 @@ function AppContent(): React.JSX.Element {
                     onChatRequestHandled={() => setHiveChatRequested(false)}
                     onChatOpened={() => setChatRevision((value) => value + 1)}
                     onChatTouched={() => setChatRevision((value) => value + 1)}
+                    onComposerBusyChange={setHiveChatComposerBusy}
                     resolvedApprovalIds={resolvedApprovalIds}
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
                   />

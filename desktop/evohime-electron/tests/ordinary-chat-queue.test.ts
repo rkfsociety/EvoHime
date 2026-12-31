@@ -44,7 +44,7 @@ it('requires native consent to pin exactly the pilot route, scope order, identit
     project_id:'shell-project-'+'a'.repeat(64),project_version:1,identity_digest:'b'.repeat(64),
     provider:null,profile_id:null,model:'gemini-4-carbon-medium',permission_mode:'allow',isolation_mode:'SharedWorkspace',
     reasoning_effort:'medium',route_hint:'antigravity_native',workspace_selection_version:null,lease,lease_expires_at_ms:now+1000}
-  const scope={schema_version:1,task_id:native.task_id,chat_id:native.chat_id,client_message_id:native.client_message_id,
+  const scope={schema_version:2,task_id:native.task_id,chat_id:native.chat_id,chat_revision:'a'.repeat(64),chat_sequence:1,cli_version:'1.6.7',client_message_id:native.client_message_id,
     project_id:native.project_id,project_version:native.project_version,identity_digest:native.identity_digest,
     prompt_digest:native.prompt_digest,intent_digest:'c'.repeat(64),executable_path:'C:\\Tools\\agy.exe',
     executable_sha256:'d'.repeat(64),executable_volume:1,executable_index:'2',
@@ -52,12 +52,12 @@ it('requires native consent to pin exactly the pilot route, scope order, identit
     flat_model:native.model,base_model:'gemini-4-carbon',thought_level:'medium',selected_effort:'medium',
     mapping_digest:'e'.repeat(64),native_mode:'default',authority:'ambient_windows_user'}
   const digestOf=(item:unknown)=>createHash('sha256').update(JSON.stringify(item),'utf8').digest('hex')
-  const x={...native,native_scope:scope,native_scope_digest:digestOf(scope)}
+  const x={...native,native_scope:scope,native_scope_digest:digestOf(scope),native_confirmation_id:lease}
   expect(parseOrdinaryQueueLease(x,now)).toEqual(x)
   for(const changed of [{provider:'literouter'},{profile_id:'openrouter'},{reasoning_effort:'high'},{route_hint:'hive'},
-    {permission_mode:'deny'},{native_scope_digest:'f'.repeat(64)},{lease_expires_at_ms:now}])
+    {permission_mode:'deny'},{native_confirmation_id:undefined},{native_confirmation_id:'invalid'},{native_scope_digest:'f'.repeat(64)},{lease_expires_at_ms:now}])
     expect(parseOrdinaryQueueLease({...x,...changed},now)).toBeNull()
-  for(const changed of [{chat_id:lease},{canonical_cwd:'C:\\other'},{thought_level:'high'},{base_model:'gemini-4-neon'}]) {
+  for(const changed of [{chat_id:lease},{canonical_cwd:'C:\\other'},{thought_level:'high'},{base_model:'gemini-4-neon'},{cli_version:'1.6.8'},{schema_version:1},{chat_sequence:-1}]) {
     const changedScope={...scope,...changed}
     // Path is independently attested by membership; an altered path without the
     // original digest fails here; even rehashed non-pilot mapping is rejected.

@@ -913,6 +913,33 @@ fn validate_payload(authoritative: &[u8], renderer: &[u8]) -> Result<(), Convers
     Ok(())
 }
 
+/// Registers an owner-confirmed conversation without creating a message or event.
+/// Existing registrations must belong to the same workspace.
+pub fn register_conversation_in_transaction(
+    tx: &Transaction<'_>,
+    conversation_id: &str,
+    workspace_id: &str,
+    timestamp_ms: i64,
+) -> Result<i64, ConversationStoreError> {
+    validate_id(conversation_id)?;
+    validate_id(workspace_id)?;
+    ensure_conversation(tx, conversation_id, workspace_id, timestamp_ms)?;
+    let (_, sequence) =
+        conversation_head(tx, conversation_id)?.ok_or(ConversationStoreError::InvalidInput)?;
+    Ok(sequence)
+}
+
+/// Reads the workspace and latest allocated event sequence for a registered chat.
+pub fn conversation_head(
+    connection: &Connection,
+    conversation_id: &str,
+) -> Result<Option<(String, i64)>, ConversationStoreError> {
+    Ok(connection.query_row(
+        "SELECT workspace_id,next_sequence FROM conversation_log_metadata WHERE conversation_id=?1",
+        [conversation_id], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?)
+}
+
 fn ensure_conversation(
     connection: &Connection,
     conversation_id: &str,

@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "auto-update-stage-1409-2026-12-31",
+      "date": "2026-12-31",
+      "platform": "Windows",
+      "version": "0.0.1408",
+      "model": null,
+      "provider": null,
+      "component": "updater",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-auto-update-1409-2026-12-31.md",
+      "note": {
+        "ru": "Совместимый релиз 1409 автоматически обнаружен и подготовлен без ручной команды. Применение ждало системного простоя; автоматическая установка ещё не подтверждена.",
+        "en": "Compatible release 1409 was discovered and staged automatically without a manual command. Apply waited for system idle; unattended installation remains unconfirmed."
+      }
+    },
+    {
       "id": "mcp-hive-drain-core1045-2026-12-31",
       "date": "2026-12-31",
       "platform": "Windows",

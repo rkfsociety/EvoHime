@@ -63,6 +63,7 @@ interface HiveDashboardProps extends Pick<Props, 'connection' | 'events' | 'reso
   }
   readonly onChatOpened?: (chatId: string) => void
   readonly onChatTouched?: () => void
+  readonly onComposerBusyChange?: (busy: boolean) => void
   readonly openChatRequested?: boolean
   readonly onChatRequestHandled?: () => void
   /** Read-only presentation context for the shell header, distinct from chat workspace. */
@@ -2806,6 +2807,7 @@ export function HiveDashboard({
   events,
   onChatOpened,
   onChatTouched,
+  onComposerBusyChange,
   openChatRequested = false,
   onChatRequestHandled,
   onProjectSelected,
@@ -2930,6 +2932,8 @@ export function HiveDashboard({
   const [chatDraft, setChatDraft] = useState('')
   const [sendingMessage, setSendingMessage] = useState(false)
   const [pendingTaskIds, setPendingTaskIds] = useState<ReadonlySet<string>>(() => new Set())
+  const hiveChatComposerBusy = chatDraft.length > 0 || sendingMessage || pendingTaskIds.size > 0 || hiveSettingsOpen
+  useEffect(() => { onComposerBusyChange?.(hiveChatComposerBusy) }, [hiveChatComposerBusy, onComposerBusyChange])
   const [typingWatchdogExpiredTaskIds, setTypingWatchdogExpiredTaskIds] = useState<ReadonlySet<string>>(() => new Set())
   const [localPrompts, setLocalPrompts] = useState<readonly HiveUserPrompt[]>([])
   const [historyPrompts, setHistoryPrompts] = useState<readonly HiveUserPrompt[]>([])

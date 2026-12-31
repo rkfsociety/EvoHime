@@ -256,6 +256,11 @@ function privateSeed(value: unknown): DisposableOrdinarySeed | null {
     || !positive(x.createdMs) || typeof x.archived!=='boolean') return null
   return {...value, createdMs:x.createdMs, archived:x.archived}
 }
+/** Fingerprint the complete persisted chat state while the mutation lock is held. */
+export function nativeChatRevision(chat: ChatRecord): string {
+  return createHash('sha256').update(JSON.stringify(chat), 'utf8').digest('hex')
+}
+
 /** Parsing a forgiving legacy ChatRecord must not turn malformed extra turns
  * or metadata into a supposedly untouched seed after a restart. */
 function signedChatDigest(chat:ChatRecord):string {
@@ -715,25 +720,34 @@ export class ChatStore {
 
   /** Owner FIFO submission stores the same message identity before native enqueue.
    * Keep the chat mutation lock until the exact durable queue receipt is known. */
-  async withQueuedOrdinaryMessage<T>(seed: DelegatedChatSeed & {nativeExecution?:'antigravity_native_v1'}, acknowledge: () => Promise<{value:T; rejected:boolean}>): Promise<T | null> {
+  async withQueuedOrdinaryMessage<T>(seed: DelegatedChatSeed & {nativeExecution?:'antigravity_native_v1'}, acknowledge: (chat:ChatRecord, isCurrent:()=>Promise<boolean>) => Promise<{value:T; rejected:boolean}>): Promise<T | null> {
     const {chatId,taskId,clientMessageId,prompt}=seed
     const text=prompt.trim().slice(0,MAX_PROMPT_CHARS)
     if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(chatId)||!text||!taskId||!clientMessageId||ownerOrdinaryChatIds(chatId,taskId,clientMessageId).length>0)return null
     return this.mutate(async()=>{
       const current=(await this.read()).chats
       const chat=current.find(item=>item.id===chatId)
-      if(!chat||chat.archived||chat.automationRunId||!samePath(chat.workspacePath,seed.workspacePath))return null
+      if(!chat||chat.archived||chat.automationRunId||(seed.nativeExecution&&chat.automationScheduleId)||!samePath(chat.workspacePath,seed.workspacePath))return null
       const message=chat.messages.find(item=>item.taskId===taskId||item.clientMessageId===clientMessageId)
       if(message&&(message.taskId!==taskId||message.clientMessageId!==clientMessageId||message.prompt!==text||message.nativeExecution!==seed.nativeExecution))return null
       if(current.some(item=>item.id!==chatId&&(item.taskIds.includes(taskId)||item.messages.some(m=>m.clientMessageId===clientMessageId))))return null
+      let savedChat=chat
       if(!message){
         if(chat.messages.length>=MAX_MESSAGES_PER_CHAT)return null // never evict a pending message
         const atMs=this.now()
         const next:ChatRecord={...chat,title:chat.messages.length===0?titleFromPrompt(text):chat.title,
           updatedMs:atMs,taskIds:[...chat.taskIds,taskId],messages:[...chat.messages,{taskId,clientMessageId,prompt:text,atMs,...(seed.nativeExecution?{nativeExecution:seed.nativeExecution}:{})}]}
         await this.write({chats:current.map(item=>item.id===chatId?next:item)})
+        savedChat=next
       }
-      const result=await acknowledge()
+      const revision=seed.nativeExecution?nativeChatRevision(savedChat):null
+      const isCurrent=async()=>{
+        const matches=(await this.read()).chats.filter(item=>item.id===chatId)
+        const currentChat=matches[0]
+        return revision!==null&&matches.length===1&&!!currentChat&&!currentChat.archived&&!currentChat.automationRunId&&!currentChat.automationScheduleId
+          &&samePath(currentChat.workspacePath,seed.workspacePath)&&nativeChatRevision(currentChat)===revision
+      }
+      const result=await acknowledge(savedChat,isCurrent)
       if(result.rejected&&!message)await this.write({chats:current})
       return result.value
     })

@@ -10,11 +10,14 @@ const MAX_PENDING_CHAT: i64 = 16;
 const MAX_PENDING_TOTAL: i64 = 128;
 const MAX_INTENT_BYTES: usize = 512 * 1024;
 
-// Native authority is deliberately a separate owner lane. The scope row may
-// only be staged by a future trusted Core native-preflight producer, never
-// from renderer data or generic StartTask. A receipt is consumed exactly once
-// in the FIFO transaction, before native launch; it is not an Eva Full grant.
-const NATIVE_FIFO_AVAILABLE: bool = false;
+// Native authority is a separate owner lane. Only Core preflight and the
+// verified owner commit can stage a scope. Generic StartTask cannot do so.
+// The dispatch receipt is consumed in the FIFO transaction, before launch.
+// V2 is reachable only through the verified owner admission operations below.
+// It never grants authority to generic StartTask or the V1 protocol.
+pub(crate) fn native_owner_v2_available() -> bool {
+    cfg!(windows)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +25,9 @@ pub(crate) struct NativeScope {
     pub(crate) schema_version: u32,
     pub(crate) task_id: String,
     pub(crate) chat_id: String,
+    pub(crate) chat_revision: String,
+    pub(crate) chat_sequence: i64,
+    pub(crate) cli_version: String,
     pub(crate) client_message_id: String,
     pub(crate) project_id: String,
     pub(crate) project_version: i64,
@@ -110,6 +116,480 @@ fn native_scope_schema(db: &Connection) -> Result<(), &'static str> {
        process_generation TEXT, acp_session TEXT, rpc_id INTEGER, terminal_code TEXT
     );"))
 }
+
+/// V2 preparation is private to the authenticated owner Shell. It does not
+/// enqueue or authorize a process. The commit consumes this exact snapshot.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativePrepareV2 {
+    peer_token: String,
+    pub(crate) chat_id: String,
+    pub(crate) chat_revision: String,
+    pub(crate) task_id: String,
+    pub(crate) client_message_id: String,
+    pub(crate) workspace_path: String,
+    pub(crate) project_id: String,
+    pub(crate) project_version: i64,
+    pub(crate) identity_digest: String,
+    pub(crate) prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeCommitV2 {
+    prepare_id: String,
+    scope_digest: String,
+    confirmation_id: String,
+    chat_revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NativeCancelV2 {
+    prepare_id: String,
+    scope_digest: String,
+}
+
+const NATIVE_V2_TTL_MS: i64 = 120_000;
+
+fn native_v2_schema(db: &Connection) -> Result<(), &'static str> {
+    native_scope_schema(db)?;
+    err(db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ordinary_native_admission_v2 (
+      prepare_id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE,
+      owner_session TEXT NOT NULL, generation TEXT NOT NULL, expires_at INTEGER NOT NULL,
+      turn_json BLOB NOT NULL, scope_json BLOB NOT NULL, scope_digest TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('prepared','consumed','cancelled')),
+      confirmation_id TEXT UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS ordinary_native_peer_v2 (
+      owner_session TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL,
+      peer_token TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL
+    );",
+    ))
+}
+
+fn native_chat_head_matches(
+    db: &Connection,
+    turn: &Turn,
+    scope: &NativeScope,
+    queued: bool,
+) -> Result<bool, &'static str> {
+    let workspace = crate::task_memory::project_scope_id(&turn.workspace_path);
+    let head = audit::conversation_head(db, &turn.conversation_id).map_err(|_| "storage_failed")?;
+    let expected = scope
+        .chat_sequence
+        .checked_add(if queued { 1 } else { 0 })
+        .ok_or("storage_failed")?;
+    if head
+        .as_ref()
+        .is_none_or(|(id, sequence)| id != &workspace || *sequence != expected)
+    {
+        return Ok(false);
+    }
+    if queued {
+        return err(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_log_events WHERE conversation_id=?1
+              AND sequence=?2 AND kind='task_queued' AND task_id=?3)",
+            params![turn.conversation_id, expected, turn.task_id],
+            |r| r.get(0),
+        ));
+    }
+    Ok(true)
+}
+
+fn native_v2_current(
+    db: &Connection,
+    task: &str,
+    session: &str,
+    confirmation: Option<&str>,
+    digest: &str,
+) -> Result<bool, &'static str> {
+    err(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ordinary_native_admission_v2
+         WHERE task_id=?1 AND owner_session=?2 AND generation=?3 AND state='consumed'
+         AND expires_at>?4 AND (?5 IS NULL OR confirmation_id=?5)
+         AND (?6='' OR scope_digest=?6))",
+        params![
+            task,
+            session,
+            generation(),
+            current_time(),
+            confirmation,
+            digest
+        ],
+        |r| r.get(0),
+    ))
+}
+
+/// Negotiate only with the live verified Main connection. Tokens are scoped to
+/// this Core generation and cannot be used by another client or as consent.
+pub(crate) async fn native_hello_v2(
+    journal: &crate::EventJournal,
+    session: &str,
+) -> Result<serde_json::Value, &'static str> {
+    if !native_owner_v2_available() || !journal.owner_shell_is_live(session) {
+        return Err("permission_denied");
+    }
+    let db = journal.database().lock().await;
+    native_v2_schema(db.connection())?;
+    let tx = err(Transaction::new_unchecked(
+        db.connection(),
+        TransactionBehavior::Immediate,
+    ))?;
+    let now = current_time();
+    let existing: Option<(String, i64)> = err(tx
+        .query_row(
+            "SELECT peer_token,expires_at FROM ordinary_native_peer_v2
+         WHERE owner_session=?1 AND generation=?2 AND expires_at>?3",
+            params![session, generation(), now],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional())?;
+    let (token, expires) = match existing {
+        Some(peer) => peer,
+        None => {
+            let token = uuid::Uuid::new_v4().to_string();
+            let expires = now.saturating_add(300_000);
+            err(tx.execute(
+              "INSERT INTO ordinary_native_peer_v2(owner_session,generation,peer_token,expires_at)
+               VALUES(?1,?2,?3,?4) ON CONFLICT(owner_session) DO UPDATE SET
+               generation=excluded.generation,peer_token=excluded.peer_token,expires_at=excluded.expires_at",
+              params![session,generation(),token,expires]
+            ))?;
+            (token, expires)
+        }
+    };
+    if !journal.owner_shell_is_live(session) {
+        return Err("permission_denied");
+    }
+    err(tx.commit())?;
+    Ok(serde_json::json!({"schema_version":2,"peer_token":token,"expires_at_ms":expires}))
+}
+
+fn native_peer_expiry(db: &Connection, session: &str, token: &str) -> Result<i64, &'static str> {
+    if !ordinary_chat_id(token) {
+        return Err("permission_denied");
+    }
+    err(db
+        .query_row(
+            "SELECT expires_at FROM ordinary_native_peer_v2 WHERE owner_session=?1
+       AND generation=?2 AND peer_token=?3 AND expires_at>?4",
+            params![session, generation(), token, current_time()],
+            |r| r.get(0),
+        )
+        .optional())?
+    .ok_or("permission_denied")
+}
+
+pub(crate) async fn native_prepare_v2(
+    journal: &crate::EventJournal,
+    session: &str,
+    input: NativePrepareV2,
+) -> Result<serde_json::Value, &'static str> {
+    if !native_owner_v2_available()
+        || !journal.owner_shell_is_live(session)
+        || !ordinary_chat_id(&input.chat_id)
+        || !ordinary_chat_id(&input.task_id)
+        || !ordinary_chat_id(&input.client_message_id)
+        || input.workspace_path.is_empty()
+        || input.workspace_path.len() > 4096
+        || input.project_version < 1
+        || input.prompt.is_empty()
+        || input.prompt.trim() != input.prompt
+        || input.prompt.len() > 8192
+        || input.prompt.contains('\0')
+        || input.chat_revision.len() != 64
+        || !input
+            .chat_revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || input.project_id
+            != format!(
+                "shell-project-{}",
+                crate::task_memory::project_scope_id(&input.workspace_path)
+            )
+    {
+        return Err("invalid_request");
+    }
+    let (turn, peer_expires) = {
+        let db = journal.database().lock().await;
+        native_v2_schema(db.connection())?;
+        let peer_expires = native_peer_expiry(db.connection(), session, &input.peer_token)?;
+        let record = db
+            .get_project(&input.project_id)
+            .map_err(|_| "storage_failed")?
+            .ok_or("project_not_available")?;
+        let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+            .map_err(|_| "project_not_available")?;
+        let turn = Turn {
+            conversation_id: input.chat_id,
+            task_id: input.task_id,
+            client_message_id: input.client_message_id,
+            prompt: input.prompt,
+            workspace_path: input.workspace_path,
+            canonical_workspace: identity.canonical_workspace,
+            project_id: input.project_id,
+            project_version: input.project_version,
+            identity_digest: input.identity_digest,
+            preferred_route_hint: Some("antigravity_native".into()),
+            goal_id: None,
+            workspace_selection_version: None,
+            signed_authority: None,
+            session_binding: Some(crate::SessionBinding {
+                provider: None,
+                profile_id: None,
+                model: Some("gemini-4-carbon-medium".into()),
+                permission_mode: Some(evohime_permissions::PermissionMode::Allow),
+                isolation_mode: crate::IsolationMode::SharedWorkspace,
+                reasoning_effort: evohime_model_gateway::ReasoningEffort::from_str_opt("medium"),
+                pinned_workspace: None,
+            }),
+        };
+        if !same_project(&db, &turn) {
+            return Err("project_not_available");
+        }
+        (turn, peer_expires)
+    };
+    // Metadata only. The executable and directory identities are checked again
+    // by the native process owner immediately before launch.
+    let (flat, effort) = native_selection(&turn)?;
+    let evidence = crate::antigravity_acp_probe::native_preflight(
+        &turn.canonical_workspace,
+        &flat,
+        effort.as_deref(),
+    )
+    .await
+    .map_err(|_| "native_preflight_unavailable")?;
+    let expires = current_time()
+        .saturating_add(NATIVE_V2_TTL_MS)
+        .min(peer_expires);
+    let db = journal.database().lock().await;
+    persist_native_preparation(
+        &db,
+        &turn,
+        evidence,
+        &input.chat_revision,
+        session,
+        expires,
+        || journal.owner_shell_is_live(session),
+    )
+}
+
+// Shared by the real prepare path and storage regression tests. No process is
+// launched here. Registration and preparation commit together.
+fn persist_native_preparation(
+    db: &LocalDatabase,
+    turn: &Turn,
+    evidence: crate::antigravity_acp_probe::NativePreflightEvidence,
+    revision: &str,
+    session: &str,
+    expires: i64,
+    live: impl Fn() -> bool,
+) -> Result<serde_json::Value, &'static str> {
+    if !live() || !same_project(db, turn) || expires <= current_time() {
+        return Err("native_consent_changed");
+    }
+    let turn_bytes = serde_json::to_vec(turn).map_err(|_| "storage_failed")?;
+    let prepare_id = uuid::Uuid::new_v4().to_string();
+    native_v2_schema(db.connection())?;
+    err(schema(db.connection()))?;
+    let tx = err(Transaction::new_unchecked(
+        db.connection(),
+        TransactionBehavior::Immediate,
+    ))?;
+    let workspace = crate::task_memory::project_scope_id(&turn.workspace_path);
+    // Register new chats with the canonical storage ownership check.
+    let sequence = audit::register_conversation_in_transaction(
+        &tx,
+        &turn.conversation_id,
+        &workspace,
+        current_time(),
+    )
+    .map_err(|_| "native_chat_changed")?;
+    let scope = native_scope_from_preflight(turn, evidence, revision, sequence)?;
+    let scope_bytes = serde_json::to_vec(&scope).map_err(|_| "storage_failed")?;
+    let scope_digest = crate::sha256_hex(&scope_bytes);
+    // Consumed rows remain as durable replay fences across restarts.
+    err(tx.execute(
+        "DELETE FROM ordinary_native_admission_v2 WHERE state='prepared' AND expires_at<=?1",
+        [current_time()],
+    ))?;
+    let count: i64 = err(tx.query_row(
+        "SELECT COUNT(*) FROM ordinary_native_admission_v2 WHERE state='prepared'",
+        [],
+        |r| r.get(0),
+    ))?;
+    if count >= 32 {
+        return Err("native_preflight_busy");
+    }
+    let inserted = err(tx.execute(
+      "INSERT OR IGNORE INTO ordinary_native_admission_v2
+       (prepare_id,task_id,owner_session,generation,expires_at,turn_json,scope_json,scope_digest,state)
+       SELECT ?1,?2,?3,?4,?5,?6,?7,?8,'prepared'
+       WHERE NOT EXISTS(SELECT 1 FROM ordinary_chat_turn_queue WHERE task_id=?2)",
+      params![prepare_id,turn.task_id,session,generation(),expires,turn_bytes,scope_bytes,scope_digest]
+    ))?;
+    if inserted != 1 {
+        return Err("native_consent_changed");
+    }
+    if !live() || expires <= current_time() {
+        return Err("native_consent_changed");
+    }
+    err(tx.commit())?;
+    Ok(
+        serde_json::json!({"prepare_id":prepare_id,"scope":scope,"scope_digest":scope_digest,"expires_at_ms":expires}),
+    )
+}
+
+pub(crate) async fn native_cancel_v2(
+    journal: &crate::EventJournal,
+    session: &str,
+    input: NativeCancelV2,
+) -> Result<serde_json::Value, &'static str> {
+    if !journal.owner_shell_is_live(session) {
+        return Err("permission_denied");
+    }
+    let db = journal.database().lock().await;
+    cancel_native_preparation(&db, session, input)?;
+    Ok(serde_json::json!({"state":"cancelled"}))
+}
+
+fn cancel_native_preparation(
+    db: &LocalDatabase,
+    session: &str,
+    input: NativeCancelV2,
+) -> Result<(), &'static str> {
+    if !ordinary_chat_id(&input.prepare_id) || input.scope_digest.len() != 64 {
+        return Err("invalid_request");
+    }
+    native_v2_schema(db.connection())?;
+    let changed = err(db.connection().execute(
+      "UPDATE ordinary_native_admission_v2 SET state='cancelled',turn_json=X''
+       WHERE prepare_id=?1 AND owner_session=?2 AND generation=?3 AND scope_digest=?4 AND state='prepared'",
+      params![input.prepare_id,session,generation(),input.scope_digest]
+    ))?;
+    if changed != 1 {
+        return Err("native_consent_changed");
+    }
+    Ok(())
+}
+
+pub(crate) async fn native_commit_v2(
+    journal: &crate::EventJournal,
+    coordinator: &crate::TaskCoordinator,
+    session: &str,
+    input: NativeCommitV2,
+) -> Result<serde_json::Value, &'static str> {
+    if !native_owner_v2_available() || !journal.owner_shell_is_live(session) {
+        return Err("permission_denied");
+    }
+    let db = journal.database().lock().await;
+    let (result, sequence) =
+        native_commit_transaction(&db, session, input, || journal.owner_shell_is_live(session))?;
+    if let Some(sequence) = sequence {
+        coordinator.notify_journalled(sequence);
+    }
+    Ok(result)
+}
+
+// The production commit and tests share this exact CAS and FIFO transaction.
+fn native_commit_transaction(
+    db: &LocalDatabase,
+    session: &str,
+    input: NativeCommitV2,
+    live: impl Fn() -> bool,
+) -> Result<(serde_json::Value, Option<u64>), &'static str> {
+    if !live()
+        || !ordinary_chat_id(&input.prepare_id)
+        || !ordinary_chat_id(&input.confirmation_id)
+        || input.scope_digest.len() != 64
+        || input.chat_revision.len() != 64
+    {
+        return Err("permission_denied");
+    }
+    native_v2_schema(db.connection())?;
+    err(schema(db.connection()))?;
+    let tx = err(Transaction::new_unchecked(
+        db.connection(),
+        TransactionBehavior::Immediate,
+    ))?;
+    let row: Option<(Vec<u8>, Vec<u8>)> = err(tx
+        .query_row(
+            "SELECT turn_json,scope_json FROM ordinary_native_admission_v2
+       WHERE prepare_id=?1 AND owner_session=?2 AND generation=?3 AND scope_digest=?4
+       AND state='prepared' AND expires_at>?5",
+            params![
+                input.prepare_id,
+                session,
+                generation(),
+                input.scope_digest,
+                current_time()
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional())?;
+    let (turn_bytes, scope_bytes) = row.ok_or("native_consent_changed")?;
+    let turn: Turn = serde_json::from_slice(&turn_bytes).map_err(|_| "storage_failed")?;
+    let scope: NativeScope = serde_json::from_slice(&scope_bytes).map_err(|_| "storage_failed")?;
+    if crate::sha256_hex(&scope_bytes) != input.scope_digest
+        || scope.task_id != turn.task_id
+        || scope.intent_digest != crate::sha256_hex(&turn_bytes)
+        || scope.prompt_digest != crate::sha256_hex(turn.prompt.as_bytes())
+        || scope.schema_version != 2
+        || scope.chat_revision != input.chat_revision
+        || !same_project(db, &turn)
+        || !native_chat_head_matches(&tx, &turn, &scope, false)?
+        || native_selection(&turn).is_err()
+    {
+        return Err("native_consent_changed");
+    }
+    // CAS, FIFO insertion, and scope insertion share one transaction.
+    let changed = err(tx.execute(
+        "UPDATE ordinary_native_admission_v2 SET state='consumed',confirmation_id=?1,turn_json=X''
+       WHERE prepare_id=?2 AND owner_session=?3 AND generation=?4 AND scope_digest=?5
+       AND state='prepared' AND expires_at>?6
+       AND EXISTS(SELECT 1 FROM conversation_log_metadata m WHERE m.conversation_id=?7
+          AND m.workspace_id=?8 AND m.next_sequence=?9)",
+        params![
+            input.confirmation_id,
+            input.prepare_id,
+            session,
+            generation(),
+            input.scope_digest,
+            current_time(),
+            turn.conversation_id,
+            crate::task_memory::project_scope_id(&turn.workspace_path),
+            scope.chat_sequence
+        ],
+    ))?;
+    if changed != 1 {
+        return Err("native_consent_changed");
+    }
+    let admission = enqueue_inner(&tx, &turn, generation())?;
+    if admission.state != "queued" || admission.sequence.is_none() {
+        return Err("queue_conflict");
+    }
+    let inserted = err(tx.execute(
+        "INSERT INTO ordinary_native_scope(task_id,scope_json,scope_digest,intent_digest,state)
+       VALUES(?1,?2,?3,?4,'prepared')",
+        params![
+            turn.task_id,
+            scope_bytes,
+            input.scope_digest,
+            scope.intent_digest
+        ],
+    ))?;
+    if inserted != 1 || !live() {
+        return Err("native_consent_changed");
+    }
+    err(tx.commit())?;
+    Ok((
+        serde_json::json!({"state":"queued","task_id":turn.task_id}),
+        admission.sequence,
+    ))
+}
+
 fn native_selection(turn: &Turn) -> Result<(String, Option<String>), &'static str> {
     let binding = turn
         .session_binding
@@ -140,9 +620,17 @@ fn native_selection(turn: &Turn) -> Result<(String, Option<String>), &'static st
 fn native_scope_from_preflight(
     turn: &Turn,
     evidence: crate::antigravity_acp_probe::NativePreflightEvidence,
+    chat_revision: &str,
+    chat_sequence: i64,
 ) -> Result<NativeScope, &'static str> {
     let (flat, effort) = native_selection(turn)?;
-    if evidence.canonical_cwd != turn.canonical_workspace
+    if !crate::antigravity_acp_probe::supported_native_cli_version(&evidence.cli_version)
+        || chat_revision.len() != 64
+        || !chat_revision
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || chat_sequence < 0
+        || evidence.canonical_cwd != turn.canonical_workspace
         || evidence.flat_model != flat
         || evidence.base_model != "gemini-4-carbon"
         || evidence.thought_level != "medium"
@@ -162,9 +650,12 @@ fn native_scope_from_preflight(
         return Err("native_scope_changed");
     }
     Ok(NativeScope {
-        schema_version: 1,
+        schema_version: 2,
         task_id: turn.task_id.clone(),
         chat_id: turn.conversation_id.clone(),
+        chat_revision: chat_revision.to_owned(),
+        chat_sequence,
+        cli_version: evidence.cli_version,
         client_message_id: turn.client_message_id.clone(),
         project_id: turn.project_id.clone(),
         project_version: turn.project_version,
@@ -251,7 +742,10 @@ fn native_scope(db: &Connection, turn: &Turn) -> Result<(NativeScope, String), &
             && v.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
-    if scope.schema_version != 1
+    if scope.schema_version != 2
+        || !digest_ok(&scope.chat_revision)
+        || scope.chat_sequence < 0
+        || !crate::antigravity_acp_probe::supported_native_cli_version(&scope.cli_version)
         || scope.task_id != turn.task_id
         || scope.chat_id != turn.conversation_id
         || scope.client_message_id != turn.client_message_id
@@ -309,7 +803,16 @@ fn consume_native_confirmation(
     confirmation: &NativeConsent,
 ) -> Result<NativeDispatchTicket, &'static str> {
     let (scope, hash) = native_scope(tx, turn)?;
-    if confirmation.scope_digest != hash || !ordinary_chat_id(&confirmation.confirmation_id) {
+    if confirmation.scope_digest != hash
+        || !ordinary_chat_id(&confirmation.confirmation_id)
+        || !native_v2_current(
+            tx,
+            &turn.task_id,
+            session,
+            Some(&confirmation.confirmation_id),
+            &hash,
+        )?
+    {
         return Err("native_consent_changed");
     }
     // Must run in the same IMMEDIATE transaction which claims the exact
@@ -329,12 +832,6 @@ fn consume_native_confirmation(
         confirmation_id: confirmation.confirmation_id.clone(),
     })
 }
-// Until the actual sealed permit producer and effect owner are wired, this
-// private adapter refuses before a receipt is consumed or generic dispatch.
-pub(crate) fn native_dispatch_available() -> bool {
-    cfg!(windows) && NATIVE_FIFO_AVAILABLE
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Turn {
     pub conversation_id: String,
@@ -456,6 +953,17 @@ fn enqueue(
     Ok(result)
 }
 pub(crate) fn enqueue_in_transaction(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    owner_generation: &str,
+) -> Result<Admission, &'static str> {
+    if native_route(turn) {
+        return Err("native_owner_admission_required");
+    }
+    enqueue_inner(tx, turn, owner_generation)
+}
+
+fn enqueue_inner(
     tx: &Transaction<'_>,
     turn: &Turn,
     owner_generation: &str,
@@ -776,6 +1284,9 @@ pub(crate) async fn owner_poll(
     let (terminal, candidates) = {
         let db = journal.database().lock().await;
         err(schema(db.connection()))?;
+        if supports_native {
+            native_v2_schema(db.connection())?;
+        }
         for turn in pending_turns(db.connection(),"SELECT intent_json FROM ordinary_chat_turn_queue WHERE state='queued' AND generation<>?1 ORDER BY ordinal LIMIT 64",[generation()])?{
             pause(db.connection(),coordinator,&turn,"core_restarted")?;
         }
@@ -804,6 +1315,18 @@ pub(crate) async fn owner_poll(
     for turn in candidates {
         if native_route(&turn) && (!supports_native || !journal.owner_shell_is_live(session)) {
             continue;
+        }
+        if native_route(&turn) {
+            let db = journal.database().lock().await;
+            if !native_v2_current(db.connection(), &turn.task_id, session, None, "")? {
+                pause(
+                    db.connection(),
+                    coordinator,
+                    &turn,
+                    "native_consent_expired",
+                )?;
+                continue;
+            }
         }
         if turn.signed_authority.is_some() && !supports_signed {
             continue;
@@ -872,10 +1395,21 @@ pub(crate) async fn owner_poll(
         // Native metadata is obtained only in the authenticated live owner
         // lane, outside the DB lock. Capability remains false until the durable
         // native effect adapter exists; no speculative session/new or prompt.
-        let native_preflight = if native_route(&turn) && native_dispatch_available() {
+        let native_preflight = if native_route(&turn) && native_owner_v2_available() {
             if !journal.owner_shell_is_live(session) {
                 return Err("permission_denied");
             }
+            let (scope, _) = {
+                let db = journal.database().lock().await;
+                let (scope, digest) = native_scope(db.connection(), &turn)?;
+                if !native_chat_head_matches(db.connection(), &turn, &scope, true)?
+                    || !native_v2_current(db.connection(), &turn.task_id, session, None, &digest)?
+                {
+                    pause(db.connection(), coordinator, &turn, "native_chat_changed")?;
+                    continue;
+                }
+                (scope, digest)
+            };
             let (flat, effort) = native_selection(&turn)?;
             let evidence = crate::antigravity_acp_probe::native_preflight(
                 &turn.canonical_workspace,
@@ -886,7 +1420,14 @@ pub(crate) async fn owner_poll(
             Some(
                 evidence
                     .map_err(|_| "native_preflight_unavailable")
-                    .and_then(|e| native_scope_from_preflight(&turn, e)),
+                    .and_then(|e| {
+                        native_scope_from_preflight(
+                            &turn,
+                            e,
+                            &scope.chat_revision,
+                            scope.chat_sequence,
+                        )
+                    }),
             )
         } else {
             None
@@ -928,7 +1469,7 @@ pub(crate) async fn owner_poll(
         let deadline = current_time().saturating_add(15_000);
         if err(db.connection().execute("UPDATE ordinary_chat_turn_queue SET state='leased',lease=?2,owner_session=?3,lease_expires=?4 WHERE task_id=?1 AND state='queued' AND generation=?5",params![turn.task_id,lease,session,deadline,generation()]))?!=1{continue}
         let binding = turn.session_binding.as_ref().ok_or("invalid_request")?;
-        if native_route(&turn) && !native_dispatch_available() {
+        if native_route(&turn) && !native_owner_v2_available() {
             pause(
                 db.connection(),
                 coordinator,
@@ -953,6 +1494,11 @@ pub(crate) async fn owner_poll(
             result["request"]["native_scope"] =
                 serde_json::to_value(scope).map_err(|_| "storage_failed")?;
             result["request"]["native_scope_digest"] = serde_json::json!(digest);
+            let confirmation: String = err(db.connection().query_row(
+                "SELECT confirmation_id FROM ordinary_native_admission_v2 WHERE task_id=?1 AND state='consumed' AND owner_session=?2 AND generation=?3 AND scope_digest=?4 AND expires_at>?5",
+                params![turn.task_id,session,generation(),digest,current_time()], |r| r.get(0)
+            ).optional())?.ok_or("native_consent_expired")?;
+            result["request"]["native_confirmation_id"] = serde_json::json!(confirmation);
         }
         if let Some(authority) = &turn.signed_authority {
             let request = &mut result["request"];
@@ -1068,7 +1614,7 @@ pub(crate) async fn owner_ack(
         return Ok(serde_json::json!({"state":"paused","task_id":turn.task_id}));
     }
     if native_route(&turn) {
-        if !native_dispatch_available() || !journal.owner_shell_is_live(session) {
+        if !native_owner_v2_available() || !journal.owner_shell_is_live(session) {
             pause(
                 db.connection(),
                 coordinator,
@@ -1110,7 +1656,7 @@ async fn native_status(
     session: &str,
     ack: &OwnerAck,
 ) -> Result<serde_json::Value, &'static str> {
-    if !native_dispatch_available() || !journal.owner_shell_is_live(session) {
+    if !native_owner_v2_available() || !journal.owner_shell_is_live(session) {
         return Err("permission_denied");
     }
     let consent = ack
@@ -1155,7 +1701,7 @@ async fn native_owner_dispatch(
     session: &str,
     ack: OwnerAck,
 ) -> Result<serde_json::Value, &'static str> {
-    if !native_dispatch_available() {
+    if !native_owner_v2_available() {
         return Err("antigravity_native_execution_unavailable");
     }
     let consent = ack
@@ -1184,6 +1730,10 @@ async fn native_owner_dispatch(
         }
         let draft = crate::conversation_event_log::user_message_draft(&turn.prompt).map_err(|_|"invalid_request")?;
         let tx = err(Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate))?;
+        let (scope, _) = native_scope(&tx, &turn)?;
+        if !native_chat_head_matches(&tx, &turn, &scope, true)? {
+            return Err("native_chat_changed");
+        }
         if crate::local_assistant_chat_lifecycle::admission_fenced(&tx,Some(&turn.conversation_id),&turn.task_id).map_err(|_|"storage_failed")? {
             return Err("chat_lifecycle_fenced");
         }
@@ -1661,6 +2211,14 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn enqueue_native_fixture(db: &Connection, turn: &Turn) {
+        assert!(enqueue(db, turn, generation()).is_err());
+        schema(db).unwrap();
+        let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).unwrap();
+        enqueue_inner(&tx, turn, generation()).unwrap();
+        tx.commit().unwrap();
+    }
+
     fn turn(n: &str) -> Turn {
         Turn {
             conversation_id: "11111111-1111-4111-8111-111111111111".into(),
@@ -1696,6 +2254,7 @@ mod tests {
         binding.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
         binding.model = Some("gemini-4-carbon-medium".into());
         let evidence = || NativePreflightEvidence {
+            cli_version: "1.6.5".into(),
             executable_path: dir.path().join("agy.exe").to_str().unwrap().to_owned(),
             executable_sha256: "a".repeat(64),
             executable_volume: 1,
@@ -1710,18 +2269,18 @@ mod tests {
         };
         let mut wrong = evidence();
         wrong.canonical_cwd.push_str("-other");
-        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        assert!(native_scope_from_preflight(&turn, wrong, &"a".repeat(64), 0).is_err());
         let mut wrong = evidence();
         wrong.flat_model = "gemini-4-neon-medium".into();
-        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        assert!(native_scope_from_preflight(&turn, wrong, &"a".repeat(64), 0).is_err());
         let mut wrong = evidence();
         wrong.thought_level = "high".into();
-        assert!(native_scope_from_preflight(&turn, wrong).is_err());
+        assert!(native_scope_from_preflight(&turn, wrong, &"a".repeat(64), 0).is_err());
         let mut wrong = evidence();
         wrong.executable_index = 0;
-        assert!(native_scope_from_preflight(&turn, wrong).is_err());
-        enqueue(c, &turn, generation()).unwrap();
-        let scope = native_scope_from_preflight(&turn, evidence()).unwrap();
+        assert!(native_scope_from_preflight(&turn, wrong, &"a".repeat(64), 0).is_err());
+        enqueue_native_fixture(c, &turn);
+        let scope = native_scope_from_preflight(&turn, evidence(), &"a".repeat(64), 0).unwrap();
         stage_native_scope(c, &turn, scope.clone()).unwrap();
         stage_native_scope(c, &turn, scope.clone()).unwrap();
         let mut wrong = scope.clone();
@@ -1731,6 +2290,178 @@ mod tests {
         wrong.cwd_index = "4".into();
         assert!(stage_native_scope(c, &turn, wrong).is_err());
         assert_eq!(native_scope(c, &turn).unwrap().0, scope);
+    }
+
+    #[test]
+    fn native_v2_real_commit_fences_chat_owner_expiry_and_replay() {
+        use crate::antigravity_acp_probe::NativePreflightEvidence;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_dir = dir.path().join("project");
+        std::fs::create_dir(&workspace_dir).unwrap();
+        let workspace = workspace_dir.to_str().unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(workspace)
+        );
+        crate::typed_agent_handoff_contract::register_shell_project(
+            &db,
+            &project_id,
+            0,
+            serde_json::from_value(serde_json::json!({"title":"Test","workspace_path":workspace}))
+                .unwrap(),
+        )
+        .unwrap();
+        let identity = crate::typed_agent_handoff_contract::resolve_project_identity(
+            &db.get_project(&project_id).unwrap().unwrap(),
+        )
+        .unwrap();
+        let revision = "a".repeat(64);
+        let new_turn = || {
+            let mut t = turn("fixture");
+            t.conversation_id = uuid::Uuid::new_v4().to_string();
+            t.task_id = uuid::Uuid::new_v4().to_string();
+            t.client_message_id = uuid::Uuid::new_v4().to_string();
+            t.workspace_path = workspace.to_owned();
+            t.canonical_workspace = identity.canonical_workspace.clone();
+            t.project_id = project_id.clone();
+            t.project_version = identity.project_version;
+            t.identity_digest = identity.identity_digest.clone();
+            t.preferred_route_hint = Some("antigravity_native".into());
+            t.session_binding = Some(crate::SessionBinding {
+                provider: None,
+                profile_id: None,
+                model: Some("gemini-4-carbon-medium".into()),
+                permission_mode: Some(evohime_permissions::PermissionMode::Allow),
+                isolation_mode: crate::IsolationMode::SharedWorkspace,
+                reasoning_effort: evohime_model_gateway::ReasoningEffort::from_str_opt("medium"),
+                pinned_workspace: None,
+            });
+            t
+        };
+        let prepare = |t: &Turn| {
+            let evidence = NativePreflightEvidence {
+                cli_version: "1.6.7".into(),
+                executable_path: dir.path().join("agy.exe").to_str().unwrap().to_owned(),
+                executable_sha256: "b".repeat(64),
+                executable_volume: 1,
+                executable_index: 2,
+                canonical_cwd: t.canonical_workspace.clone(),
+                cwd_volume: 1,
+                cwd_index: 3,
+                flat_model: "gemini-4-carbon-medium".into(),
+                base_model: "gemini-4-carbon".into(),
+                thought_level: "medium".into(),
+                mapping_digest: "c".repeat(64),
+            };
+            persist_native_preparation(
+                &db,
+                t,
+                evidence,
+                &revision,
+                "owner",
+                current_time() + 60_000,
+                || true,
+            )
+            .unwrap()
+        };
+        let commit = |prepared: &serde_json::Value, rev: &str, owner: &str, live: bool| {
+            let input: NativeCommitV2 = serde_json::from_value(serde_json::json!({
+                "prepare_id":prepared["prepare_id"], "scope_digest":prepared["scope_digest"],
+                "confirmation_id":uuid::Uuid::new_v4().to_string(), "chat_revision":rev
+            }))
+            .unwrap();
+            native_commit_transaction(&db, owner, input, || live)
+        };
+
+        let t = new_turn();
+        let prepared = prepare(&t);
+        assert!(commit(&prepared, &revision, "other", true).is_err());
+        assert!(commit(&prepared, &"d".repeat(64), "owner", true).is_err());
+        assert!(commit(&prepared, &revision, "owner", false).is_err());
+        assert!(commit(&prepared, &revision, "owner", true).is_ok());
+        assert!(commit(&prepared, &revision, "owner", true).is_err());
+        assert!(native_v2_current(
+            db.connection(),
+            &t.task_id,
+            "owner",
+            None,
+            prepared["scope_digest"].as_str().unwrap()
+        )
+        .unwrap());
+        let ack = OwnerAck {
+            task_id: t.task_id.clone(),
+            lease: "lease".into(),
+            outcome: "reserved".into(),
+            native_consent: None,
+        };
+        db.connection().execute(
+            "UPDATE ordinary_chat_turn_queue SET state='leased',owner_session='owner',lease='lease',lease_expires=?2 WHERE task_id=?1",
+            params![t.task_id,current_time()-1],
+        ).unwrap();
+        assert!(leased_turn(db.connection(), "owner", &ack).is_err());
+        db.connection().execute(
+            "UPDATE ordinary_chat_turn_queue SET state='dispatch_unknown',lease_expires=?2 WHERE task_id=?1",
+            params![t.task_id,current_time()+15_000],
+        ).unwrap();
+        assert!(leased_turn(db.connection(), "owner", &ack).is_err());
+        assert!(commit(&prepared, &revision, "owner", true).is_err());
+
+        let cancelled = prepare(&new_turn());
+        cancel_native_preparation(
+            &db,
+            "owner",
+            NativeCancelV2 {
+                prepare_id: cancelled["prepare_id"].as_str().unwrap().to_owned(),
+                scope_digest: cancelled["scope_digest"].as_str().unwrap().to_owned(),
+            },
+        )
+        .unwrap();
+        assert!(commit(&cancelled, &revision, "owner", true).is_err());
+
+        let expired = prepare(&new_turn());
+        db.connection()
+            .execute(
+                "UPDATE ordinary_native_admission_v2 SET expires_at=0 WHERE prepare_id=?1",
+                [expired["prepare_id"].as_str().unwrap()],
+            )
+            .unwrap();
+        assert!(commit(&expired, &revision, "owner", true).is_err());
+
+        let changed_turn = new_turn();
+        let changed = prepare(&changed_turn);
+        let tx =
+            Transaction::new_unchecked(db.connection(), TransactionBehavior::Immediate).unwrap();
+        event_tx(&tx, &changed_turn, "task_paused", "synthetic").unwrap();
+        tx.commit().unwrap();
+        assert!(commit(&changed, &revision, "owner", true).is_err());
+        let count: i64 = db
+            .connection()
+            .query_row("SELECT COUNT(*) FROM ordinary_chat_turn_queue", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn native_v2_expired_and_previous_generation_never_authorize() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
+        let c = db.connection();
+        native_v2_schema(c).unwrap();
+        for (task, owner_generation, expires) in [
+            ("expired", generation(), current_time() - 1),
+            ("old", "previous-core", current_time() + 15000),
+        ] {
+            c.execute(
+                "INSERT INTO ordinary_native_admission_v2
+                 (prepare_id,task_id,owner_session,generation,expires_at,turn_json,scope_json,scope_digest,state,confirmation_id)
+                 VALUES(?1,?2,'owner',?3,?4,X'',X'','digest','consumed',?5)",
+                params![uuid::Uuid::new_v4().to_string(),task,owner_generation,expires,task],
+            ).unwrap();
+            assert!(!native_v2_current(c, task, "owner", Some(task), "digest").unwrap());
+        }
     }
 
     #[test]
@@ -1744,13 +2475,16 @@ mod tests {
         let binding = turn.session_binding.as_mut().unwrap();
         binding.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
         binding.model = Some("gemini-4-carbon-medium".into());
-        enqueue(c, &turn, generation()).unwrap();
+        enqueue_native_fixture(c, &turn);
         native_scope_schema(c).unwrap();
         let intent_digest = crate::sha256_hex(&serde_json::to_vec(&turn).unwrap());
         let scope = NativeScope {
-            schema_version: 1,
+            schema_version: 2,
             task_id: turn.task_id.clone(),
             chat_id: turn.conversation_id.clone(),
+            chat_revision: "a".repeat(64),
+            chat_sequence: 0,
+            cli_version: "1.6.5".into(),
             client_message_id: turn.client_message_id.clone(),
             project_id: turn.project_id.clone(),
             project_version: turn.project_version,
@@ -1782,6 +2516,38 @@ mod tests {
             scope_digest: digest,
             confirmation_id: uuid::Uuid::new_v4().to_string(),
         };
+        native_v2_schema(c).unwrap();
+        c.execute(
+            "INSERT INTO ordinary_native_admission_v2
+             (prepare_id,task_id,owner_session,generation,expires_at,turn_json,scope_json,scope_digest,state,confirmation_id)
+             VALUES(?1,?2,'owner',?3,?4,X'',X'',?5,'consumed',?6)",
+            params![uuid::Uuid::new_v4().to_string(),turn.task_id,generation(),current_time()+15000,
+                consent.scope_digest,consent.confirmation_id],
+        ).unwrap();
+        assert!(!native_v2_current(
+            c,
+            &turn.task_id,
+            "other",
+            Some(&consent.confirmation_id),
+            &consent.scope_digest
+        )
+        .unwrap());
+        assert!(!native_v2_current(
+            c,
+            &turn.task_id,
+            "owner",
+            Some("other"),
+            &consent.scope_digest
+        )
+        .unwrap());
+        assert!(!native_v2_current(
+            c,
+            &turn.task_id,
+            "owner",
+            Some(&consent.confirmation_id),
+            "other"
+        )
+        .unwrap());
         {
             let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).unwrap();
             assert!(consume_native_confirmation(&tx, &turn, "other", "lease", &consent).is_err());

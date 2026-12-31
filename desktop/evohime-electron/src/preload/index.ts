@@ -18,7 +18,8 @@ import {
   OPEN_EXTERNAL_CHANNEL,
   SET_LOCALE_CHANNEL,
   SET_NOTIFICATION_SOUNDS_CHANNEL,
-  SET_THEME_CHANNEL
+  SET_THEME_CHANNEL,
+  AUTO_APPLY_WORK_STATE_CHANNEL
 } from '@shared/channels'
 
 /**
@@ -67,6 +68,10 @@ const api: EvoHimeApiV1 = {
 
   setTheme(theme: AppTheme, palette?: import('@shared/window-theme').WindowPalette): void {
     ipcRenderer.send(SET_THEME_CHANNEL, theme, palette)
+  },
+
+  setAutoApplyWorkState(busy: boolean): void {
+    ipcRenderer.send(AUTO_APPLY_WORK_STATE_CHANNEL, busy)
   },
 
   // Единственное место, где renderer вообще узнаёт путь: имя папки нужно, чтобы

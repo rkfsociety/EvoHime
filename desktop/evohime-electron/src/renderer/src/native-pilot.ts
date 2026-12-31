@@ -1,6 +1,6 @@
 /** A one-shot route is independent from the persistent normal provider selection. */
 export function nativePilotSupported(capabilities: readonly unknown[]): boolean {
-  return capabilities.includes('ordinary_chat_turn_queue') && capabilities.includes('ordinary_chat_native_antigravity_v1')
+  return capabilities.includes('ordinary_chat_turn_queue') && capabilities.includes('ordinary_chat_native_owner_v2')
 }
 
 /** Current pilot only. Never include a normal provider/profile or fallback. */

@@ -48,8 +48,9 @@ import type { OrdinaryProjectCreateQueue } from './ordinary-project-create-queue
 import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } from './hive-project-instruction'
 import { requestHiveProjectSpecialists } from './hive-project-specialists'
 import { requestAntigravityProbe } from './antigravity-probe'
+import { requestNativeOwnerAdmission } from './native-owner-admission'
 import { validateSpecialistRequest } from '@shared/hive-project-specialists'
-import { ChatStoreError, MAX_PROMPT_CHARS, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
+import { ChatStoreError, MAX_PROMPT_CHARS, nativeChatRevision, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
 import { parseProjectRegistration } from './project-registration'
 import { executePersonalDelegation } from './personal-project-delegation'
@@ -96,7 +97,7 @@ const TRACE_SENSITIVE_ASSIGNMENT_PATTERN = /((?:["'](?:prompt|secret|token|passw
 
 type QueueAccepted={readonly ok:true;readonly value:{readonly accepted:true;readonly queued:true;readonly queueState:'queued'|'dispatch_unknown'|'dispatched'|'settled'}}
 function requestQueueAdmission(client:CorePipeClient,command:Parameters<CorePipeClient['sendConnectedOnly']>[0],chatId:string,taskId:string,messageId:string,expectedGeneration?:string):Promise<QueueAccepted|CommandFailure>{
-  const live=()=>expectedGeneration===undefined||(!!expectedGeneration&&client.ownerSessionGeneration===expectedGeneration&&client.state.connection==='connected'&&client.state.capabilities.includes('ordinary_chat_native_antigravity_v1'))
+  const live=()=>expectedGeneration===undefined||(!!expectedGeneration&&client.ownerSessionGeneration===expectedGeneration&&client.state.connection==='connected'&&client.state.capabilities.includes('ordinary_chat_native_owner_v2'))
   const requestId=randomUUID()
   return new Promise(resolve=>{
     let done=false
@@ -775,7 +776,7 @@ function dispatch(
       }
       const nativeGeneration=native?client.ownerSessionGeneration:undefined
       const ordinaryQueue = client.state.capabilities.includes('ordinary_chat_turn_queue') && workspacePath.length > 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(conversationId)
-      if(native&&(client.state.connection!=='connected'||!ordinaryQueue||!client.state.capabilities.includes('ordinary_chat_native_antigravity_v1')||
+      if(native&&(client.state.connection!=='connected'||!ordinaryQueue||!client.state.capabilities.includes('ordinary_chat_native_owner_v2')||
         !client.ownerSessionGeneration||provider!==undefined||profileId!==undefined||workspaceSelection||goalId.length!==0||
         permissionMode!=='full'||isolationMode!=='shared_workspace'||model!=='gemini-4-carbon-medium'||reasoningEffort!=='medium'||
         Buffer.byteLength(prompt.trim(),'utf8')>8192||prompt.trim().length>MAX_PROMPT_CHARS||!prompt.trim()))return failure('invalid-payload','Antigravity CLI: нативный запуск недоступен или выбран непроверенный режим.')
@@ -823,9 +824,21 @@ function dispatch(
             return workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async path=>{
               if(path!==workspacePath||workspaces.list().selected!==path)return null
               if(native&&(!nativeGeneration||client.ownerSessionGeneration!==nativeGeneration||client.state.connection!=='connected'
-                ||!client.state.capabilities.includes('ordinary_chat_native_antigravity_v1')))return null
-              return chats.withQueuedOrdinaryMessage({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt,...(native?{nativeExecution:'antigravity_native_v1' as const}:{})}, async()=>{
-                const result=await requestQueueAdmission(client,{startTask:{...startTask,prompt:queuePrompt,...(chosenProvider?{provider:chosenProvider}:{}),...(chosenProfile?{profileId:chosenProfile}:{}),model:chosenModel,conversationId,clientMessageId}},conversationId,taskId,clientMessageId,nativeGeneration)
+                ||!client.state.capabilities.includes('ordinary_chat_native_owner_v2')))return null
+              return chats.withQueuedOrdinaryMessage<QueueAccepted|CommandFailure>({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt,...(native?{nativeExecution:'antigravity_native_v1' as const}:{})}, async(chat,isCurrent)=>{
+                if(native){
+                  const state=await requestNativeOwnerAdmission(client,nativeGeneration!,{
+                    chat_id:conversationId,chat_revision:nativeChatRevision(chat),task_id:taskId,client_message_id:clientMessageId,workspace_path:path,
+                    project_id:binding.projectId,project_version:binding.version,identity_digest:binding.identityDigest,prompt:queuePrompt
+                  },()=>options.ownerProjectSpecialistsWindow?.()??null,isCurrent,cwd=>
+                    workspaces.list().selected===path&&workspaces.permissionMode(path)===effectivePermissionMode&&
+                    !workspaces.taskReferenceSelection(path)&&
+                    workspaces.registeredRootMatches(binding.projectId,binding.version,binding.identityDigest,path,path,cwd))
+                  if(state==='queued')return {value:{ok:true as const,value:{accepted:true as const,queued:true as const,queueState:'queued' as const}},rejected:false}
+                  return {value:failure(state==='unknown'?'timeout':'protocol-error',
+                    state==='unknown'?'Подтверждение очереди не получено. Не повторяй запрос.':'Нативный запрос не разрешён или изменился.'),rejected:state==='rejected'}
+                }
+                const result=await requestQueueAdmission(client,{startTask:{...startTask,prompt:queuePrompt,...(chosenProvider?{provider:chosenProvider}:{}),...(chosenProfile?{profileId:chosenProfile}:{}),model:chosenModel,conversationId,clientMessageId}},conversationId,taskId,clientMessageId)
                 return {value:result,rejected:!result.ok&&result.code!=='timeout'}
               })
             })

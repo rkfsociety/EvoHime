@@ -3,8 +3,9 @@
 //! Never reuse this owner as a native agent executor.
 
 use super::{
-    native_mapping_digest, parse_models, parse_version, AntigravityProbeStatus, Error,
-    NativePreflightEvidence, Result, VERIFIED_BASE_MODEL, VERIFIED_CLI_VERSION, VERIFIED_THOUGHT,
+    native_mapping_digest, parse_models, parse_version, supported_native_cli_version,
+    AntigravityProbeStatus, Error, NativePreflightEvidence, Result, VERIFIED_BASE_MODEL,
+    VERIFIED_THOUGHT,
 };
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
@@ -282,7 +283,7 @@ pub(super) async fn native_preflight(
     let version =
         metadata_command(&pinned.binary.path, &neutral.0, MetadataCommand::Version).await?;
     let version = parse_version(&version)?;
-    if version != VERIFIED_CLI_VERSION {
+    if !supported_native_cli_version(&version) {
         return Err(Error::InvalidVersion);
     }
     let models = metadata_command(&pinned.binary.path, &neutral.0, MetadataCommand::Models).await?;
@@ -291,9 +292,10 @@ pub(super) async fn native_preflight(
         return Err(Error::InvalidCatalog);
     }
     let catalog_bytes =
-        serde_json::to_vec(&(&Some(version), &models)).map_err(|_| Error::InvalidCatalog)?;
+        serde_json::to_vec(&(&Some(&version), &models)).map_err(|_| Error::InvalidCatalog)?;
     let catalog_digest = crate::sha256_hex(&catalog_bytes);
-    let mapping_digest = native_mapping_digest(&pinned.executable_hash, &catalog_digest, effort)?;
+    let mapping_digest =
+        native_mapping_digest(&version, &pinned.executable_hash, &catalog_digest, effort)?;
     let executable_path = pinned
         .binary
         .path
@@ -313,6 +315,7 @@ pub(super) async fn native_preflight(
         return Err(Error::InvalidExecutable);
     }
     Ok(NativePreflightEvidence {
+        cli_version: version,
         executable_path,
         executable_sha256: pinned.executable_hash,
         executable_volume: pinned.executable_identity.0,

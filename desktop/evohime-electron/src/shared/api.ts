@@ -3360,6 +3360,8 @@ export interface EvoHimeApiV1 {
   setNotificationSounds?(enabled: boolean): void
   /** Updates the native window theme and titlebar overlay colors. */
   setTheme(theme: AppTheme, palette?: import('./window-theme').WindowPalette): void
+  /** Reports bounded main/Hive composer safety state; never sends draft text. */
+  setAutoApplyWorkState?(busy: boolean): void
   /**
    * Путь файла, брошенного в окно. Нужен ровно затем, чтобы следующий диалог
    * открылся в той же папке: у объекта `File` в renderer пути нет. Возвращает

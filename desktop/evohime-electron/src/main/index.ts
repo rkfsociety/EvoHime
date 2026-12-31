@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, Notification, powerMonitor, safeStorage, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Notification, safeStorage, session, shell } from 'electron'
 import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
@@ -23,6 +23,8 @@ import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from
 import { confirmCoreRestart, missingSupervisorContext, SupervisorRecovery } from './ipc/supervisor-recovery'
 import { CorePipeClient } from './ipc/pipe-client'
 import { CoreTaskActivity } from './task-activity'
+import { coreEventCountsAsEvaActivity, isEvaIdleForAutoApply } from '@shared/auto-apply-idle'
+import { hiveSnapshotHasNoActiveWork } from './hive-auto-apply'
 import { TaskNoticeTracker, notificationDelivery, type TaskNoticeKind } from './task-notice'
 import { createHiveDaemonClient } from './hive-daemon-client'
 import { scheduleHiveAutonomyRestore } from './hive-autonomy-session'
@@ -51,6 +53,7 @@ import { WorkspaceService, windowChooser } from './workspace-service'
 import { WorkspaceStore } from './workspace-store'
 import { WindowStateStore } from './window-state'
 import { runBrowserBackend } from './browser-backend'
+import { AUTO_APPLY_WORK_STATE_CHANNEL } from '@shared/channels'
 
 /**
  * Electron main process.
@@ -122,15 +125,22 @@ let shellLocale: AppLocale = 'ru'
 let notificationSounds = false
 const taskNotices = new TaskNoticeTracker()
 let lastRepairStatus: import('@shared/api').RepairStatus | null = null
+let lastRepairStatusKnown = false
 let lastUpdateStatus: import('@shared/update').UpdateStatus | null = null
 let stopLocalAssistantUpdateControl: (() => void) | null = null
 const activeCoreTaskIds = new CoreTaskActivity()
 let lastCoreEventAtMs = 0
 let lastVoiceCommandAtMs = 0
+let lastEvaActivityAtMs = Date.now()
+let rendererWorkBusy: boolean | null = null
+let hiveIdleObservation: { readonly hasNoActiveWork: boolean; readonly observedAtMs: number } | null = null
+let hiveIdlePollTimer: NodeJS.Timeout | null = null
+let hiveIdlePollInFlight = false
 let relaunchHiddenOnStart = false
 
-const IDLE_APPLY_SYSTEM_SECONDS = 300
 const IDLE_APPLY_QUIET_MS = 60_000
+const HIVE_IDLE_POLL_INTERVAL_MS = 5_000
+const HIVE_IDLE_MAX_AGE_MS = 12_000
 
 /** Passed only by the transaction worker while validating a fresh install. */
 const POST_UPDATE_ARGUMENT = '--evohime-post-update'
@@ -222,12 +232,14 @@ if (process.argv.includes('--evohime-browser-backend')) {
       stopTask: (taskId) => client?.send({ stopTask: { taskId } }) === 'queued',
       emit: (status) => {
         lastRepairStatus = status
+        lastRepairStatusKnown = true
         broadcast({ kind: 'repair', status })
       },
       log,
       fetch: mainFetch
     })
     lastRepairStatus = repair.status
+    lastRepairStatusKnown = repair.statusKnown
 
     let initialConnectionLogged = false
     let previousConnectionState: ShellState['connection'] | null = null
@@ -252,7 +264,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     client.on('core-event', (event) => {
       if (event.eventType === 'conversation.turn_queue.result' || event.eventType === 'workspace.source_preview' || event.eventType === 'local_assistant_owner_effect.result' || event.eventType === 'local_assistant_owner_project_create.result' || event.eventType === OWNER_TASK_REPLY || event.eventType === OWNER_UI_VIEW_REPLY || event.eventType === OWNER_SNAPSHOT_REPLY || event.eventType === OWNER_CHAT_LIFECYCLE_REPLY || isLocalAssistantUpdateReply(event)) return
-      lastCoreEventAtMs = Date.now()
+      if (coreEventCountsAsEvaActivity(event.eventType)) lastCoreEventAtMs = Date.now()
       // Project instructions travel only through the correlated private IPC
       // request in main; never retain/broadcast the raw instruction text.
       if (event.eventType === 'hive.project_instruction.result' || event.eventType === 'hive.project_specialists.result' || event.eventType === 'antigravity.metadata.result') return
@@ -304,7 +316,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
     // owns the visible blocking progress surface; the shell only receives
     // non-blocking status for its compact background-update control.
     relaunchHiddenOnStart = consumeRelaunchHiddenFlag()
-    updates = createUpdateService()
+    const hiveDaemon = createHiveDaemonClient()
+    updates = createUpdateService(hiveDaemon)
     const gateStarted = performance.now()
     const launchGate = updates.runLaunchGate()
     let launchGateCompleted = false
@@ -336,6 +349,15 @@ if (process.argv.includes('--evohime-browser-backend')) {
         }
       },
       shouldShowOnReady: () => launchGateCompleted && launchGateOutcome !== 'applying' && !relaunchHiddenOnStart
+    })
+    mainWindow.on('focus', () => { lastEvaActivityAtMs = Date.now() })
+    mainWindow.on('blur', () => { lastEvaActivityAtMs = Date.now() })
+    mainWindow.webContents.on('before-input-event', () => { lastEvaActivityAtMs = Date.now() })
+    mainWindow.webContents.on('did-start-loading', () => { rendererWorkBusy = null })
+    mainWindow.webContents.on('render-process-gone', () => { rendererWorkBusy = null })
+    ipcMain.on(AUTO_APPLY_WORK_STATE_CHANNEL, (event, busy: unknown) => {
+      if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame || typeof busy !== 'boolean') return
+      rendererWorkBusy = busy
     })
     tray = createTray({
       window: mainWindow,
@@ -438,7 +460,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       updates,
       listenerRuntime: listenerRuntime!,
       ollamaRuntime: ollamaRuntime!,
-      hiveDaemon: createHiveDaemonClient(),
+      hiveDaemon,
       ambientHotkey: ambientHotkeyStatus,
       setLocale: (locale) => {
         shellLocale = locale
@@ -857,29 +879,60 @@ function markRelaunchHiddenIfNeeded(): void {
   }
 }
 
-function isShellBusy(): boolean {
-  const ids = client?.state.activeTaskIds
-  if (ids !== undefined ? ids === null || ids.length > 0 : activeCoreTaskIds.size > 0) return true
-  if (lastRepairStatus && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(lastRepairStatus.phase)) {
-    return true
+function startHiveIdlePolling(hiveDaemon: ReturnType<typeof createHiveDaemonClient>): void {
+  if (hiveIdlePollTimer !== null) return
+  const refresh = async (): Promise<void> => {
+    if (hiveIdlePollInFlight) return
+    hiveIdlePollInFlight = true
+    try {
+      const result = await hiveDaemon.getHiveState?.()
+      hiveIdleObservation = {
+        hasNoActiveWork: result?.available === true && hiveSnapshotHasNoActiveWork(result.snapshot),
+        observedAtMs: Date.now()
+      }
+    } catch {
+      hiveIdleObservation = { hasNoActiveWork: false, observedAtMs: Date.now() }
+    } finally {
+      hiveIdlePollInFlight = false
+    }
   }
-  return false
+  void refresh()
+  hiveIdlePollTimer = setInterval(() => { void refresh() }, HIVE_IDLE_POLL_INTERVAL_MS)
+  hiveIdlePollTimer.unref?.()
+}
+
+function isShellBusy(requireAuthoritativeState = false): boolean {
+  const state = client?.state
+  if (requireAuthoritativeState && (!state || state.connection !== 'connected' || !Array.isArray(state.activeTaskIds))) return true
+  const ids = state?.activeTaskIds
+  if (ids !== undefined ? ids === null || ids.length > 0 : activeCoreTaskIds.size > 0) return true
+  if (requireAuthoritativeState) return !lastRepairStatusKnown
+  return lastRepairStatus !== null && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(lastRepairStatus.phase)
 }
 
 function isIdleForAutoApply(): boolean {
-  if (isShellBusy()) return false
+  if (isShellBusy(true)) return false
   const now = Date.now()
-  if (lastCoreEventAtMs > 0 && now - lastCoreEventAtMs < IDLE_APPLY_QUIET_MS) return false
-  if (lastVoiceCommandAtMs > 0 && now - lastVoiceCommandAtMs < IDLE_APPLY_QUIET_MS) return false
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return false
-  try {
-    return powerMonitor.getSystemIdleTime() >= IDLE_APPLY_SYSTEM_SECONDS
-  } catch {
-    return false
-  }
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  return isEvaIdleForAutoApply({
+    connected: lastShellState?.connection === 'connected',
+    activeTaskIds: lastShellState?.activeTaskIds,
+    rendererWorkBusy,
+    windowFocused: mainWindow.isFocused(),
+    repairPhase: lastRepairStatus?.phase ?? null,
+    repairStatusKnown: lastRepairStatusKnown,
+    hiveSnapshotHasNoActiveWork: hiveIdleObservation?.hasNoActiveWork ?? null,
+    hiveSnapshotObservedAtMs: hiveIdleObservation?.observedAtMs ?? null,
+    hiveSnapshotMaxAgeMs: HIVE_IDLE_MAX_AGE_MS,
+    nowMs: now,
+    lastEvaActivityAtMs,
+    lastCoreEventAtMs,
+    lastVoiceCommandAtMs,
+    quietMs: IDLE_APPLY_QUIET_MS
+  })
 }
 
-function createUpdateService(): UpdateController {
+function createUpdateService(hiveDaemon: ReturnType<typeof createHiveDaemonClient>): UpdateController {
   const config = loadUpdateConfig({
     dataDirectory: dataDirectory(),
     executablePath: app.getPath('exe'),
@@ -887,6 +940,7 @@ function createUpdateService(): UpdateController {
   })
   const enabled = config.enabled && app.isPackaged
   if (enabled) {
+    startHiveIdlePolling(hiveDaemon)
     const service = new ModuleUpdateService({
       dataDirectory: dataDirectory(),
       branch: config.branch,
@@ -900,7 +954,11 @@ function createUpdateService(): UpdateController {
       canAutoApplyOnIdle: isIdleForAutoApply,
       onBeforeAutoApply: markRelaunchHiddenIfNeeded,
       skipLaunchGate: postUpdateLaunch || updaterCheckedLaunch,
-      launchUpdaterOnApply: () => launchStandaloneUpdaterForApply(dirname(app.getPath('exe'))),
+      launchUpdaterOnApply: (automatic) => launchStandaloneUpdaterForApply(
+        dirname(app.getPath('exe')),
+        automatic,
+        automatic ? markRelaunchHiddenIfNeeded : undefined
+      ),
       emit: (status) => {
         lastUpdateStatus = status
         broadcast({ kind: 'update', status })
@@ -944,7 +1002,9 @@ const UPDATE_QUIT_GRACE_MS = 5_000
  * tray's own quit path, which clears that veto, and the timer is the backstop
  * for anything else that could refuse to close.
  */
-function launchStandaloneUpdaterForApply(installDirectory: string): boolean {
+function launchStandaloneUpdaterForApply(installDirectory: string, automatic = false, onSafeAutoApply?: () => void): boolean {
+  if (automatic && !isIdleForAutoApply()) return true
+  if (automatic) onSafeAutoApply?.()
   if (isShellBusy()) {
     const ids = client?.state.activeTaskIds
     log('info', 'shell.update_deferred_while_busy', {

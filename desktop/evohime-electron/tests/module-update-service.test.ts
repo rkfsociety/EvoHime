@@ -997,6 +997,72 @@ describe('ModuleUpdateService', () => {
     }
   })
 
+  it('does not quit when Eva becomes busy between auto-apply and the updater handoff', async () => {
+    vi.useFakeTimers()
+    const root = mkdtempSync(join(tmpdir(), 'evohime-idle-apply-race-'))
+    try {
+      const state = join(root, 'update-state')
+      mkdirSync(state)
+      let idleReady = true
+      let quitForApplyCalls = 0
+      const closes: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
+      spawnMock.mockImplementation(() => ({
+        once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+          if (event === 'close') closes.push(listener)
+        }),
+        unref: vi.fn()
+      }))
+      const service = new ModuleUpdateService({
+        dataDirectory: root,
+        branch: 'main',
+        enabled: true,
+        autoApplyOnIdle: true,
+        idleCheckIntervalMs: 1_000,
+        canAutoApplyOnIdle: () => idleReady,
+        updaterPath: 'C:\\EvoHime\\evohime-updater.exe',
+        installDirectory: join(root, 'install'),
+        emit: () => {},
+        intervalMs: 60_000,
+        quitForApply: () => { quitForApplyCalls += 1 }
+      })
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'staged',
+        available: [{ module: 'core', installed: '0.1.0', available: '0.2.0' }]
+      }))
+
+      const check = service.check()
+      closes.shift()?.(0, null)
+      await check
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(spawnMock).toHaveBeenCalledTimes(2)
+
+      const applyArgs = spawnMock.mock.calls[1]?.[1] ?? []
+      const handoffIndex = applyArgs.indexOf('--handoff-id')
+      const handoffId = applyArgs[handoffIndex + 1]
+      expect(typeof handoffId).toBe('string')
+      idleReady = false
+      writeFileSync(join(state, 'updater.json'), JSON.stringify({
+        phase: 'applying',
+        requires_exit: true,
+        handoff_id: handoffId,
+        available: [{ module: 'core', installed: '0.1.0', available: '0.2.0' }]
+      }))
+      closes.shift()?.(0, null)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(quitForApplyCalls).toBe(0)
+      expect(service.status.phase).toBe('ready')
+      expect(service.status.error).toBeNull()
+      expect(service.status.message).toBe('Обновление готово. Установка отложена после активности в Еве.')
+      service.stop()
+    } finally {
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('lets a detached stage finish after fifteen seconds without starting a second apply', async () => {
     vi.useFakeTimers()
     const root = mkdtempSync(join(tmpdir(), 'evohime-standalone-stage-handoff-'))

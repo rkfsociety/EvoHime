@@ -64,7 +64,7 @@ export interface ModuleUpdateServiceOptions {
   /** Notifies the host when an `--apply` worker exits without requesting app exit. */
   readonly onApplyComplete?: (succeeded: boolean) => void
   /** Launches the standalone updater UI and exits the shell instead of applying in-process. */
-  readonly launchUpdaterOnApply?: () => boolean
+  readonly launchUpdaterOnApply?: (automatic: boolean) => boolean
   /** Standalone updater only: fail before starting the apply worker if shell files are still in use. */
   readonly beforeBlockingApply?: () => Promise<UpdaterApplyBlock | null>
 }
@@ -104,6 +104,8 @@ export class ModuleUpdateService {
   private checkInFlight = false
   private stageInFlight = false
   private applyInFlight = false
+  private autoApplyInFlight = false
+  private autoApplyDeferredAtHandoff = false
   private retainStandaloneApplyFailure = false
   private stageFailureCount = 0
   private stageBackoffUntilMs = 0
@@ -252,12 +254,15 @@ export class ModuleUpdateService {
     return this.check()
   }
 
-  async prepareComponents(_selected: readonly string[]): Promise<UpdateStatus> {
+  async prepareComponents(_selected: readonly string[], automatic = false): Promise<UpdateStatus> {
     if (this.applyInFlight || this.current.phase === 'applying') return this.current
-    if (!this.current.blocking && this.options.launchUpdaterOnApply?.()) {
+    if (automatic && this.options.canAutoApplyOnIdle?.() !== true) return this.current
+    if (!this.current.blocking && this.options.launchUpdaterOnApply?.(automatic)) {
       return this.current
     }
+    if (automatic) this.options.onBeforeAutoApply?.()
     this.applyInFlight = true
+    this.autoApplyInFlight = automatic
     this.lastSerialized = ''
     this.exitRequested = false
     this.applyHandoffId = randomUUID()
@@ -275,9 +280,22 @@ export class ModuleUpdateService {
   }
 
   private finishApply(succeeded: boolean): void {
+    const deferredAtHandoff = this.autoApplyDeferredAtHandoff
+    this.autoApplyDeferredAtHandoff = false
     this.applyInFlight = false
+    this.autoApplyInFlight = false
     this.applyHandoffId = null
     this.stopApplyPolling()
+    if (deferredAtHandoff) {
+      this.patchLocal({
+        phase: 'ready',
+        blocking: false,
+        message: 'Обновление готово. Установка отложена после активности в Еве.',
+        error: null
+      })
+      this.scheduleIdleApplyCheck()
+      return
+    }
     if (succeeded) {
       this.applyFailureCount = 0
       this.applyBackoffUntilMs = 0
@@ -353,8 +371,7 @@ export class ModuleUpdateService {
     if (Date.now() < this.applyBackoffUntilMs) return
     if (this.options.canAutoApplyOnIdle?.() !== true) return
 
-    this.options.onBeforeAutoApply?.()
-    void this.prepareComponents(modules)
+    void this.prepareComponents(modules, true)
   }
 
   private startApplyPolling(): void {
@@ -652,6 +669,11 @@ export class ModuleUpdateService {
       this.stopIdleApplyCheck()
     }
     if (ownedHandoff && !this.exitRequested) {
+      if (this.autoApplyInFlight && this.options.canAutoApplyOnIdle?.() !== true) {
+        this.autoApplyDeferredAtHandoff = true
+        this.stopIdleApplyCheck()
+        return parsed
+      }
       this.exitRequested = true
       this.options.quitForApply?.()
     }

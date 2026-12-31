@@ -1,4 +1,4 @@
-//! ACP v1 native ordinary-turn transport for the observed agy 1.6.5 wire.
+//! ACP v1 native ordinary-turn transport with version-bound configuration readback.
 //! Explicit ordinary-chat native Full only. Entry requires a committed
 //! authenticated Main one-use consent and separate durable launch/prompt claims.
 //! ACP callbacks and a Windows Job Object are not filesystem/network isolation.
@@ -15,7 +15,6 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
-const CLI_VERSION: &str = "1.6.5";
 const ACP_ARGS: &[&str] = &[
     "acp",
     "--sandbox",
@@ -56,6 +55,7 @@ type Result<T> = std::result::Result<T, Failure>;
 // may consume the bounded agent text; no logging or renderer broadcast here.
 #[derive(Clone, PartialEq, Eq)]
 struct Selection {
+    cli_version: String,
     flat_id: String,
     base_model: String,
     thought_level: Option<String>,
@@ -137,6 +137,7 @@ impl TurnIntent {
             && digest(&self.identity_digest) && digest(&self.executable_digest)
             && self.authority.valid()
             && bounded(&self.cwd, 2048) && Path::new(&self.cwd).is_absolute()
+            && crate::antigravity_acp_probe::supported_native_cli_version(&self.selection.cli_version)
             && safe_id(&self.selection.flat_id) && safe_id(&self.selection.base_model)
             && self.selection.thought_level.as_deref().is_none_or(safe_id)
             // Observed default is native ACP mode, NOT an EvoHime permission.
@@ -688,7 +689,7 @@ async fn configure<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         .await?;
     if init["protocolVersion"].as_u64() != Some(1)
         || init["agentInfo"]["name"].as_str() != Some("Antigravity ACP Server")
-        || init["agentInfo"]["version"].as_str() != Some(CLI_VERSION)
+        || init["agentInfo"]["version"].as_str() != Some(intent.selection.cli_version.as_str())
     {
         return Err(Failure::Protocol);
     }
@@ -1152,6 +1153,7 @@ pub(crate) async fn execute_committed_native(
         },
         cwd: scope.canonical_cwd.clone(),
         selection: Selection {
+            cli_version: scope.cli_version.clone(),
             flat_id: scope.flat_model.clone(),
             base_model: scope.base_model.clone(),
             thought_level: scope.thought_level.clone(),
@@ -1242,6 +1244,7 @@ mod tests {
             },
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             selection: Selection {
+                cli_version: "1.6.5".into(),
                 flat_id: "gemini-4-carbon-medium".into(),
                 base_model: "gemini-4-carbon".into(),
                 thought_level: Some("medium".into()),
@@ -1329,6 +1332,74 @@ mod tests {
         r.read_line(&mut line).await.unwrap();
         serde_json::from_str(&line).unwrap()
     }
+    #[tokio::test]
+    async fn catalog_candidate_167_requires_exact_acp_readback_before_prompt() {
+        for thought in ["medium", "high"] {
+            let (client, agent) = duplex(8192);
+            let (r, w) = tokio::io::split(client);
+            let mut wire = Wire::new(r, w);
+            let fixture = tokio::spawn(async move {
+                let (r, mut w) = tokio::io::split(agent);
+                let mut r = BufReader::new(r);
+                assert_eq!(read_request(&mut r).await["method"], "initialize");
+                scripted_reply(&mut w, 1, json!({"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.7"}})).await;
+                assert_eq!(read_request(&mut r).await["method"], "session/new");
+                scripted_reply(&mut w, 2, json!({"sessionId":"fixture-session","configOptions":choices("gemini-4-neon","high")})).await;
+                assert_eq!(read_request(&mut r).await["params"]["configId"], "model");
+                scripted_reply(
+                    &mut w,
+                    3,
+                    json!({"configOptions":choices("gemini-4-carbon","high")}),
+                )
+                .await;
+                assert_eq!(
+                    read_request(&mut r).await["params"]["configId"],
+                    "thought_level"
+                );
+                scripted_reply(
+                    &mut w,
+                    4,
+                    json!({"configOptions":choices("gemini-4-carbon",thought)}),
+                )
+                .await;
+                // configure must never send a prompt, including on mismatch.
+                let mut extra = String::new();
+                assert_eq!(r.read_line(&mut extra).await.unwrap(), 0);
+            });
+            let mut intent = intent();
+            intent.selection.cli_version = "1.6.7".into();
+            let result =
+                configure(&mut wire, &intent, Instant::now() + Duration::from_secs(3)).await;
+            assert_eq!(result.is_ok(), thought == "medium");
+            drop(wire);
+            fixture.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_rejects_different_agent_version_before_session_new() {
+        let (client, agent) = duplex(8192);
+        let (r, w) = tokio::io::split(client);
+        let mut wire = Wire::new(r, w);
+        let fixture = tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(agent);
+            let mut r = BufReader::new(r);
+            assert_eq!(read_request(&mut r).await["method"], "initialize");
+            scripted_reply(&mut w, 1, json!({"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.6.5"}})).await;
+            let mut extra = String::new();
+            assert_eq!(r.read_line(&mut extra).await.unwrap(), 0);
+        });
+        let mut intent = intent();
+        intent.selection.cli_version = "1.6.7".into();
+        assert!(
+            configure(&mut wire, &intent, Instant::now() + Duration::from_secs(3))
+                .await
+                .is_err()
+        );
+        drop(wire);
+        fixture.await.unwrap();
+    }
+
     #[tokio::test]
     async fn exact_v1_setup_then_one_prompt_and_correlated_terminal() {
         let (client, agent) = duplex(8192);

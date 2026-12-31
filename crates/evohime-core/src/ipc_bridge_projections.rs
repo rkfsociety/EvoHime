@@ -931,6 +931,8 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "task_activity".into(),
             "local_assistant_ordinary_tasks".into(),
             "ordinary_chat_turn_queue".into(),
+            #[cfg(windows)]
+            "ordinary_chat_native_owner_v2".into(),
             "ordinary_project_create_queue".into(),
             #[cfg(windows)]
             "ordinary_project_create_owner_root_v1".into(),

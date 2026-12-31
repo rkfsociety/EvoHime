@@ -385,7 +385,7 @@ export interface TaskTimelineProps {
   readonly onReportError?: (taskId: string) => void
   readonly onContextSelection?: (selection: {chatId:string|null; workspace:string|null; model:string|null}) => void
   /** A presentation-only guard: never exposes the actual composer draft. */
-  readonly onUiNavigationSafetyChange?: (safety: { readonly chatId: string | null; readonly workspace: string | null; readonly safe: boolean }) => void
+  readonly onUiNavigationSafetyChange?: (safety: { readonly chatId: string | null; readonly workspace: string | null; readonly safe: boolean; readonly draftBusy: boolean }) => void
   readonly identityName: string | null
   readonly pendingApprovals?: number
   readonly onOpenApprovals?: () => void
@@ -472,12 +472,15 @@ export function TaskTimeline({
   const loadedNavigationChat = chatId === null || (chat !== null && chat.id === chatId
     && (chat.workspacePath === workspace || (chat.workspacePath !== null && workspace !== null
       && chat.workspacePath.toLowerCase() === workspace.toLowerCase())))
-  const uiNavigationSafe = loadedNavigationChat && prompt.length === 0 && attachments.length === 0
+  const hasHiddenComposerDraft = [...drafts.current.values()].some((draft) =>
+    draft.prompt.length > 0 || draft.attachments.length > 0 || draft.goalMode || draft.webSearchEnabled)
+  const composerDraftBusy = prompt.length > 0 || attachments.length > 0 || goalMode || webSearchEnabled || hasHiddenComposerDraft
+  const uiNavigationSafe = loadedNavigationChat && !composerDraftBusy
     && !stagingAttachments && !goalMode && !webSearchEnabled && !toolsMenuOpen && !busy && !queueBusy && startingTaskId === null
     && delegationSource === null && !nativePilotSelected
   useLayoutEffect(() => {
-    onUiNavigationSafetyChange?.({ chatId, workspace, safe: uiNavigationSafe })
-  }, [chatId, workspace, uiNavigationSafe, onUiNavigationSafetyChange])
+    onUiNavigationSafetyChange?.({ chatId, workspace, safe: uiNavigationSafe, draftBusy: composerDraftBusy })
+  }, [chatId, workspace, uiNavigationSafe, composerDraftBusy, onUiNavigationSafetyChange])
   const { summary: providerSummary, apply: applyProviderSummary } = useProviderState()
   const [providerMode, setProviderMode] = useState<ChatProviderMode>(() => (
     parseChatProviderOptionKey(window.localStorage.getItem(CHAT_PROVIDER_STORAGE_KEY))?.provider ?? 'literouter'

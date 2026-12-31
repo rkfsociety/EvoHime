@@ -50,6 +50,19 @@ function makeService(
 }
 
 describe('RepairService', () => {
+  it('distinguishes a missing idle snapshot from a malformed persisted snapshot', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      const missing = makeService(directory)
+      expect(missing.statusKnown).toBe(true)
+      writeFileSync(join(directory, 'repair.json'), '{"phase":"idle"}')
+      const malformed = makeService(directory)
+      expect(malformed.statusKnown).toBe(false)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('только после порога ошибок показывает кнопку repair', () => {
     const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
     try {

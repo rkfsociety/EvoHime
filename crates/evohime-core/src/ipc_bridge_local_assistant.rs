@@ -475,6 +475,17 @@ struct HiveLifecycleRequest {
 // Escaping quotes, backslashes and JSON whitespace can nearly double the
 // inner bytes. Keep every other operation at the original 8 KiB ceiling.
 fn local_assistant_payload_limit(operation: &str, client: &AuthenticatedIpcClient) -> usize {
+    if matches!(
+        operation,
+        "local_bridge.owner_native_hello_v2"
+            | "local_bridge.owner_native_prepare_v2"
+            | "local_bridge.owner_native_commit_v2"
+            | "local_bridge.owner_native_cancel_v2"
+    ) && client.client_role == "shell"
+        && client.owner_shell_verified
+    {
+        return 16 * 1024;
+    }
     if operation == "local_bridge.hive_project_specialists"
         && client.client_role == "cli"
         && client
@@ -2939,6 +2950,68 @@ impl IpcBridge {
                 )
                 .await
             }
+            (
+                "shell",
+                "local_bridge.owner_native_hello_v2"
+                | "local_bridge.owner_native_prepare_v2"
+                | "local_bridge.owner_native_commit_v2"
+                | "local_bridge.owner_native_cancel_v2",
+            ) => {
+                if !client.owner_shell_verified
+                    || client.is_hive_daemon()
+                    || !client.has_capability("ordinary_chat_turn_queue")
+                    || !client.has_capability("ordinary_chat_native_owner_v2")
+                    || !self
+                        .journal
+                        .owner_shell_is_live(&client.connection_generation)
+                    || id != "local-assistant-ordinary-queue"
+                    || request.expected_version != 0
+                {
+                    return Err("permission_denied");
+                }
+                if request.operation == "local_bridge.owner_native_hello_v2" {
+                    if !request.payload.is_empty() {
+                        return Err("invalid_request");
+                    }
+                    crate::ordinary_chat_turn_queue::native_hello_v2(
+                        &self.journal,
+                        &client.connection_generation,
+                    )
+                    .await
+                } else if request.operation == "local_bridge.owner_native_cancel_v2" {
+                    let input =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    crate::ordinary_chat_turn_queue::native_cancel_v2(
+                        &self.journal,
+                        &client.connection_generation,
+                        input,
+                    )
+                    .await
+                } else if request.operation == "local_bridge.owner_native_prepare_v2" {
+                    let input =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    crate::ordinary_chat_turn_queue::native_prepare_v2(
+                        &self.journal,
+                        &client.connection_generation,
+                        input,
+                    )
+                    .await
+                } else {
+                    let input =
+                        serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    let coordinator = self
+                        .coordinator
+                        .as_ref()
+                        .ok_or("task_runtime_unavailable")?;
+                    crate::ordinary_chat_turn_queue::native_commit_v2(
+                        &self.journal,
+                        coordinator,
+                        &client.connection_generation,
+                        input,
+                    )
+                    .await
+                }
+            }
             ("shell", "local_bridge.owner_queue_poll") => {
                 if !client
                     .client_capabilities
@@ -2970,7 +3043,7 @@ impl IpcBridge {
                         .client_capabilities
                         .iter()
                         .any(|cap| cap == "ordinary_chat_signed_followup"),
-                    client.has_capability("ordinary_chat_native_antigravity_v1")
+                    client.has_capability("ordinary_chat_native_owner_v2")
                         && self
                             .journal
                             .owner_shell_is_live(&client.connection_generation),
@@ -3012,7 +3085,7 @@ impl IpcBridge {
                 // native Main capability. A generic ordinary queue owner is
                 // never a native authority.
                 if input.is_native()
-                    && (!client.has_capability("ordinary_chat_native_antigravity_v1")
+                    && (!client.has_capability("ordinary_chat_native_owner_v2")
                         || !self
                             .journal
                             .owner_shell_is_live(&client.connection_generation))

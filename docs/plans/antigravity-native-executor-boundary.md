@@ -11,3 +11,41 @@ One dedicated process/job must own the correlated session. Mark dispatch unknown
 The next source slice includes a dedicated ordinary-chat coordinator, a separate owner confirmation at the main window, one-use FIFO receipt and durable dispatch fences, an owned Windows process and bounded ACP transport, plus a gated renderer route. Its capability is intentionally disabled until the matching Core, Shell and renderer have passed CI and installed Windows acceptance. Only the previously observed Carbon/Medium mapping is admitted in this pilot. It is not a general model catalog mapping and is not an unattended Hive executor. A cancellation or unknown cleanup outcome must not permit an automatic retry, fallback or another native launch. The next acceptance step is a disposable registered test project, exact native owner confirmation, model/config verification, terminal event and clean process teardown, followed by negative tests for stale consent, cancellation and restart. Unattended Hive needs a separately verified OS isolation and authority boundary; the Job Object and ACP handshake are not that boundary.
 
 31 December 2026: the source candidate passed the [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/52877032358) and all nine related workflows for `776d54908fb810faf82ba603b8cf05f7375a898b`; the [compatible release 1400](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1400) is published. Core 1045, Shell 277 and UI 606 include the gated source. This does not establish installed acceptance: downloaded binaries and a live native prompt have not been verified. The capability remains disabled; no unattended Hive execution or general model mapping is asserted.
+
+## Owner admission V2 source candidate
+
+The ordinary-chat selector is off by default. Core and Shell negotiate
+`ordinary_chat_native_owner_v2` and a separate version-2 owner handshake.
+Legacy peers and metadata-only capabilities cannot authorize native execution.
+Generic StartTask rejects all native requests. Only the verified owner Shell
+may prepare an exact registered project, chat, task, message and prompt.
+Core records a short-lived preflight snapshot. Main displays the executable
+hash, native authority and prompt in a Windows-owned confirmation. The commit
+uses an immediate SQLite transaction to consume that preparation and insert
+the exact FIFO turn and scope together. Session and Core generation, expiry,
+scope digest and confirmation are checked again before dispatch. The existing
+native worker retains its executable hash check, ACP readback, durable unknown
+fence and cancellation handling. An expired or ambiguous operation is never
+automatically retried or routed elsewhere.
+
+This is a source candidate. No installed CLI version, executable hash, native
+dialog or terminal result has been verified for this revision. The preflight accepts the exact Carbon/Medium catalog ID on CLI 1.6.5 or
+1.6.7. The latter is a catalog-qualified candidate, with no live ACP claim.
+After owner consent, initialize must return the exact pinned CLI version and
+session/new plus config readback must match Carbon, Medium and default mode.
+Any mismatch rejects before prompt; binary identity and hash are pinned per request.
+Installed Windows acceptance remains required before release claims.
+
+The owner Main fingerprints the complete persisted chat under the chat mutation
+lock and rechecks it before commit. Core registers new conversations through
+the conversation store, binds the workspace and event sequence, and checks
+that sequence in the same transaction as the one-use CAS and FIFO insert.
+The queued event is the only permitted sequence change before dispatch.
+Cancellation invalidates the preparation; expiry, owner changes, replay,
+new chat events and unknown outcomes cannot authorize a retry.
+
+The 1.6.7 catalog does not establish ACP compatibility. The required installed
+acceptance is an owner-approved disposable chat with initialize version 1.6.7,
+session/new, exact model/thought/mode readback, one correlated prompt and terminal
+result, followed by clean process teardown. Reject mismatched readback before
+sending prompt bytes. Synthetic regression tests do not establish this result.
