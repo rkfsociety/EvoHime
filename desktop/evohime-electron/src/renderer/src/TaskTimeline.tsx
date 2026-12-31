@@ -2206,7 +2206,7 @@ export function TaskTimeline({
                     disabled={busy}
                     nativeSelected={nativePilotSelected}
                     nativeAvailable={nativeUnavailableReason === undefined}
-                    nativeUnavailableReason={nativeUnavailableReason}
+                    {...(nativeUnavailableReason === undefined ? {} : { nativeUnavailableReason })}
                     onNativeChange={selected => setNativePilotScope(selected ? chatScope : null)}
                   />
                 </div>
