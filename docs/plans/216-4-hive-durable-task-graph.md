@@ -127,3 +127,16 @@ security gates, typed IPC/UI, CI и фактической приёмки под
 в [current-state.md](../current-state.md), точный SHA/CI/artifacts
 в [release-evidence.md](../release-evidence.md). До этого план
 остаётся активным; частичный этап не считается принятым.
+
+## Дополнение 31.12.2026: acceptance по фактическим фазам, а не количеству агентов
+
+В следующий сквозной срез включить:
+- [ ] Реальный путь direct обычной Королевы (не самостоятельный тест store): A→B блокирует B до durable accepted A; независимый C использует свободный подтверждённый slot; repeat/late report не запускает A ещё раз. После failed B accepted A/C сохраняются, исправляется только B. Bounded новое deployment должно вернуть truthful partial/unknown при неподдерживаемом backend.
+- [ ] Матрица сбоев: до записи intent, после регистрации до dispatch, после отправки до receipt, после сохранения receipt до передачи ответа, во время review/accepted, stop/cancel и restart; каждый effect либо подтверждённым образом ещё не выполнен, либо сверяется/unknown. Ни одного повторного внешнего эффекта, старый generation не может закрыть новый. Owner scope, project identity, lease и receipt проверяются на каждом переходе.
+- [ ] Одинаковый read-only сценарий при ceilings 1/2/4/8, но фактические requests/slots меряются отдельно от лимита. Никаких платных проб. Несколько допустимых ролей + один provider slot, пустой ready set и cooldown не означают ошибку idle; запись gate reason и времени пробуждения. Сопоставлять baseline/target с одинаковой моделью, базой и acceptance; стоимость unknown при отсутствии usage. Доля принятых обязательных узлов, число duplicate/lost assignments, reads, requests, bytes, usage, time и corrections; при невозможности замеров указать unavailable.
+- [ ] Goal acceptance: все обязательные критерии имеют exact evidence, stale CI не подтверждает текущий результат, failed review не уничтожает siblings; task завершена только по фактическому terminal status. Повтор goal_verify идемпотентен, unknown effect не считается success. Переход к 217/218 только для реально принятого среза (не общий launch count).
+
+Stage 216 не считается закрытым по одному synthetic тесту или наличию стека Core/daemon; live release и фактические ограничения отдельно. Сохранить существующий A/B, удалённое изменение плана и rollback.
+
+
+Приёмка экономии: на одном воспроизводимом наборе задач сравнить результаты 1/2/4/8 агентов и исходный вариант без shared evidence; показать отсутствие повторной идентичной работы, стоимость/токены на подтверждённый результат, не увеличив число непроверенных результатов или нарушений изоляции. Независимый CI fixture условных тарифов проверяет cached/miss, валюту, границу суток, thinking как подмножество output, неизвестный тариф и запрет платного fallback; не подменять fixture реальным счётом провайдера.

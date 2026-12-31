@@ -1,0 +1,19 @@
+# 221.2. Runtime lifecycle, admission и reconciliation
+
+Blocking: 221.1, существующие Core-owned task/ordinary queue/goal lifecycle и разрешённые owner effect primitives.
+Optional: актуальный срез 193/208/209; 216/217 не должны блокировать safe sequential ordinary path.
+
+## Runtime
+
+1. Сначала подтвердить readback с существующим Core journal/GoalStore: запрос только metadata, valid signature и exact owner scope. Проверять canonical project_admitted/resolve_project_identity, chat membership, exact task binding. task_completed сам по себе не success; читать фактический terminal_status и typed reasons. Unknown/partial и отсутствие записи не заменять idle/completed.
+2. Safe create project/chat только через подтверждённый owner path (existing project_create control, Shell registration/reservation и list readback). Никаких произвольных root paths/регистраций или устаревших shadow projects. Exact project identity/operation receipt, duplicate/retry returns same ID. Изменение network scope отдельно не разрешено.
+3. Normal chat setup: route/model/effort/PermissionMode/isolation pins из поддержанного capability catalogue и owner admission. Full access внешний admin scope отличается от task tool permission. Existing read-only seed остается read-only; настоящий writable/full task — только после фактической проверки grant chain и effect path, не UI label. Unsupported selection returns precise blocked/unavailable, нет silent paid fallback. Сохранять старые read-only scenarios.
+4. Для followup и queue use ordinary_chat_turn_queue.rs/existing signed control, Shell owner binding, durable parent/predecessor. FIFO, run generation, exactly-once dispatch intent. User chat remains separate from Hive and native one-shot; не маскировать unavailable как queued. Для progress/readback подписанная квитанция current state, no model calls on read.
+5. Lifecycle operations (stop/cancel, archive, targeted delete) проверяют точный scope+identity+revision, current task/active usage and actual Shell effect. Stop request accepted ≠ terminal cancelled; archive/delete не допустимы пока task/unknown ownership unresolved. Удалять только явно указанный owner-authorized чат; не касаться истории других людей/проектов. После удаления хранить typed historical tombstone/receipt, не восстанавливать listing старым stale event. Approval answers — exact pending approval under same task and owner permission, no blanket allow.
+6. Reconcile restart/disconnect after request before effect dispatch, after dispatch before receipt, after completed event before update. Reuse scoped idempotency and existing queue generation, no blind resubmit or duplicate chat. If external effect unknown, bounded readback/reconciliation only, not a second model call.
+
+Файлы-владельцы: ipc_bridge_local_assistant_*.rs соответствующих операций, local_assistant_selected_seed.rs, ordinary_chat_turn_queue.rs, conversation_event_log.rs, local_assistant_followup.rs, owner_effect_coordinator.rs, task_ownership_lease_fencing.rs, desktop/evohime-electron/src/main/local-assistant-chat-lifecycle.ts и local-assistant-ordinary-tasks.ts. Новый writer/dispatcher запрещён.
+
+## Verification, rollback, release evidence
+
+CI: fake transport/real owner fixture + persistent store, wrong project/chat/task/grant, stale reply/duplicate/out-of-order, provider exact selected seed/no fallback, active chat delete blocked, terminal partial/unknown, duplicate prompt, owner revoke across restart, unknown commit effect no resubmit, legacy one-shot support. Для каждой операции записать redacted request/response binding, owner calls/receipts/counts, actual admitted/terminal semantics. Runtime fail-closed; откат инвалидирует новые capabilities, сохраняет existing receipts/checkpoints, не повышает scopes. Не вызывать модель ради проверки подключения. AGENTS CI-only.
