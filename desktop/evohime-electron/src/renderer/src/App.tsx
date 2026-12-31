@@ -42,6 +42,7 @@ import { useUiSnapshotAttestation } from './ui-snapshot-attestation'
 import { appShortcutAction, isOrdinaryComposerTarget } from './app-shortcuts'
 import { isUiChatTarget, matchesUiView, UiViewPresented, useUiViewNavigation, type UiViewSnapshot } from './ui-view-navigation'
 import { useChatLifecycleReadiness } from './chat-lifecycle-readiness'
+import { useStartupPresentation } from './startup-presentation'
 import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
 
 const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
@@ -76,9 +77,6 @@ const STATE_LABELS: Record<ConnectionState, string> = {
   degraded: 'Ограниченный режим',
   fatal: 'Критическая ошибка'
 }
-
-/** Transient startup phases that collapse into the calm «Запуск» pill on a cold start. */
-const COLD_START_PHASES: readonly ConnectionState[] = ['connecting', 'reconnecting', 'replaying', 'resyncing']
 
 type ViewId = 'chat' | 'scheduled' | 'operations' | 'hive' | 'listening'
 
@@ -277,7 +275,6 @@ function AppContent(): React.JSX.Element {
   }, [])
   // Пока Core ни разу не подключился и не завершил синхронизацию + загрузку
   // стартовых данных, холодный запуск показывается одной спокойной фазой «Запуск».
-  const [everConnected, setEverConnected] = useState(false)
   const [bootBypassed, setBootBypassed] = useState(false)
   const activeTaskIds = state?.activeTaskIds
   const appBusy = useMemo(() => isAppBusy(events, repair, activeTaskIds), [events, repair, activeTaskIds])
@@ -286,9 +283,8 @@ function AppContent(): React.JSX.Element {
     activeTaskIds === null ? t('Ожидание состояния Core') :
     activeTaskIds === undefined ? t('Состояние по истории событий') : undefined
   const bootReady = state !== null && state.connection === 'connected' && !providerLoading && identityLoaded
-  useEffect(() => {
-    if (bootReady) setEverConnected(true)
-  }, [bootReady])
+  const connection = state?.connection ?? 'starting'
+  const { everConnected, displayConnection } = useStartupPresentation(connection, bootReady)
   const api = useShellApi()
   const changeWorkspace = useCallback((nextWorkspace: string | null) => {
     if (!sameWorkspacePath(workspaceRef.current, nextWorkspace)) setChatId(null)
@@ -567,13 +563,6 @@ function AppContent(): React.JSX.Element {
     )
   }
 
-  const connection = state?.connection ?? 'starting'
-  // Фазы до первого подключения в сессии сворачиваются в «Запуск»: пилюля
-  // перестаёт мигать label'ами на каждом шаге стартовой машины состояний.
-  const displayConnection =
-    !everConnected && (COLD_START_PHASES.includes(connection) || connection === 'connected')
-      ? 'starting'
-      : connection
   const personalChatOpen = view === 'chat' && chatId === PERSONAL_CHAT_ID
   const title = personalChatOpen ? t(PERSONAL_CHAT_TITLE) : view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
   const showSidePanels = workbenchVisible || browserVisible || traceOpen

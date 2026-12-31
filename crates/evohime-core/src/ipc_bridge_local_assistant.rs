@@ -5,6 +5,7 @@ use super::*;
 use evohime_local_storage::remote_conversation_channels_store as store;
 use evohime_service_contract::remote_conversation_channels as channel;
 use serde::{Deserialize, Serialize};
+
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -15,6 +16,8 @@ mod autonomy_control;
 mod chat_control;
 #[path = "ipc_bridge_local_assistant_chat_lifecycle.rs"]
 mod chat_lifecycle;
+#[path = "ipc_bridge_local_assistant_readback.rs"]
+mod chat_readback;
 #[path = "ipc_bridge_local_assistant_followup.rs"]
 mod followup_control;
 #[path = "ipc_bridge_local_assistant_lifecycle.rs"]
@@ -42,6 +45,7 @@ const SIGNED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_followup";
 const SELECTED_SEED_CAPABILITY: &str = "ordinary_chat_selected_seed";
 const OWNER_WRITE_POLICY_CAPABILITY: &str = "ordinary_chat_owner_write_policy_v1";
 const OWNER_EFFECT_CAPABILITY: &str = "ordinary_chat_owner_effect_v1";
+const CHAT_READBACK_CAPABILITY: &str = "ordinary_chat_readback_v1";
 
 pub(crate) fn local_assistant_effect_active_connection(
     db: &rusqlite::Connection,
@@ -224,6 +228,14 @@ struct GrantScope {
     allow_ui_window_snapshot: bool,
     #[serde(default, alias = "m", skip_serializing_if = "app_updates_disabled")]
     allow_chat_management: bool,
+    /// Explicit read-only access to ordinary chat metadata and Goal state.
+    #[serde(
+        default,
+        rename = "r",
+        alias = "allow_ordinary_chat_readback",
+        skip_serializing_if = "app_updates_disabled"
+    )]
+    allow_ordinary_chat_readback: bool,
     #[serde(default, alias = "d", skip_serializing_if = "app_updates_disabled")]
     allow_chat_deletion: bool,
     #[serde(
@@ -301,6 +313,8 @@ struct ApproveRequest {
     #[serde(default)]
     allow_chat_management: bool,
     #[serde(default)]
+    allow_ordinary_chat_readback: bool,
+    #[serde(default)]
     allow_chat_deletion: bool,
     #[serde(default)]
     allow_project_create: bool,
@@ -338,6 +352,8 @@ struct UpdateScopeRequest {
     #[serde(default)]
     allow_chat_management: bool,
     #[serde(default)]
+    allow_ordinary_chat_readback: bool,
+    #[serde(default)]
     allow_chat_deletion: bool,
     #[serde(default)]
     allow_project_create: bool,
@@ -361,6 +377,7 @@ impl From<UpdateScopeRequest> for ApproveRequest {
             allow_ui_snapshot: value.allow_ui_snapshot,
             allow_ui_window_snapshot: value.allow_ui_window_snapshot,
             allow_chat_management: value.allow_chat_management,
+            allow_ordinary_chat_readback: value.allow_ordinary_chat_readback,
             allow_chat_deletion: value.allow_chat_deletion,
             allow_project_create: value.allow_project_create,
             allow_project_specialists: value.allow_project_specialists,
@@ -613,6 +630,7 @@ fn project_scope(
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
+        allow_ordinary_chat_readback: false,
         allow_chat_deletion: false,
         allow_project_create: false,
         allow_project_specialists: false,
@@ -634,6 +652,7 @@ fn inventory_scope() -> GrantScope {
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
+        allow_ordinary_chat_readback: false,
         allow_chat_deletion: false,
         allow_project_create: false,
         allow_project_specialists: false,
@@ -658,6 +677,7 @@ fn all_projects_scope() -> GrantScope {
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
+        allow_ordinary_chat_readback: false,
         allow_chat_deletion: false,
         allow_project_create: false,
         allow_project_specialists: false,
@@ -671,6 +691,7 @@ fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
         serde_json::to_string(&json!({
             "k": scope.scope_kind, "p": scope.project_id,
             "b": scope.binding_digest, "a": scope.allow_proposals,
+            "r": scope.allow_ordinary_chat_readback,
         }))
     } else {
         serde_json::to_string(scope)
@@ -684,7 +705,8 @@ fn encode_scope(scope: &GrantScope) -> Result<String, &'static str> {
             "s": scope.allow_ordinary_task_selected, "i": scope.allow_ui_snapshot,
             "q": scope.allow_ordinary_task_ask, "f": scope.allow_ordinary_task_full,
             "w": scope.allow_ui_window_snapshot,
-            "m": scope.allow_chat_management, "d": scope.allow_chat_deletion,
+            "m": scope.allow_chat_management, "r": scope.allow_ordinary_chat_readback,
+            "d": scope.allow_chat_deletion,
             "c": scope.allow_project_create,
             "y": scope.allow_project_specialists,
         }))
@@ -718,6 +740,7 @@ fn approved_scope(
             && (!input.scope_kind.has_all_projects()
                 || !input.allow_ordinary_tasks
                 || !input.allow_ordinary_task_selected))
+        || (input.allow_ordinary_chat_readback && input.scope_kind != GrantScopeKind::FullControl)
         || (input.allow_chat_deletion && !input.allow_chat_management)
         || (input.allow_project_specialists && !input.scope_kind.has_all_projects())
     {
@@ -727,6 +750,7 @@ fn approved_scope(
         GrantScopeKind::Project | GrantScopeKind::ProjectAndHiveInventory => {
             let mut scope = project_scope(settings, &input.project_id, input.allow_proposals)?;
             scope.scope_kind = input.scope_kind;
+            scope.allow_ordinary_chat_readback = input.allow_ordinary_chat_readback;
             Ok(scope)
         }
         GrantScopeKind::HiveInventory if input.project_id.is_empty() && !input.allow_proposals => {
@@ -744,6 +768,7 @@ fn approved_scope(
             scope.allow_ui_snapshot = input.allow_ui_snapshot;
             scope.allow_ui_window_snapshot = input.allow_ui_window_snapshot;
             scope.allow_chat_management = input.allow_chat_management;
+            scope.allow_ordinary_chat_readback = input.allow_ordinary_chat_readback;
             scope.allow_chat_deletion = input.allow_chat_deletion;
             scope.allow_project_create = input.allow_project_create;
             scope.allow_project_specialists = input.allow_project_specialists;
@@ -1000,6 +1025,7 @@ fn projection(record: &channel::ChannelConnection, now: i64) -> Result<Value, &'
         "allow_ui_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_snapshot),
         "allow_ui_window_snapshot":scope.as_ref().is_some_and(|value|value.allow_ui_window_snapshot),
         "allow_chat_management":scope.as_ref().is_some_and(|value|value.allow_chat_management),
+        "allow_ordinary_chat_readback":scope.as_ref().is_some_and(|value|value.allow_ordinary_chat_readback),
         "allow_chat_deletion":scope.as_ref().is_some_and(|value|value.allow_chat_deletion),
         "allow_project_create":scope.as_ref().is_some_and(|value|value.allow_project_create),
         "allow_project_specialists":scope.as_ref().is_some_and(|value|value.allow_project_specialists),
@@ -1024,6 +1050,9 @@ fn public_pairing_projection(
         fields.remove("allow_ui_snapshot");
         fields.remove("allow_ui_window_snapshot");
         fields.remove("allow_chat_management");
+        fields.remove("allow_ordinary_chat_readback");
+        // Capability discovery is not consent; the owner must still opt in.
+        fields.insert("ordinary_chat_readback_supported".to_owned(), json!(true));
         fields.remove("allow_chat_deletion");
         fields.remove("allow_project_create");
         fields.remove("allow_project_specialists");
@@ -1533,6 +1562,7 @@ fn owner_proposal_target(
         allow_ui_snapshot: false,
         allow_ui_window_snapshot: false,
         allow_chat_management: false,
+        allow_ordinary_chat_readback: false,
         allow_chat_deletion: false,
         allow_project_create: false,
         allow_project_specialists: false,
@@ -2611,6 +2641,10 @@ impl IpcBridge {
                 // task scope, not shell membership or an admission promise.
                 result["ordinary_task_settings"] = chat_control::effective_task_settings();
                 result["ordinary_task_scope_allowed"] = json!(scope.allow_ordinary_tasks);
+                let readback_supported = client.has_capability(CHAT_READBACK_CAPABILITY);
+                result["ordinary_chat_readback_supported"] = json!(readback_supported);
+                result["ordinary_chat_readback_scope_allowed"] =
+                    json!(readback_supported && scope.allow_ordinary_chat_readback);
                 if selected_seed_negotiated(client) {
                     result["ordinary_task_selected_scope_allowed"] = json!(false);
                 }
@@ -4006,6 +4040,43 @@ impl IpcBridge {
                 fields.insert("project_id".into(), json!(target.project_id));
                 Ok(result)
             }
+            ("cli", "local_bridge.ordinary_chat_readback") => {
+                if !client.has_capability(CHAT_READBACK_CAPABILITY) {
+                    return Err("permission_denied");
+                }
+                let input: chat_readback::SignedOrdinaryChatReadback =
+                    serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                let intent = input.intent();
+                chat_readback::validate_intent(&intent)?;
+                let digest = chat_readback::request_digest(&intent)?;
+                let nonce = take_nonce(&client.client_id, id)?;
+                let db = self.journal.database().lock().await;
+                let now = crate::task_memory::now_millis() as i64;
+                let record = load_active_connection(db.connection(), id, now)?;
+                let scope = active_scope(&record, now)?;
+                if !scope.allow_ordinary_chat_readback {
+                    return Err("permission_denied");
+                }
+                if request.expected_version != record.revision {
+                    return Err("revision_conflict");
+                }
+                verify_project_signature(
+                    &record,
+                    &client.client_id,
+                    request_id,
+                    &nonce,
+                    &intent.project_id,
+                    &SignedProposal {
+                        operation: "local_bridge.ordinary_chat_readback",
+                        proposal_id: intent.chat_id.as_deref().unwrap_or(""),
+                        goal_sha256: &digest,
+                        signature: &input.signature,
+                    },
+                    now,
+                )?;
+                status_admitted(id)?;
+                chat_readback::readback_value(&db, &scope, &intent)
+            }
             ("cli", "local_bridge.schedule_set_enabled") => {
                 let input: ScheduleSetRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
@@ -4575,6 +4646,7 @@ mod tests {
             allow_ui_snapshot: false,
             allow_ui_window_snapshot: false,
             allow_chat_management: false,
+            allow_ordinary_chat_readback: false,
             allow_chat_deletion: false,
             allow_project_create: false,
             allow_project_specialists: false,
@@ -4589,6 +4661,7 @@ mod tests {
     fn snapshot_scope_is_explicit_and_never_implicit_in_full_control() {
         let legacy = all_projects_scope();
         assert!(!legacy.allow_ui_snapshot);
+        assert!(!legacy.allow_ordinary_chat_readback);
         let serialized = encode_scope(&legacy).unwrap();
         assert!(!serialized.contains("allow_ui_snapshot"));
         assert!(!serialized.contains("allow_project_specialists"));
@@ -4596,22 +4669,61 @@ mod tests {
         assert!(!decoded.allow_ui_snapshot);
         let mut explicit = legacy;
         explicit.allow_ui_snapshot = true;
+        explicit.allow_ordinary_chat_readback = true;
         explicit.allow_project_create = true;
         explicit.allow_project_specialists = true;
         let encoded = encode_scope(&explicit).unwrap();
         let recovered: GrantScope = serde_json::from_str(&encoded).unwrap();
         assert!(recovered.allow_ui_snapshot);
+        assert!(recovered.allow_ordinary_chat_readback);
         assert!(recovered.allow_project_specialists);
         let approved: ApproveRequest = serde_json::from_value(json!({
             "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
         }))
         .unwrap();
         assert!(!approved.allow_ui_snapshot);
+        assert!(!approved.allow_ordinary_chat_readback);
         let update: UpdateScopeRequest = serde_json::from_value(json!({
             "fingerprint":"f","scope_kind":"full_control","allow_proposals":true
         }))
         .unwrap();
-        assert!(!ApproveRequest::from(update).allow_ui_snapshot);
+        let updated_legacy = ApproveRequest::from(update);
+        assert!(!updated_legacy.allow_ui_snapshot);
+        assert!(!updated_legacy.allow_ordinary_chat_readback);
+        let explicit_approved: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"full_control","allow_proposals":true,
+            "allow_ordinary_chat_readback":true
+        }))
+        .unwrap();
+        assert!(explicit_approved.allow_ordinary_chat_readback);
+        assert!(
+            approved_scope(
+                &crate::hive_settings::HiveSettings::default(),
+                &explicit_approved
+            )
+            .unwrap()
+            .allow_ordinary_chat_readback
+        );
+        let project_readback: ApproveRequest = serde_json::from_value(json!({
+            "fingerprint":"f","scope_kind":"project","project_id":"project-a",
+            "allow_proposals":false,"allow_ordinary_chat_readback":true
+        }))
+        .unwrap();
+        assert!(approved_scope(
+            &crate::hive_settings::HiveSettings::default(),
+            &project_readback
+        )
+        .is_err());
+        let mut combined_inventory = all_projects_scope();
+        combined_inventory.scope_kind = GrantScopeKind::ProjectAndHiveInventory;
+        combined_inventory.project_id = format!("shell-project-{}", "c".repeat(64));
+        combined_inventory.binding_digest = "d".repeat(64);
+        let combined_encoded = encode_scope(&combined_inventory).unwrap();
+        assert!(combined_encoded.contains("\"r\":false"));
+        assert_eq!(
+            serde_json::from_str::<GrantScope>(&combined_encoded).unwrap(),
+            combined_inventory
+        );
 
         let mut maximal = all_projects_scope();
         maximal.allow_app_updates = true;
@@ -4621,6 +4733,7 @@ mod tests {
         maximal.allow_ui_snapshot = true;
         maximal.allow_ui_window_snapshot = true;
         maximal.allow_chat_management = true;
+        maximal.allow_ordinary_chat_readback = true;
         maximal.allow_chat_deletion = true;
         maximal.allow_project_create = true;
         let encoded = encode_scope(&maximal).unwrap();
@@ -4628,6 +4741,7 @@ mod tests {
         assert!(encoded.contains("\"g\":true"));
         assert!(encoded.contains("\"s\":true"));
         assert!(encoded.contains("\"i\":true"));
+        assert!(encoded.contains("\"r\":true"));
         assert!(encoded.contains("\"c\":true"));
         assert!(!encoded.contains("allow_global_autonomy"));
         assert_eq!(
@@ -4863,6 +4977,8 @@ mod tests {
         let record = load_active_connection(&database, id, 12).unwrap();
         let owner = projection(&record, 12).unwrap();
         let public = public_pairing_projection(&record, 12).unwrap();
+        assert_eq!(public["ordinary_chat_readback_supported"], true);
+        assert!(public.get("allow_ordinary_chat_readback").is_none());
         for field in [
             "allow_ui_snapshot",
             "allow_chat_management",

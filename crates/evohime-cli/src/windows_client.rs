@@ -335,6 +335,29 @@ pub async fn run(command: Command) -> ExitCode {
             }
             Err(()) => ExitCode::InvalidInvocation,
         },
+        Command::BridgeOrdinaryChatReadback {
+            connection_id,
+            project_id,
+            mode,
+            chat_id,
+            task_id,
+        } => match read_bridge_stdin(1024) {
+            Ok(key) => {
+                let result = client
+                    .local_bridge_ordinary_chat_readback(
+                        &connection_id,
+                        &key,
+                        &mode,
+                        &project_id,
+                        chat_id.as_deref(),
+                        task_id.as_deref(),
+                    )
+                    .await;
+                key.into_bytes().fill(0);
+                bridge_result(result)
+            }
+            Err(()) => ExitCode::InvalidInvocation,
+        },
         Command::BridgeOrdinaryProjectCreate {
             connection_id,
             operation_id,

@@ -667,6 +667,28 @@ describe('local assistant owner consent',()=>{
     }))
   })
 
+  it('explicitly grants ordinary chat readback in a new Full access choice and keeps it off in an old grant',()=>{
+    const pairing={...grant,ordinary_chat_readback_supported:true}
+    const {rerender}=render(surface([],false,true,'connected',false))
+    rerender(surface([response({grants:[pairing],projects})],false,true,'connected',false))
+    const modal=screen.getByRole('dialog',{name:'Подключить локального ассистента?'})
+    fireEvent.click(within(modal).getByRole('radio',{name:'Полный доступ'}))
+    expect(summaryParagraphText(modal,'В это разрешение входят:')).toContain('метаданные обычных чатов и целей только для чтения')
+    fireEvent.click(within(modal).getByRole('checkbox',{name:'Я сравнил отпечаток моего локального адаптера.'}))
+    fireEvent.click(within(modal).getByRole('button',{name:'Разрешить полный доступ'}))
+    expect(invoke).toHaveBeenLastCalledWith('core.remoteConversationChannels',expect.objectContaining({
+      operation:'local_bridge.approve',connectionId,expectedVersion:1,
+      payload:JSON.stringify({fingerprint,scope_kind:'full_control',allow_proposals:true,allow_app_updates:true,
+        allow_ordinary_tasks:true,allow_ordinary_chat_readback:true})
+    }))
+    cleanup()
+    const old={...grant,state:'active',version:2,scope_kind:'full_control',project_id:null,allow_proposals:true,allow_ordinary_tasks:true,allow_ordinary_chat_readback:false}
+    render(surface([response({grants:[old],projects})]))
+    fireEvent.click(screen.getByRole('button',{name:'Изменить разрешения'}))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('radio',{name:'Настроить'}))
+    expect((within(screen.getByRole('dialog')).getByRole('checkbox',{name:/метаданные обычных чатов/}) as HTMLInputElement).checked).toBe(false)
+  })
+
 
   it('does not broaden an existing full grant; project creation is independently editable with fresh verification',()=>{
     locale.value='en'

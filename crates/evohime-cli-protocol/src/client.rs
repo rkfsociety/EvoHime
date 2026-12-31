@@ -13,6 +13,7 @@ pub struct CoreClient<S> {
     pub(crate) signed_followup_supported: bool,
     pub(crate) selected_seed_supported: bool,
     pub(crate) selected_permission_modes_supported: bool,
+    pub(crate) ordinary_chat_readback_supported: bool,
 }
 
 impl<S> CoreClient<S>
@@ -41,6 +42,7 @@ where
             signed_followup_supported: false,
             selected_seed_supported: false,
             selected_permission_modes_supported: false,
+            ordinary_chat_readback_supported: false,
         };
         let challenge = client.read_event().await?;
         let nonce = challenge_nonce(&challenge)?;
@@ -67,6 +69,7 @@ where
                             "ordinary_chat_signed_followup".into(),
                             "ordinary_chat_selected_seed".into(),
                             "ordinary_chat_permission_modes_v1".into(),
+                            "ordinary_chat_readback_v1".into(),
                         ],
                         client_role: "cli".into(),
                         nonce,
@@ -80,6 +83,7 @@ where
         client.signed_followup_supported = signed_followup_advertised(&ready);
         client.selected_seed_supported = selected_seed_advertised(&ready);
         client.selected_permission_modes_supported = selected_permission_modes_advertised(&ready);
+        client.ordinary_chat_readback_supported = ordinary_chat_readback_advertised(&ready);
         Ok(client)
     }
 
@@ -133,6 +137,14 @@ fn selected_seed_advertised(event: &generated::EventEnvelope) -> bool {
         &event.event,
         Some(generated::event_envelope::Event::Ready(info))
             if info.core_info.as_ref().is_some_and(|core| core.capabilities.iter().any(|capability| capability == "ordinary_chat_selected_seed"))
+    )
+}
+
+fn ordinary_chat_readback_advertised(event: &generated::EventEnvelope) -> bool {
+    matches!(
+        &event.event,
+        Some(generated::event_envelope::Event::Ready(info))
+            if info.core_info.as_ref().is_some_and(|core| core.capabilities.iter().any(|capability| capability == "ordinary_chat_readback_v1"))
     )
 }
 
@@ -198,5 +210,24 @@ mod capability_tests {
                 .push("ordinary_chat_permission_modes_v1".into());
         }
         assert!(selected_permission_modes_advertised(&event));
+        assert!(!ordinary_chat_readback_advertised(&event));
+        if let Some(generated::event_envelope::Event::Ready(ready)) = &mut event.event {
+            ready
+                .core_info
+                .as_mut()
+                .unwrap()
+                .capabilities
+                .push("ordinary_chat_readback_v1_legacy".into());
+        }
+        assert!(!ordinary_chat_readback_advertised(&event));
+        if let Some(generated::event_envelope::Event::Ready(ready)) = &mut event.event {
+            ready
+                .core_info
+                .as_mut()
+                .unwrap()
+                .capabilities
+                .push("ordinary_chat_readback_v1".into());
+        }
+        assert!(ordinary_chat_readback_advertised(&event));
     }
 }

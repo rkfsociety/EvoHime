@@ -1778,6 +1778,193 @@ struct OrdinaryCreateStatusRequest<'a> {
     operation_id: &'a str,
 }
 
+#[derive(serde::Serialize)]
+struct OrdinaryChatReadbackIntent<'a> {
+    schema_version: u32,
+    mode: &'a str,
+    project_id: &'a str,
+    chat_id: Option<&'a str>,
+    task_id: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+struct OrdinaryChatReadbackRequest<'a> {
+    schema_version: u32,
+    mode: &'a str,
+    project_id: &'a str,
+    chat_id: Option<&'a str>,
+    task_id: Option<&'a str>,
+    signature: &'a str,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadbackChat {
+    chat_id: String,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadbackInventory {
+    schema_version: u32,
+    project_id: String,
+    chats: Vec<ReadbackChat>,
+    truncated: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadbackCriterion {
+    criterion_id: String,
+    statement: String,
+    status: String,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadbackGoal {
+    goal_id: String,
+    objective: String,
+    status: String,
+    criteria: Vec<ReadbackCriterion>,
+    progress_summary: String,
+    completed_criteria: Vec<String>,
+    remaining_criteria: Vec<String>,
+    blockers: Vec<String>,
+    next_action: Option<String>,
+    updated_at_ms: i64,
+    text_truncated: bool,
+    criteria_truncated: bool,
+    completed_criteria_truncated: bool,
+    remaining_criteria_truncated: bool,
+    blockers_truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ReadbackTaskState {
+    Unbound,
+    Unknown,
+    Running,
+    Completed,
+    Partial,
+    BudgetExhausted,
+    Failed,
+    Stopped,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ReadbackSnapshot {
+    schema_version: u32,
+    project_id: String,
+    chat: ReadbackChat,
+    task_id: Option<String>,
+    task_state: ReadbackTaskState,
+    goals: Vec<ReadbackGoal>,
+    goals_truncated: bool,
+}
+
+fn safe_readback_text(value: &str, max_chars: usize) -> bool {
+    value.chars().count() <= max_chars
+        && !value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+}
+
+fn valid_readback_token(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+}
+
+fn safe_readback_chat(chat: &ReadbackChat) -> bool {
+    valid_uuid(&chat.chat_id) && chat.created_at_ms >= 0 && chat.updated_at_ms >= chat.created_at_ms
+}
+
+fn safe_ordinary_chat_inventory(value: &Value, project_id: &str) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let result: ReadbackInventory = serde_json::from_value(value.clone()).map_err(|_| invalid)?;
+    if result.schema_version != 1
+        || result.project_id != project_id
+        || result.chats.len() > 64
+        || result.chats.iter().any(|chat| !safe_readback_chat(chat))
+        || result
+            .chats
+            .iter()
+            .map(|chat| chat.chat_id.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != result.chats.len()
+    {
+        return Err(invalid.into());
+    }
+    serde_json::to_value(result).map_err(|_| invalid.into())
+}
+
+fn safe_ordinary_chat_snapshot(
+    value: &Value,
+    project_id: &str,
+    chat_id: &str,
+    task_id: &str,
+) -> Result<Value, String> {
+    let invalid = "local_bridge_invalid_response";
+    let result: ReadbackSnapshot = serde_json::from_value(value.clone()).map_err(|_| invalid)?;
+    if result.schema_version != 1
+        || result.project_id != project_id
+        || result.chat.chat_id != chat_id
+        || !safe_readback_chat(&result.chat)
+        || result.task_id.as_deref() != Some(task_id)
+        || result.goals.len() > 32
+        || result.goals.iter().any(|goal| {
+            !valid_readback_token(&goal.goal_id)
+                || !safe_readback_text(&goal.objective, 128)
+                || !safe_readback_text(&goal.progress_summary, 128)
+                || !matches!(
+                    goal.status.as_str(),
+                    "active"
+                        | "paused"
+                        | "blocked"
+                        | "budget_limited"
+                        | "completed"
+                        | "failed"
+                        | "cancelled"
+                )
+                || goal.criteria.len() > 6
+                || goal.criteria.iter().any(|criterion| {
+                    !valid_readback_token(&criterion.criterion_id)
+                        || !safe_readback_text(&criterion.statement, 128)
+                        || !matches!(
+                            criterion.status.as_str(),
+                            "pending" | "verified" | "failed" | "blocked"
+                        )
+                })
+                || goal.completed_criteria.len() > 6
+                || goal.remaining_criteria.len() > 6
+                || goal.blockers.len() > 6
+                || goal
+                    .blockers
+                    .iter()
+                    .any(|value| !safe_readback_text(value, 128))
+                || goal
+                    .next_action
+                    .as_deref()
+                    .is_some_and(|value| !safe_readback_text(value, 128))
+                || goal.updated_at_ms < 0
+        })
+        || result
+            .goals
+            .iter()
+            .map(|goal| goal.goal_id.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != result.goals.len()
+    {
+        return Err(invalid.into());
+    }
+    serde_json::to_value(result).map_err(|_| invalid.into())
+}
+
 fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let rows = value["projects"].as_array().ok_or(invalid)?;
@@ -1896,6 +2083,8 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     for scope in [
         "chat_management_scope_allowed",
         "chat_deletion_scope_allowed",
+        "ordinary_chat_readback_supported",
+        "ordinary_chat_readback_scope_allowed",
         "ordinary_followup_scope_allowed",
         "ordinary_followup_status_scope_allowed",
     ] {
@@ -1906,6 +2095,8 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     }
     if (result["chat_deletion_scope_allowed"] == true
         && result["chat_management_scope_allowed"] != true)
+        || (result["ordinary_chat_readback_scope_allowed"] == true
+            && result["ordinary_chat_readback_supported"] != true)
         || (result["ordinary_followup_scope_allowed"] == true
             && result["ordinary_followup_status_scope_allowed"] != true)
         || (result["ordinary_followup_status_scope_allowed"] == true
@@ -2997,6 +3188,12 @@ where
             json!({"signature":hex::encode(keypair.sign(&message).as_ref())}),
         )?;
         let mut result = safe_ordinary_inventory(&self.bridge_exchange(envelope).await?)?;
+        let readback_supported = self.ordinary_chat_readback_supported
+            && result["ordinary_chat_readback_supported"] == true;
+        let readback_scope_allowed =
+            readback_supported && result["ordinary_chat_readback_scope_allowed"] == true;
+        result["ordinary_chat_readback_supported"] = json!(readback_supported);
+        result["ordinary_chat_readback_scope_allowed"] = json!(readback_scope_allowed);
         if !self.signed_followup_supported {
             result["ordinary_followup_scope_allowed"] = json!(false);
             result["ordinary_followup_status_scope_allowed"] = json!(false);
@@ -3010,6 +3207,80 @@ where
             }
         }
         Ok(result)
+    }
+
+    /// Reads exact ordinary chat metadata or one exact chat/task/Goal snapshot.
+    /// The call is unavailable unless Core advertises the compatible readback capability.
+    pub async fn local_bridge_ordinary_chat_readback(
+        &mut self,
+        id: &str,
+        key: &str,
+        mode: &str,
+        project_id: &str,
+        chat_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> Result<Value, String> {
+        if !valid_connection(id)
+            || !valid_project_id(project_id)
+            || !self.ordinary_chat_readback_supported
+        {
+            return Err("ordinary_chat_readback_unavailable".into());
+        }
+        match mode {
+            "inventory" if chat_id.is_none() && task_id.is_none() => {}
+            "snapshot" if chat_id.is_some_and(valid_uuid) && task_id.is_some_and(valid_uuid) => {}
+            _ => return Err("invalid_local_bridge_readback".into()),
+        }
+        let intent = OrdinaryChatReadbackIntent {
+            schema_version: 1,
+            mode,
+            project_id,
+            chat_id,
+            task_id,
+        };
+        let canonical = serde_json::to_string(&intent)
+            .map_err(|_| "invalid_local_bridge_readback".to_owned())?;
+        let digest = sha256_hex(canonical.as_bytes());
+        let keypair = credential(key)?;
+        let challenge = self.bridge_challenge(id).await?;
+        let operation = "local_bridge.ordinary_chat_readback";
+        let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
+        let message = session::local_assistant_project_challenge_message(
+            id,
+            &self.client_id,
+            challenge.version,
+            &envelope.request_id,
+            &challenge.nonce,
+            operation,
+            project_id,
+            chat_id.unwrap_or(""),
+            &digest,
+        );
+        let signature = hex::encode(keypair.sign(&message).as_ref());
+        let request = OrdinaryChatReadbackRequest {
+            schema_version: intent.schema_version,
+            mode: intent.mode,
+            project_id: intent.project_id,
+            chat_id: intent.chat_id,
+            task_id: intent.task_id,
+            signature: &signature,
+        };
+        Self::set_bridge_payload(
+            &mut envelope,
+            serde_json::to_value(request)
+                .map_err(|_| "invalid_local_bridge_readback".to_owned())?,
+        )?;
+        let result = self.bridge_exchange(envelope).await?;
+        match mode {
+            "inventory" => safe_ordinary_chat_inventory(&result, project_id),
+            "snapshot" => safe_ordinary_chat_snapshot(
+                &result,
+                project_id,
+                chat_id.ok_or("invalid_local_bridge_readback")?,
+                task_id.ok_or("invalid_local_bridge_readback")?,
+            ),
+            _ => Err("invalid_local_bridge_readback".into()),
+        }
     }
 
     /// Lists only schedules/runs bound to an explicitly selected registered Hive project.
@@ -3665,6 +3936,61 @@ mod projection_tests {
             .is_none());
         inventory["projects"] = json!([row.clone(), row]);
         assert!(safe_ordinary_inventory(&inventory).is_err());
+        let mut readback = json!({"schema_version":1,"projects":[],"truncated":false,
+            "ordinary_chat_readback_supported":true,"ordinary_chat_readback_scope_allowed":true});
+        assert_eq!(
+            safe_ordinary_inventory(&readback).unwrap()["ordinary_chat_readback_scope_allowed"],
+            true
+        );
+        readback["ordinary_chat_readback_supported"] = json!(false);
+        assert!(safe_ordinary_inventory(&readback).is_err());
+    }
+
+    #[test]
+    fn ordinary_chat_readback_rejects_foreign_ids_and_raw_content() {
+        let project_id = format!("shell-project-{}", "a".repeat(64));
+        let chat_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let task_id = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+        let inventory = json!({"schema_version":1,"project_id":project_id,"chats":[{
+            "chat_id":chat_id,"created_at_ms":1,"updated_at_ms":2
+        }],"truncated":false});
+        assert!(safe_ordinary_chat_inventory(&inventory, &project_id).is_ok());
+        assert!(safe_ordinary_chat_inventory(&inventory, "shell-project-foreign").is_err());
+        let snapshot = json!({"schema_version":1,"project_id":project_id,"chat":{
+            "chat_id":chat_id,"created_at_ms":1,"updated_at_ms":2
+        },"task_id":task_id,"task_state":"unknown","goals":[],"goals_truncated":false});
+        assert!(safe_ordinary_chat_snapshot(&snapshot, &project_id, chat_id, task_id).is_ok());
+        assert!(safe_ordinary_chat_snapshot(
+            &snapshot,
+            &project_id,
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            task_id
+        )
+        .is_err());
+        assert!(safe_ordinary_chat_snapshot(
+            &snapshot,
+            &project_id,
+            chat_id,
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        )
+        .is_err());
+        let mut raw = snapshot;
+        raw["chat_text"] = json!("PRIVATE_CHAT_FIXTURE");
+        assert!(safe_ordinary_chat_snapshot(&raw, &project_id, chat_id, task_id).is_err());
+        let goal_snapshot = json!({"schema_version":1,"project_id":project_id,"chat":{
+            "chat_id":chat_id,"created_at_ms":1,"updated_at_ms":2
+        },"task_id":task_id,"task_state":"partial","goals":[{
+            "goal_id":"goal-1","objective":"short","status":"active",
+            "criteria":[{"criterion_id":"c1","statement":"condition","status":"pending"}],
+            "progress_summary":"progress","completed_criteria":[],"remaining_criteria":["c1"],
+            "blockers":[],"next_action":null,"updated_at_ms":2,"text_truncated":true,
+            "criteria_truncated":true,"completed_criteria_truncated":false,
+            "remaining_criteria_truncated":false,"blockers_truncated":false
+        }],"goals_truncated":false});
+        let bounded =
+            safe_ordinary_chat_snapshot(&goal_snapshot, &project_id, chat_id, task_id).unwrap();
+        assert_eq!(bounded["task_state"], "partial");
+        assert_eq!(bounded["goals"][0]["criteria_truncated"], true);
     }
 
     #[test]

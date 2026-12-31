@@ -17,6 +17,16 @@ const open=()=>fireEvent.click(screen.getByRole('button',{name:/Специали
 beforeEach(()=>{mocks.invoke.mockReset();vi.stubGlobal('crypto',{randomUUID:()=> '12345678-1234-4234-8234-123456789abc'})})
 afterEach(()=>{cleanup();vi.unstubAllGlobals()})
 describe('project specialists owner panel',()=>{
+  it('separates the specialist name from localized role and state',async()=>{
+    mocks.invoke.mockResolvedValueOnce(ok({kind:'list',page:page([row()])}))
+    render(<HiveProjectSpecialists projectId="project-a" projectName="A" enabled/>);open()
+    const name=await screen.findByText('Researcher')
+    const metadata=screen.getByText('Исследователь · Приоритет 10 · Активен')
+    expect(name.tagName).toBe('STRONG')
+    expect(metadata.tagName).toBe('SMALL')
+    expect(name.parentElement).toBe(metadata.parentElement)
+    expect(name.parentElement?.classList.contains('hive-specialist-card__identity')).toBe(true)
+  })
   it('reads only metadata on explicit open and blocks stale wrong project result',async()=>{
     let complete:(value:unknown)=>void=()=>{}
     mocks.invoke.mockImplementationOnce(()=>new Promise(resolve=>{complete=resolve}))

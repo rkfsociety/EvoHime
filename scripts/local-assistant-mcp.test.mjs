@@ -31,6 +31,8 @@ const windowSnapshotOp='99999999-4444-4444-8444-999999999999'
 const deniedWindowOp='99999999-4444-4444-8444-999999999998'
 const diagnosticWindowOp='99999999-4444-4444-8444-999999999997'
 const viewGeneration='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+const readbackChat='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+const readbackTask='bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
 const makeValidRgbPngBase64=(()=>{
   const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return (c^0xffffffff)>>>0}
   const chunk=(type,data)=>{const code=Buffer.from(type,'latin1'),len=Buffer.alloc(4),sum=Buffer.alloc(4);len.writeUInt32BE(data.length);sum.writeUInt32BE(crc(Buffer.concat([code,data])));return Buffer.concat([len,code,data,sum])}
@@ -136,6 +138,10 @@ const ordinaryCreateStatusFlag=path.join(__dirname,'owner-ordinary-create-status
 const ordinaryCreateOfflineFlag=path.join(__dirname,'owner-ordinary-create-offline')
 const ordinaryCreateDenyFlag=path.join(__dirname,'owner-ordinary-create-deny')
 const ordinaryCreateFile=path.join(__dirname,'ordinary-create.json')
+const readbackFlag=path.join(__dirname,'owner-readback')
+const readbackMalformedFlag=path.join(__dirname,'owner-readback-malformed')
+const readbackUnsupportedFlag=path.join(__dirname,'owner-readback-unsupported')
+const readbackStateFile=path.join(__dirname,'readback-state.txt')
 const viewFile=path.join(__dirname,'views.json')
 const gateFile=path.join(__dirname,'signed-gate.txt')
 // Reproduce Core's shared signed-operation admission boundary.
@@ -273,7 +279,15 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE',...(fs.existsSync(ordinaryCreateFlag)?{project_version:3}:{})}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),...(fs.existsSync(ordinaryCreateStatusFlag)?{ordinary_project_create_status_scope_allowed:!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(fs.existsSync(ordinaryCreateFlag)?{ordinary_project_create_scope_allowed:!fs.existsSync(ordinaryCreateOfflineFlag)&&!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE',...(fs.existsSync(ordinaryCreateFlag)?{project_version:3}:{})}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),ordinary_chat_readback_supported:!fs.existsSync(readbackUnsupportedFlag),ordinary_chat_readback_scope_allowed:fs.existsSync(readbackFlag),...(fs.existsSync(ordinaryCreateStatusFlag)?{ordinary_project_create_status_scope_allowed:!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(fs.existsSync(ordinaryCreateFlag)?{ordinary_project_create_scope_allowed:!fs.existsSync(ordinaryCreateOfflineFlag)&&!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+}else if(argv[0]==='bridge'&&argv[1]==='ordinary-chat-readback'&&argv[2]==='${id}'){
+  validateKey(input);admit();log()
+  if(!fs.existsSync(readbackFlag)||argv[3]!=='--project'||argv[4]!=='${ordinaryId}')process.exit(7)
+  const inventory=argv[5]==='inventory'&&argv.length===6
+  const snapshot=argv[5]==='snapshot'&&argv[6]==='--chat'&&argv[7]==='${readbackChat}'&&argv[8]==='--task'&&argv[9]==='${readbackTask}'&&argv.length===10
+  if(!inventory&&!snapshot)process.exit(7)
+  if(fs.existsSync(readbackMalformedFlag)){console.log(JSON.stringify({schema_version:1,project_id:'${ordinaryId}',chats:[],truncated:false,chat_text:'PRIVATE_CHAT_FIXTURE'}));process.exit(0)}
+  console.log(JSON.stringify(inventory?{schema_version:1,project_id:'${ordinaryId}',chats:[{chat_id:'${readbackChat}',created_at_ms:1,updated_at_ms:2}],truncated:false}:{schema_version:1,project_id:'${ordinaryId}',chat:{chat_id:'${readbackChat}',created_at_ms:1,updated_at_ms:2},task_id:'${readbackTask}',task_state:fs.existsSync(readbackStateFile)?fs.readFileSync(readbackStateFile,'utf8'):'unknown',goals:[],goals_truncated:false}))
 }else if(argv[0]==='bridge'&&argv[1]==='ordinary-project-create'&&argv[2]==='${id}'&&argv.length===4){
   const data=JSON.parse(input);validateKey(data.private_key_pkcs8_hex);admit();log();if(!fs.existsSync(ordinaryCreateFlag)||fs.existsSync(ordinaryCreateOfflineFlag)||fs.existsSync(ordinaryCreateDenyFlag)||data.schema_version!==1||Object.keys(data).sort().join(',')!=='private_key_pkcs8_hex,project_name,project_path_intent,schema_version')process.exit(7)
   const operation_id=argv[3],request_digest=crypto.createHash('sha256').update(JSON.stringify({schema_version:data.schema_version,operation_id,project_path_intent:data.project_path_intent,project_name:data.project_name}),'utf8').digest('hex')
@@ -868,6 +882,41 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const disabled=await tool('schedule_set_enabled',{project_id:'other-project',operation_id:proposal,schedule_id:'schedule-1',expected_revision:revision,enabled:false})
     assert.equal(disabled.value.schedule.enabled,false)
     assert.equal(disabled.value.affects_future_firings_only,true)
+  })
+})
+
+test('ordinary chat readback is gated by negotiated Core capability and owner scope and accepts exact requests', {timeout:60_000},async()=>{
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized})=>{
+    await rpc('initialize',{protocolVersion:'2025-03-26'});notifyInitialized()
+    await tool('request_pairing')
+    await writeFile(join(root,'owner-full'),'yes')
+    await writeFile(join(root,'owner-readback-unsupported'),'yes')
+    const unsupported=(await tool('project_inventory')).value
+    assert.equal(unsupported.ordinary_chat_readback_supported,false)
+    assert.equal((await rpc('tools/list')).result.tools.some(item=>item.name==='ordinary_chat_inventory'),false)
+    await unlink(join(root,'owner-readback-unsupported'))
+    const noOwnerScope=(await tool('project_inventory')).value
+    assert.equal(noOwnerScope.ordinary_chat_readback_supported,true)
+    assert.equal(noOwnerScope.ordinary_chat_readback_scope_allowed,false)
+    assert.equal((await rpc('tools/list')).result.tools.some(item=>item.name==='ordinary_chat_snapshot'),false)
+    await writeFile(join(root,'owner-readback'),'yes')
+    const granted=(await tool('project_inventory')).value
+    assert.equal(granted.ordinary_chat_readback_scope_allowed,true)
+    assert.deepEqual((await rpc('tools/list')).result.tools.map(item=>item.name).filter(name=>name.startsWith('ordinary_chat_')),
+      ['ordinary_chat_inventory','ordinary_chat_snapshot'])
+    const inventory=(await tool('ordinary_chat_inventory',{project_id:ordinaryId})).value
+    assert.deepEqual(inventory.chats,[{chat_id:readbackChat,created_at_ms:1,updated_at_ms:2}])
+    assert.equal(JSON.stringify(inventory).includes('PRIVATE_CHAT_FIXTURE'),false)
+    const snapshot=(await tool('ordinary_chat_snapshot',{project_id:ordinaryId,chat_id:readbackChat,task_id:readbackTask})).value
+    assert.equal(snapshot.task_state,'unknown')
+    await writeFile(join(root,'readback-state.txt'),'partial')
+    assert.equal((await tool('ordinary_chat_snapshot',{project_id:ordinaryId,chat_id:readbackChat,task_id:readbackTask})).value.task_state,'partial')
+    await writeFile(join(root,'readback-state.txt'),'budget_exhausted')
+    assert.equal((await tool('ordinary_chat_snapshot',{project_id:ordinaryId,chat_id:readbackChat,task_id:readbackTask})).value.task_state,'budget_exhausted')
+    assert.equal((await tool('ordinary_chat_snapshot',{project_id:`shell-project-${'c'.repeat(64)}`,chat_id:readbackChat,task_id:readbackTask})).isError,true)
+    assert.equal((await tool('ordinary_chat_snapshot',{project_id:ordinaryId,chat_id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',task_id:readbackTask})).isError,true)
+    await writeFile(join(root,'owner-readback-malformed'),'yes')
+    assert.equal((await tool('ordinary_chat_inventory',{project_id:ordinaryId})).isError,true)
   })
 })
 

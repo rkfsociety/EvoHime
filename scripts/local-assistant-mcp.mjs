@@ -36,6 +36,7 @@ export async function runMcpAdapter({ executable, profileId, credentialStore, in
   let selectedSeedAvailable = false
   let ordinaryProjectCreateAvailable = false
   let ordinaryCreateStatusAvailable = false
+  let ordinaryChatReadbackAvailable = false
   let projectSpecialistsAvailable = false
   const appliedSnapshotViews=new Map()
   const snapshotOperations=new Map()
@@ -234,6 +235,8 @@ const globalAutonomySchema={type:'object',properties:{operation_id:proposalIdSch
   required:['operation_id','action','expected_settings_revision'],additionalProperties:false}
 const ordinaryProjectSchema={type:'string',pattern:'^shell-project-[0-9a-f]{64}$',description:'Exact opaque ordinary-project ID returned by project_inventory.'}
 const ordinaryStatusSchema={type:'object',properties:{project_id:ordinaryProjectSchema,operation_id:proposalIdSchema},required:['project_id','operation_id'],additionalProperties:false}
+const ordinaryChatInventorySchema={type:'object',properties:{project_id:ordinaryProjectSchema},required:['project_id'],additionalProperties:false}
+const ordinaryChatSnapshotSchema={type:'object',properties:{project_id:ordinaryProjectSchema,chat_id:proposalIdSchema,task_id:proposalIdSchema},required:['project_id','chat_id','task_id'],additionalProperties:false}
 const ordinaryFixedSettings=Object.freeze({
   permission_mode:'read_only',isolation_mode:'shared_workspace',
   provider_selection:'core_default',model_selection:'core_default',reasoning_selection:'core_default'
@@ -315,10 +318,19 @@ const write = value => output.write(JSON.stringify(value)+'\n')
 const flushOutput = async () => { if (output.writableNeedDrain) await once(output,'drain') }
 const reply = (id,result) => write({jsonrpc:'2.0',id,result})
 const projectSpecialistsTool={name:'project_specialists',description:'List or manage manual specialists in one exact registered Hive project. This tool appears only after Core verifies the separately owner-approved project-specialist grant. Supports metadata list, create, revise, pause and retire with exact project binding and expected revisions; no model is started. Reuse an operation_id only with the identical exact mutation after uncertainty. Instructions are sent only in the signed request and never returned by list.',inputSchema:specialistSchema}
-const exposedTools=()=>[...toolList,...(projectSpecialistsAvailable?[projectSpecialistsTool]:[]),...(ordinaryProjectCreateAvailable?[ordinaryProjectCreateTool]:[]),...(ordinaryCreateStatusAvailable?[ordinaryCreateStatusTool]:[]),...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+const ordinaryChatReadbackTools=[
+  {name:'ordinary_chat_inventory',description:'List exact Core-observed ordinary chat IDs and timestamps in one registered project. This tool appears only after authenticated project_inventory confirms the compatible Core/CLI capability and the separate owner readback grant. Returns no chat messages, event payloads, files or secrets.',inputSchema:ordinaryChatInventorySchema},
+  {name:'ordinary_chat_snapshot',description:'Read the state of one exact project/chat/task and bounded Goals, criteria and progress. Readback is explicitly truncated at per-field limits and reports truncation flags. Task states include partial and budget_exhausted; unknown is not success and unbound means Core has no binding. Returns no chat messages, event payloads or files.',inputSchema:ordinaryChatSnapshotSchema},
+]
+const exposedTools=()=>[...toolList,...(ordinaryChatReadbackAvailable?ordinaryChatReadbackTools:[]),...(projectSpecialistsAvailable?[projectSpecialistsTool]:[]),...(ordinaryProjectCreateAvailable?[ordinaryProjectCreateTool]:[]),...(ordinaryCreateStatusAvailable?[ordinaryCreateStatusTool]:[]),...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
 function setProjectSpecialistsAvailable(available) {
   if(projectSpecialistsAvailable===available)return
   projectSpecialistsAvailable=available
+  write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
+}
+function setOrdinaryChatReadbackAvailable(available) {
+  if(ordinaryChatReadbackAvailable===available)return
+  ordinaryChatReadbackAvailable=available
   write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
 }
 function setOrdinaryCreateCapabilities(inventory) {
@@ -769,7 +781,8 @@ function ordinaryInventoryProjection(result) {
     ids.add(row.project_id);return {project_id:row.project_id,label:row.label,identity_digest:row.identity_digest,...(Object.hasOwn(row,'project_version')?{project_version:row.project_version}:{})}
   })
   const projected={schema_version:1,projects,truncated:result.truncated}
-  for(const field of ['ordinary_project_create_scope_allowed','ordinary_project_create_status_scope_allowed']) {
+  for(const field of ['ordinary_project_create_scope_allowed','ordinary_project_create_status_scope_allowed',
+    'ordinary_chat_readback_supported','ordinary_chat_readback_scope_allowed']) {
     if(Object.hasOwn(result,field)) { if(typeof result[field]!=='boolean')throw new Error('local_bridge_invalid_response'); projected[field]=result[field] }
   }
   if(Object.hasOwn(result,'ordinary_task_settings')||Object.hasOwn(result,'ordinary_task_scope_allowed')) {
@@ -801,8 +814,67 @@ function ordinaryInventoryProjection(result) {
     if(Object.hasOwn(result,scope)&&typeof result[scope]!=='boolean')throw new Error('local_bridge_invalid_response')
     projected[scope]=result[scope]===true
   }
+  projected.ordinary_chat_readback_supported=result.ordinary_chat_readback_supported===true
+  projected.ordinary_chat_readback_scope_allowed=result.ordinary_chat_readback_scope_allowed===true
+  if(projected.ordinary_chat_readback_scope_allowed&&!projected.ordinary_chat_readback_supported)throw new Error('local_bridge_invalid_response')
   if(projected.chat_deletion_scope_allowed&&!projected.chat_management_scope_allowed||projected.ordinary_followup_scope_allowed&&!projected.ordinary_followup_status_scope_allowed||projected.ordinary_followup_status_scope_allowed&&projected.ordinary_task_scope_allowed!==true)throw new Error('local_bridge_invalid_response')
   return projected
+}
+const readbackTaskStates=new Set(['unbound','unknown','running','completed','partial','budget_exhausted','failed','stopped'])
+const readbackGoalStates=new Set(['active','paused','blocked','budget_limited','completed','failed','cancelled'])
+const readbackCriterionStates=new Set(['pending','verified','failed','blocked'])
+const readbackUuid=value=>typeof value==='string'&&value.length===36&&proposalIdPattern.test(value)
+const readbackText=(value,max=128)=>typeof value==='string'&&[...value].length<=max&&![...value].some(character=>/[\p{Cc}\p{Cs}]/u.test(character)&&!['\n','\r','\t'].includes(character))
+const readbackToken=value=>typeof value==='string'&&value.length>0&&value.length<=128&&!/[\p{Cc}\p{Cs}]/u.test(value)
+function ordinaryChatInventoryProjection(result,projectId) {
+  if(!exactKeys(result,['schema_version','project_id','chats','truncated'])||result.schema_version!==1||
+     result.project_id!==projectId||!Array.isArray(result.chats)||result.chats.length>64||typeof result.truncated!=='boolean')
+    throw new Error('local_bridge_invalid_response')
+  const ids=new Set()
+  const chats=result.chats.map(row=>{
+    if(!exactKeys(row,['chat_id','created_at_ms','updated_at_ms'])||!readbackUuid(row.chat_id)||ids.has(row.chat_id)||
+       !safeCount(row.created_at_ms)||!safeCount(row.updated_at_ms)||row.updated_at_ms<row.created_at_ms)
+      throw new Error('local_bridge_invalid_response')
+    ids.add(row.chat_id)
+    return {chat_id:row.chat_id,created_at_ms:row.created_at_ms,updated_at_ms:row.updated_at_ms}
+  })
+  return {schema_version:1,project_id:projectId,chats,truncated:result.truncated}
+}
+function ordinaryChatSnapshotProjection(result,projectId,chatId,taskId) {
+  if(!exactKeys(result,['schema_version','project_id','chat','task_id','task_state','goals','goals_truncated'])||
+     result.schema_version!==1||result.project_id!==projectId||!exactKeys(result.chat,['chat_id','created_at_ms','updated_at_ms'])||
+     result.chat.chat_id!==chatId||!safeCount(result.chat.created_at_ms)||!safeCount(result.chat.updated_at_ms)||
+     result.chat.updated_at_ms<result.chat.created_at_ms||result.task_id!==taskId||!readbackTaskStates.has(result.task_state)||
+     !Array.isArray(result.goals)||result.goals.length>32||typeof result.goals_truncated!=='boolean')
+    throw new Error('local_bridge_invalid_response')
+  const goalIds=new Set()
+  const goals=result.goals.map(goal=>{
+    if(!exactKeys(goal,['goal_id','objective','status','criteria','progress_summary','completed_criteria','remaining_criteria','blockers','next_action','updated_at_ms','text_truncated','criteria_truncated','completed_criteria_truncated','remaining_criteria_truncated','blockers_truncated'])||
+       !readbackToken(goal.goal_id)||goalIds.has(goal.goal_id)||!readbackText(goal.objective)||!readbackGoalStates.has(goal.status)||
+       !readbackText(goal.progress_summary)||!Array.isArray(goal.criteria)||goal.criteria.length>6||
+       !Array.isArray(goal.completed_criteria)||goal.completed_criteria.length>6||!goal.completed_criteria.every(readbackToken)||
+       !Array.isArray(goal.remaining_criteria)||goal.remaining_criteria.length>6||!goal.remaining_criteria.every(readbackToken)||
+       !Array.isArray(goal.blockers)||goal.blockers.length>6||!goal.blockers.every(value=>readbackText(value))||
+       ![goal.text_truncated,goal.criteria_truncated,goal.completed_criteria_truncated,goal.remaining_criteria_truncated,goal.blockers_truncated].every(value=>typeof value==='boolean')||
+       !(goal.next_action===null||readbackText(goal.next_action))||!safeCount(goal.updated_at_ms))
+      throw new Error('local_bridge_invalid_response')
+    goalIds.add(goal.goal_id)
+    const criterionIds=new Set()
+    const criteria=goal.criteria.map(criterion=>{
+      if(!exactKeys(criterion,['criterion_id','statement','status'])||!readbackToken(criterion.criterion_id)||
+         criterionIds.has(criterion.criterion_id)||!readbackText(criterion.statement)||!readbackCriterionStates.has(criterion.status))
+        throw new Error('local_bridge_invalid_response')
+      criterionIds.add(criterion.criterion_id)
+      return {criterion_id:criterion.criterion_id,statement:criterion.statement,status:criterion.status}
+    })
+      return {goal_id:goal.goal_id,objective:goal.objective,status:goal.status,criteria,progress_summary:goal.progress_summary,
+      completed_criteria:goal.completed_criteria,remaining_criteria:goal.remaining_criteria,blockers:goal.blockers,
+      next_action:goal.next_action,updated_at_ms:goal.updated_at_ms,text_truncated:goal.text_truncated,
+      criteria_truncated:goal.criteria_truncated,completed_criteria_truncated:goal.completed_criteria_truncated,
+      remaining_criteria_truncated:goal.remaining_criteria_truncated,blockers_truncated:goal.blockers_truncated}
+  })
+  return {schema_version:1,project_id:projectId,chat:{chat_id:chatId,created_at_ms:result.chat.created_at_ms,
+    updated_at_ms:result.chat.updated_at_ms},task_id:taskId,task_state:result.task_state,goals,goals_truncated:result.goals_truncated}
 }
 function scheduleRow(row) {
   if(!objectValue(row)||!validScheduleId(row.schedule_id)||!validScheduleId(row.definition_id)||!validDigest(row.expected_revision)||
@@ -885,6 +957,8 @@ async function handle(request) {
   const selectedSubmit=name==='control_task_submit_selected'
   const ordinaryProjectCreate=name==='ordinary_project_create'
   const ordinaryCreateStatus=name==='ordinary_create_status'
+  const ordinaryChatInventory=name==='ordinary_chat_inventory'
+  const ordinaryChatSnapshot=name==='ordinary_chat_snapshot'
   const ordinarySubmit=name==='control_task_submit'||selectedSubmit
   const ordinaryTask=ordinarySubmit||name==='control_task_status'
   const lifecycle=name==='hive_lifecycle'
@@ -902,10 +976,10 @@ async function handle(request) {
   const scheduleControl=scheduleSet||name==='schedule_inventory'
   const snapshotHasNav=snapshotRequest&&objectValue(args)&&(Object.hasOwn(args,'navigation_operation_id')||Object.hasOwn(args,'view_generation'))
   const snapshotHasRegion=snapshotRequest&&objectValue(args)&&Object.hasOwn(args,'region')
-  const expected=ordinaryProjectCreate?['operation_id','project_path_intent','project_name']:ordinaryCreateStatus?['operation_id']:followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:projectSpecialists?['project_id','operation_id','action','request']:globalAutonomy?['operation_id','action','expected_settings_revision']:
+  const expected=ordinaryChatInventory?['project_id']:ordinaryChatSnapshot?['project_id','chat_id','task_id']:ordinaryProjectCreate?['operation_id','project_path_intent','project_name']:ordinaryCreateStatus?['operation_id']:followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:projectSpecialists?['project_id','operation_id','action','request']:globalAutonomy?['operation_id','action','expected_settings_revision']:
     scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id',...(snapshotHasNav?['navigation_operation_id','view_generation']:[]),...(snapshotHasRegion?['region']:[])]:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
-  const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
-  if (targeted) expected.push('project_id')
+  const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || ordinaryChatInventory || ordinaryChatSnapshot || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
+  if (targeted && !expected.includes('project_id')) expected.push('project_id')
   const explicitTaskSettings=ordinarySubmit&&objectValue(args)&&Object.hasOwn(args,'settings')
   if(explicitTaskSettings)expected.push('settings')
   if(uiViewRequest&&objectValue(args)&&Object.hasOwn(args,'chat_id'))expected.push('chat_id')
@@ -916,6 +990,8 @@ async function handle(request) {
       (projectSpecialists&&!specialistIntentValid(args)) ||
       (globalAutonomy&&(!['status','run','drain','stop'].includes(args.action)||!safeCount(args.expected_settings_revision))) ||
       (ordinaryTask&&!validShellProject(args.project_id)) ||
+      ((ordinaryChatInventory||ordinaryChatSnapshot)&&!validShellProject(args.project_id)) ||
+      (ordinaryChatSnapshot&&(!readbackUuid(args.chat_id)||!readbackUuid(args.task_id))) ||
       (ordinarySubmit&&!validGoal(args.goal)) ||
       (ordinaryProjectCreate&&(typeof args.project_name!=='string'||args.project_name.trim().length===0||[...args.project_name].length>120||/[\p{Cc}\p{Cs}]/u.test(args.project_name)||typeof args.project_path_intent!=='string'||args.project_path_intent.length===0||args.project_path_intent.length>1024||/[\p{Cc}\p{Cs}]/u.test(args.project_path_intent))) ||
       (selectedSubmit&&(!explicitTaskSettings||!selectedSettingsValid(args.settings))) ||
@@ -949,6 +1025,7 @@ async function handle(request) {
       if(grantId!==result.connection_id){appliedSnapshotViews.clear();snapshotOperations.clear()}
       setFollowupAvailable(false,false)
       setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({})
+      setOrdinaryChatReadbackAvailable(false)
       setProjectSpecialistsAvailable(false)
       grantId=result.connection_id
       reply(id,resultText({connection_id:grantId,fingerprint:result.fingerprint,state:result.state,version:result.version,expires_at_ms:result.expires_at_ms}))
@@ -976,7 +1053,18 @@ async function handle(request) {
       setFollowupAvailable(inventory.ordinary_followup_scope_allowed===true,inventory.ordinary_followup_status_scope_allowed===true)
       setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&inventory.ordinary_route_catalog?.selection_available===true)
       setOrdinaryCreateCapabilities(inventory)
+      setOrdinaryChatReadbackAvailable(inventory.ordinary_chat_readback_supported===true&&inventory.ordinary_chat_readback_scope_allowed===true)
       reply(id,resultText(inventory))
+      return
+    }
+    if(ordinaryChatInventory||ordinaryChatSnapshot) {
+      const command=['bridge','ordinary-chat-readback',grantId,'--project',args.project_id,
+        ordinaryChatInventory?'inventory':'snapshot',...(ordinaryChatSnapshot?['--chat',args.chat_id,'--task',args.task_id]:[])]
+      const result=await usingKey(command)
+      const projection=ordinaryChatInventory
+        ?ordinaryChatInventoryProjection(result,args.project_id)
+        :ordinaryChatSnapshotProjection(result,args.project_id,args.chat_id,args.task_id)
+      reply(id,resultText(projection))
       return
     }
     if(ordinaryProjectCreate||ordinaryCreateStatus) {
@@ -1095,7 +1183,7 @@ async function handle(request) {
   } catch (failure) {
     // For mutating operations the response can disappear after Core saves it.
     // Return the request identity and never auto-retry or claim rejection/commit.
-    if(name==='project_inventory'){setFollowupAvailable(false,false);setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({})}
+    if(name==='project_inventory'){setFollowupAvailable(false,false);setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({});setOrdinaryChatReadbackAvailable(false)}
     if(name==='project_status')setProjectSpecialistsAvailable(false)
     if(ordinaryProjectCreate&&ordinaryProjectMutationDispatched) {
       if(failure?.message===ordinaryProjectCreateIdempotencyMarker) {

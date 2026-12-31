@@ -254,6 +254,19 @@
   flex: 1 1 0;
 }
 
+.hive-specialist-card__identity {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hive-specialist-card__identity > small {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .hive-settings-redesign .hive-project-card__identity h4 {
   margin: 0 0 5px;
   overflow: hidden;

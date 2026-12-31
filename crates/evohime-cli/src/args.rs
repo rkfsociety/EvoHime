@@ -300,6 +300,44 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     connection_id: args[2].clone(),
                 })
             }
+            Some("ordinary-chat-readback")
+                if args.len() == 6
+                    && valid_bridge_connection(&args[2])
+                    && args[3] == "--project"
+                    && args[4]
+                        .strip_prefix("shell-project-")
+                        .is_some_and(valid_bridge_digest)
+                    && args[5] == "inventory" =>
+            {
+                Ok(Command::BridgeOrdinaryChatReadback {
+                    connection_id: args[2].clone(),
+                    project_id: args[4].clone(),
+                    mode: "inventory".into(),
+                    chat_id: None,
+                    task_id: None,
+                })
+            }
+            Some("ordinary-chat-readback")
+                if args.len() == 10
+                    && valid_bridge_connection(&args[2])
+                    && args[3] == "--project"
+                    && args[4]
+                        .strip_prefix("shell-project-")
+                        .is_some_and(valid_bridge_digest)
+                    && args[5] == "snapshot"
+                    && args[6] == "--chat"
+                    && valid_bridge_uuid(&args[7])
+                    && args[8] == "--task"
+                    && valid_bridge_uuid(&args[9]) =>
+            {
+                Ok(Command::BridgeOrdinaryChatReadback {
+                    connection_id: args[2].clone(),
+                    project_id: args[4].clone(),
+                    mode: "snapshot".into(),
+                    chat_id: Some(args[7].clone()),
+                    task_id: Some(args[9].clone()),
+                })
+            }
             Some("ordinary-project-create")
                 if args.len() == 4
                     && valid_bridge_connection(&args[2])
@@ -475,5 +513,47 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
         },
         "doctor" if args.iter().skip(1).all(|arg| arg == "--json") => Ok(Command::Doctor { json }),
         _ => Err(ParseError::Usage),
+    }
+}
+
+#[cfg(test)]
+mod ordinary_readback_args_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_exact_inventory_and_snapshot_forms() {
+        let connection = "local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let project = format!("shell-project-{}", "b".repeat(64));
+        let chat = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let task = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let inventory = vec![
+            "bridge".into(),
+            "ordinary-chat-readback".into(),
+            connection.into(),
+            "--project".into(),
+            project.clone(),
+            "inventory".into(),
+        ];
+        assert!(
+            matches!(parse_args(&inventory), Ok(Command::BridgeOrdinaryChatReadback { mode, chat_id: None, task_id: None, .. }) if mode == "inventory")
+        );
+        let snapshot = vec![
+            "bridge".into(),
+            "ordinary-chat-readback".into(),
+            connection.into(),
+            "--project".into(),
+            project,
+            "snapshot".into(),
+            "--chat".into(),
+            chat.into(),
+            "--task".into(),
+            task.into(),
+        ];
+        assert!(
+            matches!(parse_args(&snapshot), Ok(Command::BridgeOrdinaryChatReadback { mode, chat_id: Some(_), task_id: Some(_), .. }) if mode == "snapshot")
+        );
+        let mut invalid = snapshot;
+        invalid.push("extra".into());
+        assert!(parse_args(&invalid).is_err());
     }
 }

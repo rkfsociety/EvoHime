@@ -177,6 +177,19 @@ pub enum Command {
         /// Exact owner-approved connection identifier.
         connection_id: String,
     },
+    /// Reads content-free ordinary chat metadata under an explicit owner grant.
+    BridgeOrdinaryChatReadback {
+        /// Exact owner-approved connection identifier.
+        connection_id: String,
+        /// Exact registered project identifier.
+        project_id: String,
+        /// Either inventory or snapshot.
+        mode: String,
+        /// Exact chat identifier for snapshot mode.
+        chat_id: Option<String>,
+        /// Exact task identifier for snapshot mode.
+        task_id: Option<String>,
+    },
     /// Creates one owner-authorized ordinary Shell project from a path intent.
     BridgeOrdinaryProjectCreate {
         /// Exact owner-approved connection identifier.
@@ -295,6 +308,7 @@ impl Command {
                 | Self::BridgeTaskStatus { .. }
                 | Self::BridgeTaskFollowup { .. }
                 | Self::BridgeProjectInventory { .. }
+                | Self::BridgeOrdinaryChatReadback { .. }
                 | Self::BridgeOrdinaryProjectCreate { .. }
                 | Self::BridgeOrdinaryCreateStatus { .. }
                 | Self::BridgeScheduleInventory { .. }
