@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-29",
+  "updated": "2026-12-31",
   "items": [
     {
       "id": "core-progress-2026-12-29",
@@ -396,14 +396,14 @@
     {
       "id": "220",
       "kind": "roadmap",
-      "status": "planned",
+      "status": "progress",
       "title": {
         "ru": "Улей: постоянные специалисты проектов",
         "en": "Hive: persistent project specialists"
       },
       "summary": {
-        "ru": "Ручное создание агентов с индивидуальными инструкциями, моделью и приоритетом для Королевы. Шаблоны отложены до реальной ручной проверки.",
-        "en": "Manually configure project specialists with instructions, model and Queen routing priority. Team templates are deferred until live manual acceptance."
+        "ru": "Ручная настройка, приоритетный выбор и подписанное управление специалистами прошли CI и опубликованы. Ожидается живая проверка в Улье.",
+        "en": "Manual configuration, priority routing and signed specialist management passed CI and were released. Live Hive acceptance remains pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/220-0-hive-project-specialists.md"
     }
