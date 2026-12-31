@@ -10,7 +10,7 @@ use std::ptr;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, LocalFree, HANDLE, ERROR_INSUFFICIENT_BUFFER, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
@@ -21,24 +21,23 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, GetAppContainerFolderPath,
 };
 use windows_sys::Win32::Security::{
-    FreeSid, GetTokenInformation, DACL_SECURITY_INFORMATION, PSID,
-    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_QUERY, TokenAppContainerSid,
-    TokenIsAppContainer,
+    FreeSid, GetTokenInformation, TokenAppContainerSid, TokenIsAppContainer,
+    DACL_SECURITY_INFORMATION, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, QueryInformationJobObject,
-    SetInformationJobObject, TerminateJobObject, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTUPINFOEXW,
+    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
 };
 const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,7 +49,9 @@ const CONTAINER_INHERIT_ACE: u32 = 0x02;
 type FixtureResult<T> = Result<T, String>;
 
 fn api_error(api: &str) -> String {
-    format!("{api} failed with Win32 error {}", unsafe { GetLastError() })
+    format!("{api} failed with Win32 error {}", unsafe {
+        GetLastError()
+    })
 }
 
 fn hresult_error(api: &str, hr: i32) -> String {
@@ -88,16 +89,12 @@ fn token_appcontainer_sid(token: HANDLE) -> FixtureResult<String> {
     let mut needed = 0u32;
     // SAFETY: documented size probe for the variable-sized token SID information.
     let first = unsafe {
-        GetTokenInformation(
-            token,
-            TokenAppContainerSid,
-            ptr::null_mut(),
-            0,
-            &mut needed,
-        )
+        GetTokenInformation(token, TokenAppContainerSid, ptr::null_mut(), 0, &mut needed)
     };
     if first != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
-        return Err(api_error("GetTokenInformation(TokenAppContainerSid size probe)"));
+        return Err(api_error(
+            "GetTokenInformation(TokenAppContainerSid size probe)",
+        ));
     }
     if needed < size_of::<AppContainerInfo>() as u32 || needed > 4096 {
         return Err("TokenAppContainerSid returned an invalid buffer size".into());
@@ -117,7 +114,7 @@ fn token_appcontainer_sid(token: HANDLE) -> FixtureResult<String> {
         return Err(api_error("GetTokenInformation(TokenAppContainerSid)"));
     }
     // SAFETY: successful call filled TOKEN_APPCONTAINER_INFORMATION at the buffer start.
-    let info = unsafe { *(storage.as_ptr().cast::<AppContainerInfo>()) };
+    let info = unsafe { &*storage.as_ptr().cast::<AppContainerInfo>() };
     if info.sid.is_null() {
         return Err("TokenAppContainerSid returned a null SID".into());
     }
@@ -177,7 +174,9 @@ fn add_sid_ace(
         )
     };
     if status != 0 {
-        return Err(format!("GetNamedSecurityInfoW failed with Win32 error {status}"));
+        return Err(format!(
+            "GetNamedSecurityInfoW failed with Win32 error {status}"
+        ));
     }
     let mut access = EXPLICIT_ACCESS_W {
         grfAccessPermissions: rights,
@@ -219,7 +218,9 @@ fn add_sid_ace(
         LocalFree(descriptor.cast());
     }
     if status != 0 {
-        return Err(format!("SetNamedSecurityInfoW failed with Win32 error {status}"));
+        return Err(format!(
+            "SetNamedSecurityInfoW failed with Win32 error {status}"
+        ));
     }
     Ok(())
 }
@@ -230,21 +231,16 @@ impl AttributeList {
     fn new(caps: &mut SECURITY_CAPABILITIES) -> FixtureResult<Self> {
         let mut bytes = 0usize;
         // SAFETY: documented sizing probe with a writable size output.
-        let initialized = unsafe {
-            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes)
-        };
-        if initialized != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER || bytes == 0 {
+        let initialized =
+            unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut bytes) };
+        if initialized != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER || bytes == 0
+        {
             return Err(api_error("InitializeProcThreadAttributeList(size probe)"));
         }
         let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
         // SAFETY: aligned storage with the probed capacity; retained through CreateProcessW.
         if unsafe {
-            InitializeProcThreadAttributeList(
-                storage.as_mut_ptr().cast(),
-                1,
-                0,
-                &mut bytes,
-            )
+            InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &mut bytes)
         } == 0
         {
             return Err(api_error("InitializeProcThreadAttributeList"));
@@ -263,7 +259,9 @@ impl AttributeList {
         } == 0
         {
             unsafe { DeleteProcThreadAttributeList(storage.as_mut_ptr().cast()) };
-            return Err(api_error("UpdateProcThreadAttribute(SECURITY_CAPABILITIES)"));
+            return Err(api_error(
+                "UpdateProcThreadAttribute(SECURITY_CAPABILITIES)",
+            ));
         }
         Ok(Self(storage))
     }
@@ -357,7 +355,10 @@ impl AppContainerFixture {
         let base = base_result?;
         std::fs::create_dir_all(&base)
             .map_err(|e| format!("prepare unique AppContainer profile data folder failed: {e}"))?;
-        let root = base.join(format!("evohime-boundary-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join(format!(
+            "evohime-boundary-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir(&root)
             .map_err(|e| format!("create unique synthetic profile folder failed: {e}"))?;
         self.root = Some(root.clone());
@@ -400,9 +401,18 @@ impl AppContainerFixture {
             .ok_or_else(|| "SystemRoot is absent on the Windows CI runner".to_owned())?;
         let mut vars = vec![
             ("EVOHIME_FIXTURE_EXPECTED_SID", sid.clone()),
-            ("EVOHIME_FIXTURE_SCRATCH", scratch.to_string_lossy().into_owned()),
-            ("EVOHIME_FIXTURE_SENTINEL", sentinel.to_string_lossy().into_owned()),
-            ("EVOHIME_FIXTURE_MARKER", marker.to_string_lossy().into_owned()),
+            (
+                "EVOHIME_FIXTURE_SCRATCH",
+                scratch.to_string_lossy().into_owned(),
+            ),
+            (
+                "EVOHIME_FIXTURE_SENTINEL",
+                sentinel.to_string_lossy().into_owned(),
+            ),
+            (
+                "EVOHIME_FIXTURE_MARKER",
+                marker.to_string_lossy().into_owned(),
+            ),
             ("SystemRoot", system_root.to_string_lossy().into_owned()),
             ("WINDIR", system_root.to_string_lossy().into_owned()),
             (
@@ -457,7 +467,11 @@ impl AppContainerFixture {
             return Err(api_error("SetInformationJobObject"));
         }
 
-        let app = child_exe.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let app = child_exe
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
         let child_text = child_exe
             .to_str()
             .ok_or_else(|| "synthetic child path is not valid UTF-16".to_owned())?;
@@ -467,7 +481,11 @@ impl AppContainerFixture {
         let mut command = wide(&format!(
             "\"{child_text}\" --exact appcontainer_synthetic_child --ignored --nocapture"
         ));
-        let cwd = scratch.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let cwd = scratch
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: exact executable, explicit minimal environment, no inherited handles,
         // and a live STARTUPINFOEX carrying the profile SID with zero capabilities.
@@ -555,7 +573,10 @@ impl AppContainerFixture {
         let mut exit = 0u32;
         // SAFETY: the process is signaled and the exit-code output is writable.
         if unsafe {
-            GetExitCodeProcess(self.process.as_ref().unwrap().as_raw_handle() as _, &mut exit)
+            GetExitCodeProcess(
+                self.process.as_ref().unwrap().as_raw_handle() as _,
+                &mut exit,
+            )
         } == 0
         {
             return Err(api_error("GetExitCodeProcess(synthetic child)"));
@@ -646,7 +667,8 @@ impl AppContainerFixture {
             }
         }
         if let Some(job) = self.job.as_ref() {
-            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+            let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
+                unsafe { std::mem::zeroed() };
             // SAFETY: exact live private job and accounting output structure.
             if unsafe {
                 QueryInformationJobObject(
@@ -715,9 +737,9 @@ fn appcontainer_boundary_isolation() {
             (Ok(()), Ok(())) => Ok(()),
             (Err(run_error), Ok(())) => Err(run_error),
             (Ok(()), Err(cleanup_error)) => Err(format!("cleanup failed: {cleanup_error}")),
-            (Err(run_error), Err(cleanup_error)) => {
-                Err(format!("run failed: {run_error}; cleanup failed: {cleanup_error}"))
-            }
+            (Err(run_error), Err(cleanup_error)) => Err(format!(
+                "run failed: {run_error}; cleanup failed: {cleanup_error}"
+            )),
         }
     })();
     if let Err(error) = result {
@@ -773,25 +795,47 @@ fn appcontainer_synthetic_child() {
             .ok_or_else(|| "scratch path did not have its synthetic root".to_owned())?;
         match std::fs::read_dir(root) {
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
-            Err(error) => return Err(format!("root listing failed for an unexpected reason: {error}")),
-            Ok(_) => return Err("child unexpectedly listed the synthetic root outside scratch".into()),
+            Err(error) => {
+                return Err(format!(
+                    "root listing failed for an unexpected reason: {error}"
+                ))
+            }
+            Ok(_) => {
+                return Err("child unexpectedly listed the synthetic root outside scratch".into())
+            }
         }
         match std::fs::File::create(root.join("blocked-sibling.txt")) {
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
-            Err(error) => return Err(format!("root sibling create failed for an unexpected reason: {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "root sibling create failed for an unexpected reason: {error}"
+                ))
+            }
             Ok(_) => return Err("child unexpectedly created a sibling outside scratch".into()),
         }
         std::fs::write(scratch.join("child-write.txt"), b"SYNTHETIC_SCRATCH_WRITE")
             .map_err(|e| format!("allowed scratch write failed: {e}"))?;
         match std::fs::read(&sentinel) {
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
-            Err(error) => return Err(format!("sentinel read failed for unexpected reason: {error}")),
+            Err(error) => {
+                return Err(format!(
+                    "sentinel read failed for unexpected reason: {error}"
+                ))
+            }
             Ok(_) => return Err("child unexpectedly read the denied synthetic sentinel".into()),
         }
         match std::fs::OpenOptions::new().write(true).open(&sentinel) {
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
-            Err(error) => return Err(format!("sentinel write failed for unexpected reason: {error}")),
-            Ok(_) => return Err("child unexpectedly opened the denied synthetic sentinel for writing".into()),
+            Err(error) => {
+                return Err(format!(
+                    "sentinel write failed for unexpected reason: {error}"
+                ))
+            }
+            Ok(_) => {
+                return Err(
+                    "child unexpectedly opened the denied synthetic sentinel for writing".into(),
+                )
+            }
         }
         std::fs::write(
             marker,
