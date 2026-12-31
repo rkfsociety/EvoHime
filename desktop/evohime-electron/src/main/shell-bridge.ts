@@ -49,6 +49,7 @@ import { requestHiveProjectInstruction, validateHiveProjectInstructionRequest } 
 import { requestHiveProjectSpecialists } from './hive-project-specialists'
 import { requestAntigravityProbe } from './antigravity-probe'
 import { requestNativeOwnerAdmission } from './native-owner-admission'
+import { ensurePrivateNativeChatContext, privateNativeChatContextMatches } from './native-chat-context'
 import { validateSpecialistRequest } from '@shared/hive-project-specialists'
 import { ChatStoreError, MAX_PROMPT_CHARS, nativeChatRevision, ownerOrdinaryChatIds, type ChatStore } from './chat-store'
 import { normalizeWorkspacePath, type CoreProjectBinding, type ProjectReferenceSet } from './workspace-store'
@@ -709,7 +710,7 @@ function dispatch(
       const value = asRecord(payload)
       const taskId = asGoalToken(value['taskId'])
       const prompt = asBoundedString(value['prompt'])
-      const workspacePath = asOptionalBoundedString(value['workspacePath'])
+      let workspacePath = asOptionalBoundedString(value['workspacePath'])
       const conversationId = value['conversationId'] === undefined ? '' : asGoalToken(value['conversationId'])
       const clientMessageId = value['clientMessageId'] === undefined ? '' : asGoalToken(value['clientMessageId'])
       const goalId = value['goalId'] === undefined ? '' : asGoalToken(value['goalId'])
@@ -766,6 +767,13 @@ function dispatch(
       }
       const native=preferredRouteHint==='antigravity_native'
       if(native&&conversationId===HIVE_SYSTEM_CHAT_ID)return failure('invalid-payload','Antigravity CLI не поддерживает запуск из Улья.')
+      const privateChatContextId = native && workspacePath === '' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(conversationId)
+        ? conversationId : undefined
+      if (privateChatContextId) {
+        workspacePath = ensurePrivateNativeChatContext(privateChatContextId)
+        if (!workspacePath) return failure('workspace-unavailable','Не удалось проверить приватный контекст чата.')
+        if (workspaces.permissionMode(null) !== 'full') return failure('permission-denied','Antigravity CLI требует режим доступа «Полный» для безпроектного чата.')
+      }
       const effectiveRouteHint = conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (preferredRouteHint ?? '')
       // Only a previously confirmed native project configuration is eligible.
       // Renderer task payloads cannot choose root IDs, versions, or grants.
@@ -777,6 +785,7 @@ function dispatch(
       const nativeGeneration=native?client.ownerSessionGeneration:undefined
       const ordinaryQueue = client.state.capabilities.includes('ordinary_chat_turn_queue') && workspacePath.length > 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(conversationId)
       if(native&&(client.state.connection!=='connected'||!ordinaryQueue||!client.state.capabilities.includes('ordinary_chat_native_owner_v2')||
+        privateChatContextId&&!client.state.capabilities.includes('ordinary_chat_native_private_context_v1')||
         !client.ownerSessionGeneration||provider!==undefined||profileId!==undefined||workspaceSelection||goalId.length!==0||
         permissionMode!=='full'||isolationMode!=='shared_workspace'||model!=='gemini-4-carbon-medium'||reasoningEffort!=='medium'||
         Buffer.byteLength(prompt.trim(),'utf8')>8192||prompt.trim().length>MAX_PROMPT_CHARS||!prompt.trim()))return failure('invalid-payload','Antigravity CLI: нативный запуск недоступен или выбран непроверенный режим.')
@@ -808,8 +817,10 @@ function dispatch(
         if (ordinaryQueue) {
           const queuePrompt=prompt.trim()
           if(!queuePrompt)return failure('invalid-payload','Сообщение очереди пустое.')
-          const binding=workspaces.registeredProject(workspacePath)
-          if (!binding || effectivePermissionMode!==workspaces.permissionMode(workspacePath) || workspaces.list().selected!==workspacePath) {
+          const binding=privateChatContextId ? undefined : workspaces.registeredProject(workspacePath)
+          if (privateChatContextId
+            ? effectivePermissionMode !== workspaces.permissionMode(null) || !privateNativeChatContextMatches(privateChatContextId,workspacePath)
+            : !binding || effectivePermissionMode!==workspaces.permissionMode(workspacePath) || workspaces.list().selected!==workspacePath) {
             return failure('workspace-unavailable','Проект или режим доступа изменился; очередь не пополнена.')
           }
           return (async()=>{
@@ -821,19 +832,23 @@ function dispatch(
             const currentProfile=chosenProvider==='openai_compatible'&&chosenProfile?summary.compatibleProfiles?.[chosenProfile]:chosenProvider?summary.profiles[chosenProvider]:undefined
             const chosenModel=native?model:model||(effectiveRouteHint==='codex_cli'?(await codex.getStatus()).selectedModel:currentProfile?.model)
             if(!chosenModel)return failure('invalid-payload','Выберите модель перед отправкой сообщения.')
-            return workspaces.withRegisteredMembership(binding.projectId,binding.version,binding.identityDigest,async path=>{
-              if(path!==workspacePath||workspaces.list().selected!==path)return null
+            const reserveContext = async (path: string, _permissionMode: PermissionMode) => {
+              if(path!==workspacePath || (!privateChatContextId && workspaces.list().selected!==path))return null
               if(native&&(!nativeGeneration||client.ownerSessionGeneration!==nativeGeneration||client.state.connection!=='connected'
                 ||!client.state.capabilities.includes('ordinary_chat_native_owner_v2')))return null
-              return chats.withQueuedOrdinaryMessage<QueueAccepted|CommandFailure>({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt,...(native?{nativeExecution:'antigravity_native_v1' as const}:{})}, async(chat,isCurrent)=>{
+              return chats.withQueuedOrdinaryMessage<QueueAccepted|CommandFailure>({chatId:conversationId,workspacePath:path,taskId,clientMessageId,prompt:queuePrompt,...(native?{nativeExecution:'antigravity_native_v1' as const}:{}) ,...(privateChatContextId?{privateContextChatId:privateChatContextId}:{})}, async(chat,isCurrent)=>{
                 if(native){
                   const state=await requestNativeOwnerAdmission(client,nativeGeneration!,{
                     chat_id:conversationId,chat_revision:nativeChatRevision(chat),task_id:taskId,client_message_id:clientMessageId,workspace_path:path,
-                    project_id:binding.projectId,project_version:binding.version,identity_digest:binding.identityDigest,prompt:queuePrompt
+                    project_id:privateChatContextId?'':binding!.projectId,project_version:privateChatContextId?0:binding!.version,
+                    identity_digest:privateChatContextId?'':binding!.identityDigest,prompt:queuePrompt,
+                    ...(privateChatContextId?{private_chat_context_id:privateChatContextId}:{})
                   },()=>options.ownerProjectSpecialistsWindow?.()??null,isCurrent,cwd=>
-                    workspaces.list().selected===path&&workspaces.permissionMode(path)===effectivePermissionMode&&
-                    !workspaces.taskReferenceSelection(path)&&
-                    workspaces.registeredRootMatches(binding.projectId,binding.version,binding.identityDigest,path,path,cwd))
+                    (privateChatContextId
+                      ? privateNativeChatContextMatches(privateChatContextId,path)&&privateNativeChatContextMatches(privateChatContextId,cwd)
+                      : workspaces.list().selected===path&&workspaces.registeredRootMatches(binding!.projectId,binding!.version,binding!.identityDigest,path,path,cwd))&&
+                    (privateChatContextId?workspaces.permissionMode(null):workspaces.permissionMode(path))===effectivePermissionMode&&
+                    !workspaces.taskReferenceSelection(path))
                   if(state==='queued')return {value:{ok:true as const,value:{accepted:true as const,queued:true as const,queueState:'queued' as const}},rejected:false}
                   return {value:failure(state==='unknown'?'timeout':'protocol-error',
                     state==='unknown'?'Подтверждение очереди не получено. Не повторяй запрос.':'Нативный запрос не разрешён или изменился.'),rejected:state==='rejected'}
@@ -841,7 +856,10 @@ function dispatch(
                 const result=await requestQueueAdmission(client,{startTask:{...startTask,prompt:queuePrompt,...(chosenProvider?{provider:chosenProvider}:{}),...(chosenProfile?{profileId:chosenProfile}:{}),model:chosenModel,conversationId,clientMessageId}},conversationId,taskId,clientMessageId)
                 return {value:result,rejected:!result.ok&&result.code!=='timeout'}
               })
-            })
+            }
+            return privateChatContextId
+              ? workspaces.withPrivateNativeChatContext(privateChatContextId,workspacePath,reserveContext)
+              : workspaces.withRegisteredMembership(binding!.projectId,binding!.version,binding!.identityDigest,reserveContext)
           })().then(result=>result??failure('workspace-unavailable','Чат или проект недоступен.'))
             .catch(()=>failure('timeout','Не удалось подтвердить очередь; сохраните идентификатор сообщения.'))
         }

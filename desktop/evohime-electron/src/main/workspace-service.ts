@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readProjectInstructions, saveProjectInstructions } from './project-settings'
 import { realpathSync, statSync } from 'node:fs'
+import { privateNativeChatContextMatches } from './native-chat-context'
 
 import { dialog, type BrowserWindow } from 'electron'
 
@@ -559,6 +560,16 @@ export class WorkspaceService {
     if (!binding || binding.projectId !== projectId || binding.version !== version || binding.identityDigest !== identityDigest) return null
     this.membershipReserved = true
     try { return await reserve(entry.path, this.store.getPermissionMode(entry.path)) }
+    finally { this.membershipReserved = false }
+  }
+
+  /** Main-only lease for one deterministic private chat root; it never adds a
+   * recent workspace or project registration. */
+  async withPrivateNativeChatContext<T>(chatId: string, path: string,
+    reserve: (path: string, permissionMode: PermissionMode) => Promise<T>): Promise<T | null> {
+    if (this.editing || this.membershipReserved || !privateNativeChatContextMatches(chatId, path)) return null
+    this.membershipReserved = true
+    try { return await reserve(path, this.store.getStandalonePermissionMode()) }
     finally { this.membershipReserved = false }
   }
 

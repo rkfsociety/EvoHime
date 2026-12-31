@@ -1,8 +1,12 @@
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import type { ChatRecord } from '../src/shared/api'
 import { matchesOrdinaryQueuePrompt, parseOrdinaryQueueLease } from '../src/main/ordinary-chat-queue'
+import { ensurePrivateNativeChatContext } from '../src/main/native-chat-context'
 
 const taskId='task-1',messageId='message-1',prompt='Проверь проект'
 const digest=createHash('sha256').update(prompt,'utf8').digest('hex')
@@ -36,6 +40,34 @@ it('rejects altered signed followup goal, authority, permission and cross-chat I
   expect(parseOrdinaryQueueLease(x,now)).toEqual(x)
   for(const changed of [{goal:prompt+' '},{permission_mode:'allow'},{authority:undefined},{origin_task_id:'other'},{client_message_id:'foreign'}])
     expect(parseOrdinaryQueueLease({...x,...changed},now)).toBeNull()
+})
+
+it('reparses a private-chat V3 lease against the exact durable context and model',()=>{
+  const root=mkdtempSync(join(tmpdir(),'evohime-private-lease-'))
+  try {
+    const chatId='12345678-1234-4234-8234-123456789abc'
+    const context=ensurePrivateNativeChatContext(chatId,root)!
+    const now=1000,lease='12345678-1234-4234-8234-123456789abd',contextDigest='b'.repeat(64)
+    const native={chat_id:chatId,task_id:taskId,client_message_id:messageId,prompt_digest:digest,
+      project_id:`private-ordinary-chat-${chatId}`,project_version:1,identity_digest:contextDigest,
+      provider:null,profile_id:null,model:'gemini-4-carbon-medium',permission_mode:'allow',isolation_mode:'SharedWorkspace',
+      reasoning_effort:'medium',route_hint:'antigravity_native',workspace_selection_version:null,lease,lease_expires_at_ms:now+1000,
+      workspace_path:context,authority_context:{kind:'private_ordinary_chat',chat_id:chatId,revision:1,context_digest:contextDigest}}
+    const scope={schema_version:3,task_id:taskId,chat_id:chatId,chat_revision:'a'.repeat(64),chat_sequence:1,cli_version:'1.6.7',client_message_id:messageId,
+      project_id:native.project_id,project_version:1,identity_digest:contextDigest,prompt_digest:digest,intent_digest:'c'.repeat(64),
+      executable_path:'C:\\Tools\\agy.exe',executable_sha256:'d'.repeat(64),executable_volume:1,executable_index:'2',
+      canonical_cwd:context,cwd_volume:3,cwd_index:'4',flat_model:native.model,base_model:'gemini-4-carbon',thought_level:'medium',
+      selected_effort:'medium',mapping_digest:'e'.repeat(64),native_mode:'default',authority:'ambient_windows_user',
+      authority_context_kind:'private_ordinary_chat',authority_context_id:chatId,authority_context_revision:1,authority_context_digest:contextDigest}
+    const digestOf=(item:unknown)=>createHash('sha256').update(JSON.stringify(item),'utf8').digest('hex')
+    const x={...native,native_scope:scope,native_scope_digest:digestOf(scope),native_confirmation_id:lease}
+    expect(parseOrdinaryQueueLease(x,now,root)?.authority_context_kind).toBe('private_ordinary_chat')
+    expect(parseOrdinaryQueueLease({...x,workspace_path:join(root,'elsewhere')},now,root)).toBeNull()
+    expect(parseOrdinaryQueueLease({...x,authority_context:{...native.authority_context,chat_id:'22345678-1234-4234-8234-123456789abc'}},now,root)).toBeNull()
+    expect(parseOrdinaryQueueLease({...x,native_confirmation_id:undefined},now,root)).toBeNull()
+    const wrongModel={...scope,flat_model:'gemini-4-neon-medium'}
+    expect(parseOrdinaryQueueLease({...x,native_scope:wrongModel,native_scope_digest:digestOf(wrongModel)},now,root)).toBeNull()
+  } finally { rmSync(root,{recursive:true,force:true}) }
 })
 
 it('requires native consent to pin exactly the pilot route, scope order, identity and model',()=>{

@@ -4,6 +4,7 @@
 use evohime_local_storage::{domains::audit, LocalDatabase};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const MAX_PENDING_CHAT: i64 = 16;
@@ -48,6 +49,218 @@ pub(crate) struct NativeScope {
     pub(crate) mapping_digest: String,
     pub(crate) native_mode: String,
     pub(crate) authority: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) authority_context_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) authority_context_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) authority_context_revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) authority_context_digest: Option<String>,
+}
+
+/// Core-owned scope for a native ordinary-chat turn.
+///
+/// Project turns bind to the registered project record. Project-free turns
+/// bind to a stable Core-owned private directory for one chat, without adding
+/// that directory to the registered-project catalogue.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum AuthorityContext {
+    #[default]
+    RegisteredProject,
+    PrivateOrdinaryChat {
+        chat_id: String,
+        revision: i64,
+        context_digest: String,
+    },
+}
+
+const PRIVATE_CHAT_CONTEXT_TTL_MS: i64 = 180 * 24 * 60 * 60 * 1000;
+
+fn private_chat_context_path_under(base: &Path, chat_id: &str) -> Option<PathBuf> {
+    if !ordinary_chat_id(chat_id) || !base.is_absolute() {
+        return None;
+    }
+    Some(base.join("ordinary-chat-contexts").join(chat_id))
+}
+
+fn registered_authority(context: &AuthorityContext) -> bool {
+    matches!(context, AuthorityContext::RegisteredProject)
+}
+
+// Windows canonicalize returns a verbatim disk path while Electron uses the
+// ordinary spelling. This comparison is only used with derived paths; actual
+// directory identity and reparse checks are performed separately.
+fn private_path_spelling(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    #[cfg(windows)]
+    {
+        let plain = text.strip_prefix(r"\\?\").unwrap_or(text);
+        Some(plain.replace('/', "\\").to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        Some(text.to_owned())
+    }
+}
+
+fn private_chat_path_matches(base: &Path, chat_id: &str, path: &Path) -> bool {
+    private_chat_context_path_under(base, chat_id)
+        .and_then(|expected| private_path_spelling(&expected))
+        .is_some_and(|expected| Some(expected) == private_path_spelling(path))
+}
+
+#[cfg(not(windows))]
+fn plain_private_directory(path: &Path) -> bool {
+    path.ancestors().all(|part| {
+        std::fs::symlink_metadata(part).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+    })
+}
+
+// The data directory must already exist. Never create through an unverified
+// parent. Windows handles deny rename/delete and reject reparse points.
+fn private_chat_directory(base: &Path, chat_id: &str, create: bool) -> Option<(PathBuf, String)> {
+    let root = private_chat_context_path_under(base, chat_id)?;
+    let parent = root.parent()?;
+    #[cfg(windows)]
+    let _base_guards = crate::antigravity_acp_probe::pin_private_directory(base)?;
+    #[cfg(not(windows))]
+    if !plain_private_directory(base) {
+        return None;
+    }
+    let canonical_base = base.canonicalize().ok()?;
+    if private_path_spelling(base)? != private_path_spelling(&canonical_base)? {
+        return None;
+    }
+    if create {
+        match std::fs::create_dir(parent) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    #[cfg(windows)]
+    let _parent_guards = crate::antigravity_acp_probe::pin_private_directory(parent)?;
+    #[cfg(not(windows))]
+    if !plain_private_directory(parent) {
+        return None;
+    }
+    if parent.canonicalize().ok()? != canonical_base.join("ordinary-chat-contexts") {
+        return None;
+    }
+    if create {
+        match std::fs::create_dir(&root) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).ok()?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    #[cfg(windows)]
+    let _root_guards = crate::antigravity_acp_probe::pin_private_directory(&root)?;
+    #[cfg(not(windows))]
+    if !plain_private_directory(&root) {
+        return None;
+    }
+    let canonical = root.canonicalize().ok()?;
+    if canonical != canonical_base.join("ordinary-chat-contexts").join(chat_id) {
+        return None;
+    }
+    let identity = crate::hive_project_specialists::native_directory_identity(&root).ok()?;
+    if root.canonicalize().ok()? != canonical
+        || crate::hive_project_specialists::native_directory_identity(&root).ok()? != identity
+    {
+        return None;
+    }
+    let digest = crate::sha256_hex(
+        format!(
+            "private-ordinary-chat\0{chat_id}\0{}\0{identity}\0v1",
+            private_path_spelling(&canonical)?
+        )
+        .as_bytes(),
+    );
+    Some((canonical, digest))
+}
+
+fn ensure_private_chat_context(
+    db: &Connection,
+    chat_id: &str,
+) -> Result<AuthorityContext, &'static str> {
+    ensure_private_chat_context_under(db, &crate::get_data_directory(), chat_id, current_time())
+}
+
+fn ensure_private_chat_context_under(
+    db: &Connection,
+    base: &Path,
+    chat_id: &str,
+    now: i64,
+) -> Result<AuthorityContext, &'static str> {
+    let (canonical, digest) =
+        private_chat_directory(base, chat_id, true).ok_or("workspace_unavailable")?;
+    let canonical_text = canonical.to_str().ok_or("workspace_unavailable")?;
+    let rows = table_exists(db, "ordinary_native_chat_contexts")?;
+    if !rows {
+        err(db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ordinary_native_chat_contexts (
+                chat_id TEXT PRIMARY KEY NOT NULL,
+                root_path TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                context_digest TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('active','reconciliation_required'))
+            );",
+        ))?;
+    }
+    let existing: Option<(String, i64, String, String, i64)> = err(db
+        .query_row(
+            "SELECT root_path,revision,context_digest,state,expires_at FROM ordinary_native_chat_contexts WHERE chat_id=?1",
+            [chat_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional())?;
+    let (revision, prior_digest) = match existing {
+        Some((path, revision, prior_digest, state, expires_at))
+            if path == canonical_text && state == "active" && revision > 0 && expires_at > now =>
+        {
+            (revision, prior_digest)
+        }
+        Some(_) => return Err("workspace_unavailable"),
+        None => {
+            err(db.execute(
+                "INSERT INTO ordinary_native_chat_contexts(chat_id,root_path,revision,context_digest,created_at,expires_at,state)
+                 VALUES(?1,?2,1,?3,?4,?5,'active')",
+                rusqlite::params![chat_id, canonical_text, digest, now, now.saturating_add(PRIVATE_CHAT_CONTEXT_TTL_MS)],
+            ))?;
+            (1, digest.clone())
+        }
+    };
+    if prior_digest != digest {
+        return Err("workspace_unavailable");
+    }
+    err(db.execute(
+        "UPDATE ordinary_native_chat_contexts SET expires_at=?2 WHERE chat_id=?1 AND state='active'",
+        rusqlite::params![chat_id, now.saturating_add(PRIVATE_CHAT_CONTEXT_TTL_MS)],
+    ))?;
+    Ok(AuthorityContext::PrivateOrdinaryChat {
+        chat_id: chat_id.to_owned(),
+        revision,
+        context_digest: digest,
+    })
+}
+
+fn table_exists(db: &Connection, name: &str) -> Result<bool, &'static str> {
+    err(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    ))
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,6 +344,8 @@ pub(crate) struct NativePrepareV2 {
     pub(crate) project_id: String,
     pub(crate) project_version: i64,
     pub(crate) identity_digest: String,
+    #[serde(default)]
+    pub(crate) private_chat_context_id: Option<String>,
     pub(crate) prompt: String,
 }
 
@@ -294,7 +509,7 @@ pub(crate) async fn native_prepare_v2(
         || !ordinary_chat_id(&input.client_message_id)
         || input.workspace_path.is_empty()
         || input.workspace_path.len() > 4096
-        || input.project_version < 1
+        || (input.private_chat_context_id.is_none() && input.project_version < 1)
         || input.prompt.is_empty()
         || input.prompt.trim() != input.prompt
         || input.prompt.len() > 8192
@@ -304,11 +519,26 @@ pub(crate) async fn native_prepare_v2(
             .chat_revision
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || input.project_id
-            != format!(
-                "shell-project-{}",
-                crate::task_memory::project_scope_id(&input.workspace_path)
-            )
+        || input
+            .private_chat_context_id
+            .as_ref()
+            .is_some_and(|context_id| {
+                context_id != &input.chat_id
+                    || !private_chat_path_matches(
+                        &crate::get_data_directory(),
+                        context_id,
+                        Path::new(&input.workspace_path),
+                    )
+                    || !input.project_id.is_empty()
+                    || input.project_version != 0
+                    || !input.identity_digest.is_empty()
+            })
+        || input.private_chat_context_id.is_none()
+            && input.project_id
+                != format!(
+                    "shell-project-{}",
+                    crate::task_memory::project_scope_id(&input.workspace_path)
+                )
     {
         return Err("invalid_request");
     }
@@ -316,22 +546,72 @@ pub(crate) async fn native_prepare_v2(
         let db = journal.database().lock().await;
         native_v2_schema(db.connection())?;
         let peer_expires = native_peer_expiry(db.connection(), session, &input.peer_token)?;
-        let record = db
-            .get_project(&input.project_id)
-            .map_err(|_| "storage_failed")?
-            .ok_or("project_not_available")?;
-        let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&record)
-            .map_err(|_| "project_not_available")?;
+        let private_context = if let Some(context_id) = &input.private_chat_context_id {
+            Some(ensure_private_chat_context(db.connection(), context_id)?)
+        } else {
+            None
+        };
+        let (project_id, project_version, identity_digest, canonical_workspace, authority_context) =
+            if let Some(context) = private_context {
+                let (chat_id, revision, context_digest) = match context {
+                    AuthorityContext::PrivateOrdinaryChat {
+                        chat_id,
+                        revision,
+                        context_digest,
+                    } => (chat_id, revision, context_digest),
+                    AuthorityContext::RegisteredProject => return Err("invalid_request"),
+                };
+                let (canonical, _) =
+                    private_chat_directory(&crate::get_data_directory(), &chat_id, false)
+                        .ok_or("workspace_unavailable")?;
+                let canonical = canonical
+                    .to_str()
+                    .ok_or("workspace_unavailable")?
+                    .to_owned();
+                (
+                    format!("private-ordinary-chat-{chat_id}"),
+                    revision,
+                    context_digest.clone(),
+                    canonical,
+                    AuthorityContext::PrivateOrdinaryChat {
+                        chat_id,
+                        revision,
+                        context_digest,
+                    },
+                )
+            } else {
+                let record = db
+                    .get_project(&input.project_id)
+                    .map_err(|_| "storage_failed")?
+                    .ok_or("project_not_available")?;
+                let identity =
+                    crate::typed_agent_handoff_contract::resolve_project_identity(&record)
+                        .map_err(|_| "project_not_available")?;
+                if record.workspace_path != input.workspace_path
+                    || identity.project_version != input.project_version
+                    || identity.identity_digest != input.identity_digest
+                {
+                    return Err("project_not_available");
+                }
+                (
+                    input.project_id.clone(),
+                    identity.project_version,
+                    identity.identity_digest,
+                    identity.canonical_workspace,
+                    AuthorityContext::RegisteredProject,
+                )
+            };
         let turn = Turn {
             conversation_id: input.chat_id,
             task_id: input.task_id,
             client_message_id: input.client_message_id,
             prompt: input.prompt,
             workspace_path: input.workspace_path,
-            canonical_workspace: identity.canonical_workspace,
-            project_id: input.project_id,
-            project_version: input.project_version,
-            identity_digest: input.identity_digest,
+            canonical_workspace,
+            project_id,
+            project_version,
+            identity_digest,
+            authority_context,
             preferred_route_hint: Some("antigravity_native".into()),
             goal_id: None,
             workspace_selection_version: None,
@@ -536,7 +816,7 @@ fn native_commit_transaction(
         || scope.task_id != turn.task_id
         || scope.intent_digest != crate::sha256_hex(&turn_bytes)
         || scope.prompt_digest != crate::sha256_hex(turn.prompt.as_bytes())
-        || scope.schema_version != 2
+        || !native_scope_context_matches(&scope, &turn)
         || scope.chat_revision != input.chat_revision
         || !same_project(db, &turn)
         || !native_chat_head_matches(&tx, &turn, &scope, false)?
@@ -588,6 +868,43 @@ fn native_commit_transaction(
         serde_json::json!({"state":"queued","task_id":turn.task_id}),
         admission.sequence,
     ))
+}
+
+fn native_scope_context_matches(scope: &NativeScope, turn: &Turn) -> bool {
+    let (kind, id, revision, digest) = match &turn.authority_context {
+        AuthorityContext::RegisteredProject => (
+            "registered_project",
+            turn.project_id.as_str(),
+            turn.project_version,
+            turn.identity_digest.as_str(),
+        ),
+        AuthorityContext::PrivateOrdinaryChat {
+            chat_id,
+            revision,
+            context_digest,
+        } => (
+            "private_ordinary_chat",
+            chat_id.as_str(),
+            *revision,
+            context_digest.as_str(),
+        ),
+    };
+    match &turn.authority_context {
+        AuthorityContext::RegisteredProject => {
+            scope.schema_version == 2
+                && scope.authority_context_kind.is_none()
+                && scope.authority_context_id.is_none()
+                && scope.authority_context_revision.is_none()
+                && scope.authority_context_digest.is_none()
+        }
+        AuthorityContext::PrivateOrdinaryChat { .. } => {
+            scope.schema_version == 3
+                && scope.authority_context_kind.as_deref() == Some(kind)
+                && scope.authority_context_id.as_deref() == Some(id)
+                && scope.authority_context_revision == Some(revision)
+                && scope.authority_context_digest.as_deref() == Some(digest)
+        }
+    }
 }
 
 fn native_selection(turn: &Turn) -> Result<(String, Option<String>), &'static str> {
@@ -650,7 +967,14 @@ fn native_scope_from_preflight(
         return Err("native_scope_changed");
     }
     Ok(NativeScope {
-        schema_version: 2,
+        schema_version: if matches!(
+            &turn.authority_context,
+            AuthorityContext::PrivateOrdinaryChat { .. }
+        ) {
+            3
+        } else {
+            2
+        },
         task_id: turn.task_id.clone(),
         chat_id: turn.conversation_id.clone(),
         chat_revision: chat_revision.to_owned(),
@@ -676,6 +1000,24 @@ fn native_scope_from_preflight(
         mapping_digest: evidence.mapping_digest,
         native_mode: "default".into(),
         authority: "ambient_windows_user".into(),
+        authority_context_kind: match &turn.authority_context {
+            AuthorityContext::RegisteredProject => None,
+            AuthorityContext::PrivateOrdinaryChat { .. } => Some("private_ordinary_chat".into()),
+        },
+        authority_context_id: match &turn.authority_context {
+            AuthorityContext::RegisteredProject => None,
+            AuthorityContext::PrivateOrdinaryChat { chat_id, .. } => Some(chat_id.clone()),
+        },
+        authority_context_revision: match &turn.authority_context {
+            AuthorityContext::RegisteredProject => None,
+            AuthorityContext::PrivateOrdinaryChat { revision, .. } => Some(*revision),
+        },
+        authority_context_digest: match &turn.authority_context {
+            AuthorityContext::RegisteredProject => None,
+            AuthorityContext::PrivateOrdinaryChat { context_digest, .. } => {
+                Some(context_digest.clone())
+            }
+        },
     })
 }
 
@@ -742,7 +1084,7 @@ fn native_scope(db: &Connection, turn: &Turn) -> Result<(NativeScope, String), &
             && v.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
-    if scope.schema_version != 2
+    if !native_scope_context_matches(&scope, turn)
         || !digest_ok(&scope.chat_revision)
         || scope.chat_sequence < 0
         || !crate::antigravity_acp_probe::supported_native_cli_version(&scope.cli_version)
@@ -843,6 +1185,8 @@ pub(crate) struct Turn {
     pub project_id: String,
     pub project_version: i64,
     pub identity_digest: String,
+    #[serde(default, skip_serializing_if = "registered_authority")]
+    pub authority_context: AuthorityContext,
     pub preferred_route_hint: Option<String>,
     pub goal_id: Option<String>,
     pub session_binding: Option<crate::SessionBinding>,
@@ -1203,6 +1547,49 @@ fn followup_lineage_valid(db: &Connection, turn: &Turn) -> bool {
     })
 }
 fn same_project(db: &LocalDatabase, turn: &Turn) -> bool {
+    same_project_under(db, turn, &crate::get_data_directory())
+}
+
+fn same_project_under(db: &LocalDatabase, turn: &Turn, base: &Path) -> bool {
+    if let AuthorityContext::PrivateOrdinaryChat {
+        chat_id,
+        revision,
+        context_digest,
+    } = &turn.authority_context
+    {
+        let Some((canonical, observed_digest)) = private_chat_directory(base, chat_id, false)
+        else {
+            return false;
+        };
+        let Some(canonical_text) = canonical.to_str() else {
+            return false;
+        };
+        if chat_id != &turn.conversation_id
+            || turn.project_id != format!("private-ordinary-chat-{chat_id}")
+            || turn.project_version != *revision
+            || turn.identity_digest != *context_digest
+            || observed_digest != *context_digest
+            || !private_chat_path_matches(base, chat_id, Path::new(&turn.workspace_path))
+            || turn.canonical_workspace != canonical_text
+        {
+            return false;
+        }
+        return db
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ordinary_native_chat_contexts WHERE chat_id=?1 AND root_path=?2
+              AND revision=?3 AND context_digest=?4 AND state='active' AND expires_at>?5)",
+                rusqlite::params![
+                    chat_id,
+                    canonical_text,
+                    revision,
+                    context_digest,
+                    current_time()
+                ],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+    }
     if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
         db.connection(),
         &turn.project_id,
@@ -1481,6 +1868,8 @@ pub(crate) async fn owner_poll(
         let mut result = serde_json::json!({"request": {
             "chat_id":turn.conversation_id,"task_id":turn.task_id,"client_message_id":turn.client_message_id,
             "prompt_digest":crate::sha256_hex(turn.prompt.as_bytes()),
+            "workspace_path":turn.workspace_path,
+            "authority_context":turn.authority_context,
             "project_id":turn.project_id,"project_version":turn.project_version,"identity_digest":turn.identity_digest,
             "provider":binding.provider,"profile_id":binding.profile_id,"model":binding.model,
             "permission_mode":binding.permission_mode,"isolation_mode":binding.isolation_mode,
@@ -2211,6 +2600,181 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_chat_context_expiry_is_durable_and_cannot_be_renewed_after_expiration() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        let base = dir.path();
+        let chat_id = "11111111-1111-4111-8111-111111111111";
+        let first = ensure_private_chat_context_under(&db, base, chat_id, 10).unwrap();
+        let (expires_at, revision, digest): (i64, i64, String) = db
+            .query_row(
+                "SELECT expires_at,revision,context_digest FROM ordinary_native_chat_contexts WHERE chat_id=?1",
+                [chat_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(expires_at, 10 + PRIVATE_CHAT_CONTEXT_TTL_MS);
+        assert_eq!(revision, 1);
+        assert!(matches!(
+            first,
+            AuthorityContext::PrivateOrdinaryChat { .. }
+        ));
+
+        db.execute(
+            "UPDATE ordinary_native_chat_contexts SET expires_at=20 WHERE chat_id=?1",
+            [chat_id],
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_private_chat_context_under(&db, base, chat_id, 21),
+            Err("workspace_unavailable")
+        );
+        let (still_expired, unchanged_digest): (i64, String) = db
+            .query_row(
+                "SELECT expires_at,context_digest FROM ordinary_native_chat_contexts WHERE chat_id=?1",
+                [chat_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(still_expired, 20);
+        assert_eq!(unchanged_digest, digest);
+    }
+
+    #[test]
+    fn registered_turn_keeps_v2_canonical_bytes() {
+        let mut legacy = turn("legacy");
+        legacy.session_binding = None;
+        let bytes = serde_json::to_string(&legacy).unwrap();
+        assert_eq!(
+            bytes,
+            r#"{"conversation_id":"11111111-1111-4111-8111-111111111111","task_id":"task-legacy","client_message_id":"message-legacy","prompt":"prompt-legacy","workspace_path":"workspace","canonical_workspace":"workspace","project_id":"project","project_version":1,"identity_digest":"digest","preferred_route_hint":"cloud","goal_id":null,"session_binding":null,"workspace_selection_version":null}"#
+        );
+        legacy.authority_context = AuthorityContext::PrivateOrdinaryChat {
+            chat_id: legacy.conversation_id.clone(),
+            revision: 1,
+            context_digest: "a".repeat(64),
+        };
+        let private = serde_json::to_string(&legacy).unwrap();
+        assert!(private.contains(r#""authority_context":{"kind":"private_ordinary_chat""#));
+        assert_ne!(
+            crate::sha256_hex(bytes.as_bytes()),
+            crate::sha256_hex(private.as_bytes())
+        );
+    }
+
+    #[test]
+    fn private_chat_replacement_cannot_reuse_the_old_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
+        let chat_id = "11111111-1111-4111-8111-111111111111";
+        let context =
+            ensure_private_chat_context_under(db.connection(), dir.path(), chat_id, current_time())
+                .unwrap();
+        let AuthorityContext::PrivateOrdinaryChat {
+            revision,
+            context_digest,
+            ..
+        } = &context
+        else {
+            panic!("private context expected");
+        };
+        let root = private_chat_context_path_under(dir.path(), chat_id).unwrap();
+        let mut t = turn("replacement");
+        t.conversation_id = chat_id.into();
+        t.workspace_path = root.to_str().unwrap().into();
+        t.canonical_workspace = root.canonicalize().unwrap().to_str().unwrap().into();
+        t.project_id = format!("private-ordinary-chat-{chat_id}");
+        t.project_version = *revision;
+        t.identity_digest = context_digest.clone();
+        t.authority_context = context.clone();
+        assert!(same_project_under(&db, &t, dir.path()));
+        std::fs::rename(&root, root.with_extension("old")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert!(!same_project_under(&db, &t, dir.path()));
+        assert!(ensure_private_chat_context_under(
+            db.connection(),
+            dir.path(),
+            chat_id,
+            current_time()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn private_chat_context_path_is_derived_only_from_a_valid_chat_id() {
+        let base = std::env::temp_dir().join("evohime-private-context-test");
+        assert_eq!(
+            private_chat_context_path_under(&base, "11111111-1111-4111-8111-111111111111"),
+            Some(base.join("ordinary-chat-contexts/11111111-1111-4111-8111-111111111111"))
+        );
+        assert!(private_chat_context_path_under(&base, "../../registered-project").is_none());
+        assert!(private_chat_context_path_under(
+            Path::new("relative"),
+            "11111111-1111-4111-8111-111111111111"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn private_chat_authority_recovers_only_for_its_exact_active_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = LocalDatabase::open(dir.path().join("journal.db")).unwrap();
+        let context_root = dir.path().join("private-contexts");
+        std::fs::create_dir(&context_root).unwrap();
+        let chat_id = "11111111-1111-4111-8111-111111111111";
+        let context = ensure_private_chat_context_under(
+            db.connection(),
+            &context_root,
+            chat_id,
+            current_time(),
+        )
+        .unwrap();
+        let AuthorityContext::PrivateOrdinaryChat {
+            revision,
+            context_digest,
+            ..
+        } = &context
+        else {
+            panic!("private context expected");
+        };
+        let path = private_chat_context_path_under(&context_root, chat_id)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let mut turn = turn("private-context");
+        turn.conversation_id = chat_id.into();
+        turn.workspace_path = path.clone();
+        turn.canonical_workspace = private_chat_directory(&context_root, chat_id, false)
+            .unwrap()
+            .0
+            .to_str()
+            .unwrap()
+            .to_owned();
+        turn.project_id = format!("private-ordinary-chat-{chat_id}");
+        turn.project_version = *revision;
+        turn.identity_digest = context_digest.clone();
+        turn.authority_context = context.clone();
+        assert!(same_project_under(&db, &turn, &context_root));
+
+        let mut wrong_chat = turn.clone();
+        wrong_chat.conversation_id = "22222222-2222-4222-8222-222222222222".into();
+        assert!(!same_project_under(&db, &wrong_chat, &context_root));
+        let mut wrong_path = turn.clone();
+        wrong_path.workspace_path.push_str("-elsewhere");
+        assert!(!same_project_under(&db, &wrong_path, &context_root));
+
+        db.connection()
+            .execute(
+                "UPDATE ordinary_native_chat_contexts SET expires_at=?2 WHERE chat_id=?1",
+                rusqlite::params![chat_id, current_time() - 1],
+            )
+            .unwrap();
+        assert!(!same_project_under(&db, &turn, &context_root));
+    }
+
     fn enqueue_native_fixture(db: &Connection, turn: &Turn) {
         assert!(enqueue(db, turn, generation()).is_err());
         schema(db).unwrap();
@@ -2230,6 +2794,7 @@ mod tests {
             project_id: "project".into(),
             project_version: 1,
             identity_digest: "digest".into(),
+            authority_context: AuthorityContext::RegisteredProject,
             preferred_route_hint: Some("cloud".into()),
             goal_id: None,
             session_binding: Some(crate::SessionBinding {
@@ -2505,7 +3070,39 @@ mod tests {
             mapping_digest: "b".repeat(64),
             native_mode: "default".into(),
             authority: "ambient_windows_user".into(),
+            authority_context_kind: None,
+            authority_context_id: None,
+            authority_context_revision: None,
+            authority_context_digest: None,
         };
+        // V3 must survive the same durable scope readback as V2.
+        let mut private_turn = turn.clone();
+        private_turn.task_id = "task-private-scope".into();
+        private_turn.authority_context = AuthorityContext::PrivateOrdinaryChat {
+            chat_id: private_turn.conversation_id.clone(),
+            revision: private_turn.project_version,
+            context_digest: private_turn.identity_digest.clone(),
+        };
+        let mut private_scope = scope.clone();
+        private_scope.schema_version = 3;
+        private_scope.task_id = private_turn.task_id.clone();
+        private_scope.intent_digest =
+            crate::sha256_hex(&serde_json::to_vec(&private_turn).unwrap());
+        private_scope.authority_context_kind = Some("private_ordinary_chat".into());
+        private_scope.authority_context_id = Some(private_turn.conversation_id.clone());
+        private_scope.authority_context_revision = Some(private_turn.project_version);
+        private_scope.authority_context_digest = Some(private_turn.identity_digest.clone());
+        let private_bytes = serde_json::to_vec(&private_scope).unwrap();
+        let private_hash = crate::sha256_hex(&private_bytes);
+        c.execute(
+            "INSERT INTO ordinary_native_scope(task_id,scope_json,scope_digest,intent_digest,state) VALUES(?1,?2,?3,?4,'prepared')",
+            params![private_turn.task_id, private_bytes, private_hash, private_scope.intent_digest],
+        ).unwrap();
+        assert_eq!(native_scope(c, &private_turn).unwrap().0, private_scope);
+        let mut changed = private_turn.clone();
+        changed.authority_context = AuthorityContext::RegisteredProject;
+        assert!(native_scope(c, &changed).is_err());
+
         let bytes = serde_json::to_vec(&scope).unwrap();
         let digest = crate::sha256_hex(&bytes);
         c.execute("INSERT INTO ordinary_native_scope(task_id,scope_json,scope_digest,intent_digest,state) VALUES(?1,?2,?3,?4,'prepared')",

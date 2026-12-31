@@ -2,13 +2,13 @@
 
 This slice only discovers the installed CLI and reads its flat catalog. It never opens ACP, assumes base-model or effort mapping, sends a prompt, or changes the chat route. The Windows metadata owner creates a suspended process, assigns a private non-breakaway job with a single-process cap, verifies membership before resuming the exact primary thread, and bounds output, time and cleanup. It uses `CreateProcessW` with `STARTUPINFOEXW` and `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` for exactly NUL stdin and two write-only output pipes. An explicit Unicode environment block supplies only required OS/profile paths and a neutral scratch directory; no parent environment is inherited. A sole reader polls available pipe bytes and never requests more than the observed bounded count. The owner checks child exit, pipe EOF and job accounting; unknown cleanup fences future launches. These bounds depend on OS API calls returning. The handle list prevents unrelated handles from being inherited by this CLI, not other legacy processes from inheriting temporarily inheritable pipe writers; retained writers prevent EOF and therefore success. Job ownership is not filesystem/network isolation. No external API key, project content, or task/queue mutation is sent. On unconfirmed cleanup the Core process refuses further launches. The owner is source-only until actual installed Windows verification.
 
-The next ordinary-chat implementation must use a separate Core-owned native executor (not the model gateway, Hive, signed external API or scheduled runs). The verified owner main window must confirm the actual native OS-user authority, account quota risk, exact registered project/chat, prompt digest and model/effort. Persist a one-use, short-lived, revision-bound receipt and verify it atomically at dispatch. Reopen exact project and recheck binary and ACP model/config before prompt. Do not equate Eva permission modes with native CLI permissions, and do not claim containment without an independent OS policy. Use installed CLI authorization only; never extract or forward external keys.
+The source executor uses a separate Core-owned native route for ordinary chats (not the model gateway, Hive, signed external API or scheduled runs). Its verified owner main window confirms the exact prompt, model and actual native OS-user authority, including account-quota risk. A one-use, short-lived, chat-revision-bound receipt is consumed atomically at dispatch. Project chats bind to the registered project identity; project-free chats bind to a stable private context derived from the durable chat UUID. Core reopens the exact context and rechecks binary and ACP configuration before prompt. Do not equate Eva permission modes with native CLI permissions, and do not claim containment from `agy acp --sandbox` or a Job Object: this source does not prove an independent OS policy. Use installed CLI authorization only; never extract or forward external keys.
 
 One dedicated process/job must own the correlated session. Mark dispatch unknown durably before any prompt byte is sent; never blindly retry, resume unknown runs or fall back to another provider. Stream only bounded validated answer/status events, never internal reasoning or raw diagnostic text. On cancellation send the correlated ACP cancellation, drain within a bound, terminate the owned process tree, and retain unknown if delivery or quiescence is unconfirmed. Verify exact terminal stop reason and final durable result. Enable execution only after installed runtime tests prove the complete boundary. Do not offer persistent grants before a usable executor exists.
 
 ## Gated ordinary-chat source candidate
 
-The next source slice includes a dedicated ordinary-chat coordinator, a separate owner confirmation at the main window, one-use FIFO receipt and durable dispatch fences, an owned Windows process and bounded ACP transport, plus a gated renderer route. Its capability is intentionally disabled until the matching Core, Shell and renderer have passed CI and installed Windows acceptance. Only the previously observed Carbon/Medium mapping is admitted in this pilot. It is not a general model catalog mapping and is not an unattended Hive executor. A cancellation or unknown cleanup outcome must not permit an automatic retry, fallback or another native launch. The next acceptance step is a disposable registered test project, exact native owner confirmation, model/config verification, terminal event and clean process teardown, followed by negative tests for stale consent, cancellation and restart. Unattended Hive needs a separately verified OS isolation and authority boundary; the Job Object and ACP handshake are not that boundary.
+The source slice includes a dedicated ordinary-chat coordinator, a separate owner confirmation at the main window, one-use FIFO receipt and durable dispatch fences, an owned Windows process and bounded ACP transport, plus a gated renderer route. Source presence and CI do not establish installed Windows acceptance. Only the previously observed Carbon/Medium mapping is admitted in this pilot. It is not a general model catalog mapping and is not an unattended Hive executor. A cancellation or unknown cleanup outcome must not permit an automatic retry, fallback or another native launch. The next acceptance step covers both a disposable registered project chat and a newly created project-free ordinary chat, exact native owner confirmation, model/config verification, terminal event and clean process teardown, followed by negative tests for stale consent, cancellation, expired context and restart. Unattended Hive needs a separately verified OS isolation and authority boundary; the Job Object and ACP handshake are not that boundary.
 
 31 December 2026: the source candidate passed the [Core CI](https://github.com/rkfsociety/EvoHime/actions/runs/52877032358) and all nine related workflows for `776d54908fb810faf82ba603b8cf05f7375a898b`; the [compatible release 1400](https://github.com/rkfsociety/EvoHime/releases/tag/compatibility-v0.0.1400) is published. Core 1045, Shell 277 and UI 606 include the gated source. This does not establish installed acceptance: downloaded binaries and a live native prompt have not been verified. The capability remains disabled; no unattended Hive execution or general model mapping is asserted.
 
@@ -18,7 +18,8 @@ The ordinary-chat selector is off by default. Core and Shell negotiate
 `ordinary_chat_native_owner_v2` and a separate version-2 owner handshake.
 Legacy peers and metadata-only capabilities cannot authorize native execution.
 Generic StartTask rejects all native requests. Only the verified owner Shell
-may prepare an exact registered project, chat, task, message and prompt.
+may prepare an exact registered project identity or a v3 private ordinary-chat
+context, together with the chat, task, message and prompt.
 Core records a short-lived preflight snapshot. Main displays the executable
 hash, native authority and prompt in a Windows-owned confirmation. The commit
 uses an immediate SQLite transaction to consume that preparation and insert
@@ -37,9 +38,9 @@ Any mismatch rejects before prompt; binary identity and hash are pinned per requ
 Installed Windows acceptance remains required before release claims.
 
 The owner Main fingerprints the complete persisted chat under the chat mutation
-lock and rechecks it before commit. Core registers new conversations through
-the conversation store, binds the workspace and event sequence, and checks
-that sequence in the same transaction as the one-use CAS and FIFO insert.
+lock and rechecks it before commit. Core binds each durable conversation ID to
+its registered project identity or private context path and event sequence, then
+checks those values in the same transaction as the one-use CAS and FIFO insert.
 The queued event is the only permitted sequence change before dispatch.
 Cancellation invalidates the preparation; expiry, owner changes, replay,
 new chat events and unknown outcomes cannot authorize a retry.
@@ -56,11 +57,29 @@ The provider settings page separates API providers, Codex CLI and Antigravity
 CLI. Antigravity uses the existing bounded metadata probe; selecting it in the
 composer changes only the next-turn route and sends no prompt or provider
 settings update. The native route is offered only with both ordinary queue and
-native owner v2 capabilities, an eligible registered project chat, shared
+native owner v2 capabilities, an eligible registered project chat or an ordinary project-free chat with a Core-owned private context, shared
 workspace isolation and an idle queue. Carbon / Medium is the only runnable
 profile. Other catalog IDs remain metadata because no exact native mapping is
 verified. Every actual turn still uses the existing one-shot Windows owner
 confirmation and per-turn native checks. No Hive route is offered.
+
+In a project-free ordinary chat, Main and Core derive a stable private context
+under the application data directory from the durable chat UUID. It is not
+registered as a project, does not enter recent workspace selection, and binds
+the queue lease, chat revision, canonical context path, context digest, model
+mapping, and one-shot owner receipt. Core tracks the context with a 180-day
+expiry; expired rows cannot be revived. Shell and Core reject symlink roots,
+legacy peers without the additive private-context capability, and any context
+whose chat identity or path changes. The existing visible owner dialog still
+confirms the exact prompt and ambient Windows-user authority for every native
+turn. The route is only selectable for ordinary non-automation chats in shared
+workspace mode with standalone access set to Full. Full remains required because
+the current transport has only an ambient Windows-user authority boundary; no
+independent OS sandbox is verified for the CLI `--sandbox` flag. The native transport uses an ambient Windows-user authority receipt; the CLI `--sandbox` flag is not treated as proof of a separate OS sandbox. Project chats continue to
+use the registered-project identity path. No authority is inherited from a
+project or another chat. The only selectable Antigravity mapping remains the
+verified Carbon/Medium mapping; flat catalog metadata is not presented as
+support for other models.
 
 ## ACP model catalog boundary (not implemented)
 

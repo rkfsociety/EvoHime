@@ -933,6 +933,8 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             "ordinary_chat_turn_queue".into(),
             #[cfg(windows)]
             "ordinary_chat_native_owner_v2".into(),
+            #[cfg(windows)]
+            "ordinary_chat_native_private_context_v1".into(),
             "ordinary_project_create_queue".into(),
             #[cfg(windows)]
             "ordinary_project_create_owner_root_v1".into(),

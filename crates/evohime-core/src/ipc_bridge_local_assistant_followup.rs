@@ -242,6 +242,7 @@ pub(super) async fn submit(
         project_id: project.into(),
         project_version: identity.project_version,
         identity_digest: identity.identity_digest,
+        authority_context: queue::AuthorityContext::RegisteredProject,
         preferred_route_hint: Some("cloud".into()),
         goal_id: None,
         session_binding: Some(crate::SessionBinding {

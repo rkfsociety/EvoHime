@@ -3,11 +3,11 @@ import type { ThemeStyle } from './appearance'
 import { formatTime, translate, useAppLocale } from './i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { HIVE_SYSTEM_CHAT_ID, PROVIDER_PROFILE_IDS, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type ConversationEventProjection, type CoreEvent, type ProviderProfileId } from '@shared/api'
+import { HIVE_SYSTEM_CHAT_ID, PROVIDER_PROFILE_IDS, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type ConversationEventProjection, type CoreEvent, type PermissionMode, type ProviderProfileId } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
-import { nativePilotPayload, nativePilotSupported } from './native-pilot'
+import { nativePilotPayload, nativePilotSupported, nativePrivateChatContextSupported } from './native-pilot'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen, HomeSuggestions } from './HomeScreen'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
@@ -447,6 +447,8 @@ export function TaskTimeline({
   const [busy, setBusy] = useState(false)
   const [queueCapability, setQueueCapability] = useState(false)
   const [nativeCapability,setNativeCapability]=useState(false)
+  const [nativePrivateContextCapability,setNativePrivateContextCapability]=useState(false)
+  const [activeWorkspacePermission,setActiveWorkspacePermission]=useState<PermissionMode|null>(null)
   const [nativePilotScope,setNativePilotScope]=useState<string|null>(null)
   const nativePilotSelected=nativePilotScope===chatScope
   const nativeAttempts=useRef(new Set<string>())
@@ -457,6 +459,8 @@ export function TaskTimeline({
   useEffect(() => {
     setQueueCapability(false)
     setNativeCapability(false)
+    setNativePrivateContextCapability(false)
+    setActiveWorkspacePermission(null)
     if (!api || connection !== 'connected') return
     let live = true
     const apply = (state: { connection?: unknown; capabilities?: unknown }) => {
@@ -464,11 +468,18 @@ export function TaskTimeline({
       const caps=state?.connection==='connected'&&Array.isArray(state.capabilities)?state.capabilities:[]
       setQueueCapability(caps.includes(ORDINARY_QUEUE_CAPABILITY))
       setNativeCapability(nativePilotSupported(caps))
+      setNativePrivateContextCapability(nativePrivateChatContextSupported(caps))
     }
     void api.invoke('shell.getState', {}).then(result => { if (result.ok) apply(result.value) }).catch(() => undefined)
+    void api.invoke('workspace.list', {}).then(result => {
+      if (live && result.ok) {
+        const mode=result.value.permissionMode
+        setActiveWorkspacePermission(mode==='full'||mode==='ask'||mode==='read_only'?mode:null)
+      }
+    }).catch(() => undefined)
     const unsubscribe = api.subscribe(event => { if (event.kind === 'state') apply(event.state) })
     return () => { live = false; unsubscribe() }
-  }, [api, connection])
+  }, [api, connection, workspace])
   const loadedNavigationChat = chatId === null || (chat !== null && chat.id === chatId
     && (chat.workspacePath === workspace || (chat.workspacePath !== null && workspace !== null
       && chat.workspacePath.toLowerCase() === workspace.toLowerCase())))
@@ -941,8 +952,16 @@ export function TaskTimeline({
   }, [chat?.taskIds, events, projectedConversationEvents, taskId, assistantTaskLocked, chatId])
 
   const queueScope = ordinaryQueueChat(chat, chatId, workspace)
-  const queueStatuses = useMemo(() => assistantTaskLocked ? signedTurn.queue : queueScope ? ordinaryQueueStatuses(projectedConversationEvents, queueReceipts) : new Map<string, QueueStatus>(), [assistantTaskLocked, signedTurn.queue, queueScope, projectedConversationEvents, queueReceipts])
-  const eligibleQueueChat = queueCapability && connection === 'connected' && queueScope
+  const privateNativeChatScope = !!chat && chatId !== null && chat.id === chatId && chat.workspacePath === null
+    && chatId !== PERSONAL_CHAT_ID && chatId !== HIVE_SYSTEM_CHAT_ID && !chat.archived
+    && !chat.automationScheduleId && !chat.automationRunId && chat.session?.isolationMode !== 'isolated_worktree'
+  const privateNativeChatStart = workspace === null && chatId === null
+  const queueStatuses = useMemo(() => assistantTaskLocked ? signedTurn.queue : queueScope || privateNativeChatScope
+    ? ordinaryQueueStatuses(projectedConversationEvents, queueReceipts) : new Map<string, QueueStatus>(),
+  [assistantTaskLocked, signedTurn.queue, queueScope, privateNativeChatScope, projectedConversationEvents, queueReceipts])
+  const eligibleQueueChat = queueCapability && connection === 'connected'
+    && (queueScope || nativePilotSelected && nativePrivateContextCapability
+      && (privateNativeChatScope || privateNativeChatStart) && activeWorkspacePermission === 'full')
 
   const taskEventScope = JSON.stringify([
     chatId,
@@ -1140,11 +1159,17 @@ export function TaskTimeline({
   const hasPendingQueue = [...queueStatuses.values()].some(status => status !== 'unavailable')
   const nativeUnavailableReason = connection !== 'connected'
     ? 'Core не подключён.'
+    : !queueScope && (privateNativeChatScope || privateNativeChatStart) ? !nativePrivateContextCapability
+      ? 'Core не подтвердил приватный контекст обычного чата для Antigravity.'
+      : activeWorkspacePermission !== 'full' ? 'Для Antigravity в безпроектном чате нужен выбранный режим доступа «Полный».'
+        : busy || queueBusy || running || hasPendingQueue ? 'Дождись свободной очереди перед выбором исполнителя.'
+          : undefined
     : !queueScope ? chatId === null || chat === null
-      ? 'Выберите зарегистрированный проект и откройте или создайте обычный чат в нём.'
+      ? 'Откройте или создайте обычный чат перед выбором Antigravity.'
       : 'Откройте обычный чат, сохранённый в выбранном зарегистрированном проекте.'
       : !queueCapability || !nativeCapability ? 'Core не подтвердил native owner v2 и очередь обычного чата.'
-        : chatIsolationMode !== 'shared_workspace' ? 'Нативный пилот требует shared workspace.'
+        : activeWorkspacePermission !== 'full' ? 'Для Antigravity выбери режим доступа «Полный». Каждый запрос потребует подтверждения Windows.'
+        : chatIsolationMode !== 'shared_workspace' ? 'Для Antigravity нужен общий рабочий каталог.'
           : busy || queueBusy || running || hasPendingQueue ? 'Дождись свободной очереди перед выбором исполнителя.'
             : undefined
   const queueMode = eligibleQueueChat && (running || hasPendingQueue)
@@ -1154,9 +1179,10 @@ export function TaskTimeline({
   // Main/Core return exact durable queue admission; no optimistic row can
   // become the active task or stop target.
   const submitQueuedTurn = useCallback(async (text: string): Promise<boolean> => {
-    if (!api || !eligibleQueueChat || !chatId || !workspace || queueSubmitInFlight.current !== null || busy || text.trim().length === 0) return false
+    if (!api || !eligibleQueueChat || !chatId || (!workspace && !nativePilotSelected) || queueSubmitInFlight.current !== null || busy || text.trim().length === 0) return false
     const native=nativePilotSelected
-    if(native&&(!nativeCapability||chatIsolationMode!=='shared_workspace'||text.length>4096||new TextEncoder().encode(text).byteLength>8192)){
+    if(native&&(!nativeCapability||workspace===null&&(!nativePrivateContextCapability||activeWorkspacePermission!=='full')
+      ||chatIsolationMode!=='shared_workspace'||text.length>4096||new TextEncoder().encode(text).byteLength>8192)){
       setCommandError(locale==='en'?'Native pilot unavailable for this request. Nothing was sent.':'Нативный запуск для этого запроса недоступен. Ничего не отправлено.')
       return false
     }
@@ -1176,7 +1202,7 @@ export function TaskTimeline({
     let admitted = false
     try {
       const outcome = await api.invoke('core.startTask', {
-        ...turn, prompt: text, workspacePath: workspace, conversationId: chatId,
+        ...turn, prompt: text, workspacePath: workspace ?? '', conversationId: chatId,
         ...(native?nativePilotPayload():{
           preferredRouteHint: providerMode === 'codex_cli' ? 'codex_cli' as const : 'cloud' as const,
           executionKind: providerMode === 'codex_cli' ? 'coding' as const : 'dialogue' as const,
@@ -1220,7 +1246,7 @@ export function TaskTimeline({
         if (visible()) setQueueBusy(false)
       }
     }
-  }, [api, eligibleQueueChat, chatId, workspace, busy, providerMode, chatProfileId, chatModel, chatIsolationMode, chatThinkingLevel, locale, setConversationProjection, onChatTouched, nativePilotSelected, nativeCapability])
+  }, [api, eligibleQueueChat, chatId, workspace, busy, providerMode, chatProfileId, chatModel, chatIsolationMode, chatThinkingLevel, locale, setConversationProjection, onChatTouched, nativePilotSelected, nativeCapability, nativePrivateContextCapability, activeWorkspacePermission])
   // Resume the exact native frozen intent. ChatStore only keeps a bounded
   // prompt preview, so never reconstruct the task or its route from that text.
   const resumeQueuedTurn = useCallback(async (id: string) => {
@@ -1562,7 +1588,7 @@ export function TaskTimeline({
   }, [historyJumpRevision, historyScope, maxTimelineWindowStart, renderedTimelineStart, timelineItemKeys])
 
   const launchTask = useCallback(async (text: string, goalId?: string, chatIdOverride?: string): Promise<boolean> => {
-    if (!api || assistantTaskLocked || nativePilotSelected || text.trim().length === 0 || queueSubmitInFlight.current !== null || (goalId && (running || hasPendingQueue || queueBusy))) return false
+    if (!api || assistantTaskLocked || text.trim().length === 0 || queueSubmitInFlight.current !== null || (nativePilotSelected && goalId) || (goalId && (running || hasPendingQueue || queueBusy))) return false
     const originScope = JSON.stringify([workspace, chatId])
     const originGeneration = chatScopeGeneration.current
     let targetScope = originScope
@@ -1571,8 +1597,9 @@ export function TaskTimeline({
     const nextTaskId = makeTaskId()
     const clientMessageId = globalThis.crypto.randomUUID()
     cancelRequestedTaskId.current = null
-    const expectQueue = queueCapability && connection === 'connected' && workspace !== null
-      && (chatId === null || ordinaryQueueChat(chat, chatId, workspace))
+    const expectQueue = queueCapability && connection === 'connected'
+      && (workspace !== null && (chatId === null || ordinaryQueueChat(chat, chatId, workspace))
+        || nativePilotSelected && workspace === null && (chatId === null || privateNativeChatScope))
     setTaskId(expectQueue ? null : nextTaskId)
     setStartingTaskId(expectQueue ? null : nextTaskId)
     setStopRequested(false)
@@ -1625,13 +1652,15 @@ export function TaskTimeline({
       workspacePath: workspace ?? '',
       conversationId: targetChatId,
       clientMessageId,
-      preferredRouteHint: targetChatId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (providerMode === 'codex_cli' ? 'codex_cli' : 'cloud'),
-      executionKind: targetChatId === HIVE_SYSTEM_CHAT_ID ? 'dialogue' : (providerMode === 'codex_cli' ? 'coding' : 'dialogue'),
-      ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
-      ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
-      ...(chatModel.length > 0 ? { model: chatModel } : {}),
-      ...(workspace !== null && chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
-      ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {}),
+      ...(nativePilotSelected ? nativePilotPayload() : {
+        preferredRouteHint: targetChatId === HIVE_SYSTEM_CHAT_ID ? 'hive' as const : (providerMode === 'codex_cli' ? 'codex_cli' as const : 'cloud' as const),
+        executionKind: targetChatId === HIVE_SYSTEM_CHAT_ID ? 'dialogue' as const : (providerMode === 'codex_cli' ? 'coding' as const : 'dialogue' as const),
+        ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+        ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
+        ...(chatModel.length > 0 ? { model: chatModel } : {}),
+        ...(workspace !== null && chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
+        ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {})
+      }),
       ...(goalId ? { goalId } : {})
     })
     if (visible() && !expectQueue) setBusy(false)
@@ -1695,8 +1724,17 @@ export function TaskTimeline({
     const originScope = JSON.stringify([workspace, chatId])
     const rawPrompt = prompt.trim()
     const parsedGoal = parseGoalSlashCommand(rawPrompt)
-    if(nativePilotSelected&&(!nativeCapability||!eligibleQueueChat||running||hasPendingQueue||queueBusy||busy||goalMode||parsedGoal.isGoalCommand||attachments.length>0||webSearchEnabled||!rawPrompt)){
-      setCommandError(locale==='en'?'Native pilot requires an idle ordinary project chat and one plain prompt. Nothing was sent.':'Для нативного запуска нужен свободный обычный чат проекта и один текстовый запрос. Ничего не отправлено.')
+    if(nativePilotSelected&&(!nativeCapability||!eligibleQueueChat||running||hasPendingQueue||queueBusy||busy||goalMode||parsedGoal.isGoalCommand||attachments.length>0||webSearchEnabled||!rawPrompt||rawPrompt.length>4096||new TextEncoder().encode(rawPrompt).byteLength>8192)){
+      setCommandError(locale==='en'?'Native pilot requires an idle ordinary chat and one plain prompt. Nothing was sent.':'Для нативного запуска нужен свободный обычный чат и один текстовый запрос. Ничего не отправлено.')
+      return
+    }
+    if (nativePilotSelected && workspace === null && chatId === null) {
+      const submitted = await launchTask(rawPrompt)
+      if (submitted) {
+        const savedDraft = drafts.current.get(originScope)
+        if (savedDraft?.prompt === prompt) drafts.current.delete(originScope)
+        if (activeChatScope.current === originScope && draftSnapshot.current.prompt === prompt) setPrompt('')
+      }
       return
     }
     if (queueMode || (eligibleQueueChat && !goalMode && !parsedGoal.isGoalCommand && attachments.length === 0 && !webSearchEnabled)) {
@@ -2249,6 +2287,7 @@ export function TaskTimeline({
                         {...(assistantTaskLocked ? { lockedMode: 'read_only' as const } : {})}
                         open={toolsMenuOpen}
                         onOpenChange={setToolsMenuOpen}
+                        onModeChange={setActiveWorkspacePermission}
                       />}
                 </div>
               )}

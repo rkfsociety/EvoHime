@@ -2992,8 +2992,13 @@ impl IpcBridge {
                     )
                     .await
                 } else if request.operation == "local_bridge.owner_native_prepare_v2" {
-                    let input =
+                    let input: crate::ordinary_chat_turn_queue::NativePrepareV2 =
                         serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
+                    if input.private_chat_context_id.is_some()
+                        && !client.has_capability("ordinary_chat_native_private_context_v1")
+                    {
+                        return Err("permission_denied");
+                    }
                     crate::ordinary_chat_turn_queue::native_prepare_v2(
                         &self.journal,
                         &client.connection_generation,

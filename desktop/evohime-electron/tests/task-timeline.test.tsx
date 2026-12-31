@@ -141,7 +141,7 @@ describe('task timeline', () => {
         if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
         if (command === 'chat.open') return ok(ordinaryChat)
         if (command === 'chat.list') return ok([])
-        return ok({ selected: workspace, options: [] })
+        return ok({ selected: workspace, permissionMode: 'full', options: [] })
       }
       render(<TaskTimeline {...props} events={[]} />)
       const executor = await screen.findByRole('combobox', { name: 'Исполнитель задачи' })
@@ -152,17 +152,101 @@ describe('task timeline', () => {
       expect(calls.some(call => call.command === 'provider.select' || call.command === 'core.startTask')).toBe(false)
     })
 
-    it('explains how to enable Antigravity for a new project chat without creating or binding one implicitly', async () => {
+    it('explains the required access mode for a registered project without changing it', async () => {
+      const ordinaryChat = { id: chatId, workspacePath: workspace, title: 'Обычный чат', createdMs: 1,
+        updatedMs: 1, taskIds: [], messages: [] }
       respond = command => {
         if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
+        if (command === 'chat.open') return ok(ordinaryChat)
         if (command === 'chat.list') return ok([])
-        return ok({ selected: workspace, options: [] })
+        return ok({ selected: workspace, permissionMode: 'ask', options: [] })
       }
-      render(<TaskTimeline {...props} chatId={null} events={[]} />)
+      render(<TaskTimeline {...props} events={[]} />)
+      const option = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      await waitFor(() => expect(option.textContent).toContain('режим доступа «Полный»'))
+      expect((option as HTMLOptionElement).disabled).toBe(true)
+      expect(calls.some(call => call.command === 'core.startTask')).toBe(false)
+    })
+
+    it('enables Antigravity in a normal project-free chat without a project setup step', async () => {
+      const chat = { id: chatId, workspacePath: null, title: 'Обычный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2', 'ordinary_chat_native_private_context_v1'] })
+        if (command === 'chat.open') return ok(chat)
+        if (command === 'core.startTask') return ok({ accepted: true, queued: true })
+        if (command === 'chat.appendPrompt') {
+          const message = calls.at(-1)!.payload as { taskId: string; clientMessageId: string; prompt: string }
+          return ok({ ...chat, taskIds: [message.taskId], messages: [{ ...message, atMs: 2 }] })
+        }
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: null, permissionMode: 'full', options: [] })
+      }
+      render(<TaskTimeline {...props} workspace={null} chatId={chatId} events={[]} />)
+      const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      await waitFor(() => expect((nativeOption as HTMLOptionElement).disabled).toBe(false))
+      expect(nativeOption.textContent).not.toContain('зарегистрированном проекте')
+      expect(calls.some(call => call.command === 'chat.create')).toBe(false)
+      await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Исполнитель задачи' }), 'antigravity_cli')
+      await userEvent.type(await screen.findByLabelText('Задача'), 'Проверь обычный чат')
+      await userEvent.click(screen.getByRole('button', { name: 'Запустить задачу' }))
+      await waitFor(() => expect(calls.some(call => call.command === 'core.startTask')).toBe(true))
+      expect(calls.find(call => call.command === 'core.startTask')?.payload).toMatchObject({ conversationId: chatId, workspacePath: '', preferredRouteHint: 'antigravity_native' })
+    })
+
+    it('creates the ordinary project-free conversation as part of the first Antigravity send', async () => {
+      const chat = { id: chatId, workspacePath: null, title: 'Обычный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2', 'ordinary_chat_native_private_context_v1'] })
+        if (command === 'chat.create') return ok(chat)
+        if (command === 'chat.saveSessionSettings') return ok(chat)
+        if (command === 'core.startTask') return ok({ accepted: true, queued: true })
+        if (command === 'chat.appendPrompt') {
+          const message = calls.at(-1)!.payload as { taskId: string; clientMessageId: string; prompt: string }
+          return ok({ ...chat, taskIds: [message.taskId], messages: [{ ...message, atMs: 2 }] })
+        }
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: null, permissionMode: 'full', options: [] })
+      }
+      render(<TaskTimeline {...props} workspace={null} chatId={null} events={[]} />)
+      const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      await waitFor(() => expect((nativeOption as HTMLOptionElement).disabled).toBe(false))
+      await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Исполнитель задачи' }), 'antigravity_cli')
+      await userEvent.type(await screen.findByLabelText('Задача'), 'Начни обычный чат')
+      await userEvent.click(screen.getByRole('button', { name: 'Запустить задачу' }))
+      await waitFor(() => expect(calls.some(call => call.command === 'core.startTask')).toBe(true))
+      expect(calls.find(call => call.command === 'chat.create')?.payload).toEqual({ workspacePath: null })
+      expect(calls.find(call => call.command === 'core.startTask')?.payload).toMatchObject({
+        conversationId: chatId, workspacePath: '', preferredRouteHint: 'antigravity_native', model: 'gemini-4-carbon-medium'
+      })
+    })
+
+    it('keeps project-free Antigravity unavailable when Core lacks the private-context contract', async () => {
+      const chat = { id: chatId, workspacePath: null, title: 'Обычный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
+        if (command === 'chat.open') return ok(chat)
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: null, permissionMode: 'full', options: [] })
+      }
+      render(<TaskTimeline {...props} workspace={null} chatId={chatId} events={[]} />)
       const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
       expect((nativeOption as HTMLOptionElement).disabled).toBe(true)
-      expect(nativeOption.textContent).toContain('Выберите зарегистрированный проект и откройте или создайте обычный чат в нём.')
-      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask')).toBe(false)
+      await waitFor(() => expect(nativeOption.textContent).toContain('Core не подтвердил приватный контекст обычного чата'))
+    })
+
+    it('does not widen the standalone permission mode for project-free native turns', async () => {
+      const chat = { id: chatId, workspacePath: null, title: 'Обычный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2', 'ordinary_chat_native_private_context_v1'] })
+        if (command === 'chat.open') return ok(chat)
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: null, permissionMode: 'ask', options: [] })
+      }
+      render(<TaskTimeline {...props} workspace={null} chatId={chatId} events={[]} />)
+      const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      expect((nativeOption as HTMLOptionElement).disabled).toBe(true)
+      await waitFor(() => expect(nativeOption.textContent).toContain('режим доступа «Полный»'))
+      expect(calls.some(call => call.command === 'core.setPermissionMode')).toBe(false)
     })
 
     it('keeps the persistent personal chat outside the registered-project native route', async () => {

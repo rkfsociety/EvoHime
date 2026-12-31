@@ -62,11 +62,12 @@ export interface PermissionModePickerProps {
   readonly workspace?: string | null
   readonly open?: boolean
   readonly onOpenChange?: (open: boolean) => void
+  readonly onModeChange?: (mode: PermissionMode) => void
   /** A task-bound mode is display only; never synchronize it into workspace defaults. */
   readonly lockedMode?: PermissionMode
 }
 
-export function PermissionModePicker({ connection, workspace = null, open: controlledOpen, onOpenChange, lockedMode }: PermissionModePickerProps): React.JSX.Element | null {
+export function PermissionModePicker({ connection, workspace = null, open: controlledOpen, onOpenChange, onModeChange, lockedMode }: PermissionModePickerProps): React.JSX.Element | null {
   const api = useShellApi()
   const connected = CONNECTED_STATES.includes(connection)
   const [mode, setMode] = useState<PermissionMode>('ask')
@@ -94,12 +95,13 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
         : undefined
       const next = saved ?? 'ask'
       setMode(next)
+      onModeChange?.(next)
       if (workspace !== null) void api.invoke('core.setPermissionMode', { mode: next })
     })
     return () => {
       cancelled = true
     }
-  }, [api, connected, workspace, lockedMode])
+  }, [api, connected, workspace, lockedMode, onModeChange])
 
   useEffect(() => {
     if (!open) return
@@ -172,6 +174,7 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
     }
     setError(null)
     setMode(next)
+    onModeChange?.(next)
     setOpen(false)
     trigger.current?.focus()
   }

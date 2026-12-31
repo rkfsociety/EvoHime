@@ -551,6 +551,7 @@ impl IpcBridge {
                             project_id,
                             project_version: identity.project_version,
                             identity_digest: identity.identity_digest,
+                            authority_context: crate::ordinary_chat_turn_queue::AuthorityContext::RegisteredProject,
                             preferred_route_hint: if native_requested { Some("antigravity_native".into()) } else { start_task_route_hint(&start) },
                             goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id.clone()),
                             session_binding: binding,

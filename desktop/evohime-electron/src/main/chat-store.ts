@@ -26,6 +26,7 @@ import { normalizeWorkspacePath, shellProjectId } from './workspace-store'
 import { PERSONAL_CHAT_ID, PERSONAL_CHAT_TITLE } from '@shared/personal-chat'
 import { parseSelectedOrdinaryModeV2Reservation, parseSelectedOrdinaryReservation, selectedOrdinaryModeV2Session, selectedOrdinarySession,
   type OwnerWritePolicyReceipt, type SelectedOrdinaryModeV2Reservation, type SelectedOrdinaryReservation } from './selected-ordinary-seed'
+import { privateNativeChatContextMatches } from './native-chat-context'
 
 /**
  * Conversations of the shell, grouped by workspace.
@@ -306,6 +307,12 @@ export interface DelegatedChatSeed {
   readonly taskId: string
   readonly clientMessageId: string
   readonly prompt: string
+  readonly privateContextChatId?: string
+}
+
+function matchesChatWorkspace(chat: ChatRecord, workspacePath: string, privateContextChatId?: string): boolean {
+  return samePath(chat.workspacePath, workspacePath) ||
+    (privateContextChatId === chat.id && chat.workspacePath === null && privateNativeChatContextMatches(chat.id, workspacePath))
 }
 
 function validDelegatedId(value: string): boolean {
@@ -727,7 +734,7 @@ export class ChatStore {
     return this.mutate(async()=>{
       const current=(await this.read()).chats
       const chat=current.find(item=>item.id===chatId)
-      if(!chat||chat.archived||chat.automationRunId||(seed.nativeExecution&&chat.automationScheduleId)||!samePath(chat.workspacePath,seed.workspacePath))return null
+      if(!chat||chat.archived||chat.automationRunId||(seed.nativeExecution&&chat.automationScheduleId)||!matchesChatWorkspace(chat,seed.workspacePath,seed.privateContextChatId))return null
       const message=chat.messages.find(item=>item.taskId===taskId||item.clientMessageId===clientMessageId)
       if(message&&(message.taskId!==taskId||message.clientMessageId!==clientMessageId||message.prompt!==text||message.nativeExecution!==seed.nativeExecution))return null
       if(current.some(item=>item.id!==chatId&&(item.taskIds.includes(taskId)||item.messages.some(m=>m.clientMessageId===clientMessageId))))return null
@@ -745,7 +752,7 @@ export class ChatStore {
         const matches=(await this.read()).chats.filter(item=>item.id===chatId)
         const currentChat=matches[0]
         return revision!==null&&matches.length===1&&!!currentChat&&!currentChat.archived&&!currentChat.automationRunId&&!currentChat.automationScheduleId
-          &&samePath(currentChat.workspacePath,seed.workspacePath)&&nativeChatRevision(currentChat)===revision
+          &&matchesChatWorkspace(currentChat,seed.workspacePath,seed.privateContextChatId)&&nativeChatRevision(currentChat)===revision
       }
       const result=await acknowledge(savedChat,isCurrent)
       if(result.rejected&&!message)await this.write({chats:current})
@@ -784,11 +791,11 @@ export class ChatStore {
   }
 
   /** Owner-dequeue reservation. No prompt or permission is mutated here. */
-  async withOrdinaryQueueAdmission<T>(chatId:string,taskId:string,clientMessageId:string,workspacePath:string,reserve:(chat:ChatRecord)=>Promise<T>):Promise<T|null>{
+  async withOrdinaryQueueAdmission<T>(chatId:string,taskId:string,clientMessageId:string,workspacePath:string,reserve:(chat:ChatRecord)=>Promise<T>,privateContextChatId?:string):Promise<T|null>{
     if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(chatId)||ownerOrdinaryChatIds(chatId,taskId,clientMessageId).length>0)return null
     return this.mutate(async()=>{
       const chat=(await this.read()).chats.find(item=>item.id===chatId)
-      if(!chat||chat.archived||chat.automationRunId||!samePath(chat.workspacePath,workspacePath)||
+      if(!chat||chat.archived||chat.automationRunId||!matchesChatWorkspace(chat,workspacePath,privateContextChatId)||
          !chat.messages.some(message=>message.taskId===taskId&&message.clientMessageId===clientMessageId))return null
       return reserve(chat)
     })
