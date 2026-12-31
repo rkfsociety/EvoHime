@@ -265,7 +265,7 @@ describe('responsive shell layout contract', () => {
     expect(wide).toMatch(/\.hive-toolbar \.hive-console__controls \{[^}]*min-width: 0;[^}]*max-width: min\(600px, 46%\);[^}]*flex-wrap: wrap;/)
     expect(wide).not.toMatch(/overflow-[xy]:\s*(?:auto|scroll|hidden)/)
     const compact = overview.slice(overview.indexOf('@container hive-dashboard'), overview.indexOf('@media (max-height: 600px)'))
-    expect(compact).toMatch(/\.hive-stage--dashboard:not\(\.hive-stage--cinema\) \{[^}]*grid-template-rows: auto auto auto auto minmax\(min-content, 1fr\) auto;[^}]*overflow-y: auto;[^}]*scrollbar-gutter: stable;/)
+    expect(compact).toMatch(/\.hive-stage--dashboard:not\(\.hive-stage--cinema\) \{[^}]*grid-template-rows: auto auto auto auto minmax\(min-content, 1fr\) auto auto;[^}]*overflow-y: auto;[^}]*scrollbar-gutter: stable;/)
     expect(compact).toMatch(/\.hive-stage--dashboard:not\(\.hive-stage--cinema\) \.hive-stage__departments \{[^}]*min-block-size: 460px;[^}]*grid-template-rows: auto auto minmax\(min-content, 1fr\);/)
     expect(compact).toMatch(/\.hive-stage--dashboard:not\(\.hive-stage--cinema\) \.hive-city-scene \{[^}]*height: auto;[^}]*grid-template-rows: minmax\(220px, 1fr\) auto;/)
     expect(compact).toContain('min-block-size: clamp(390px, 64vh, 560px);')
@@ -290,7 +290,13 @@ describe('responsive shell layout contract', () => {
     for (const rule of compactHeader.matchAll(/\.(?:hive-toolbar__status|hive-map-legend) \{([^}]*)\}/g)) {
       expect(rule[1]).not.toMatch(/overflow-[xy]:\s*(?:auto|scroll|hidden)/)
     }
-    expect(overview).toContain('"toolbar" "alerts" "notices" "agents" "map" "work" "provider"')
+    expect(overview).toContain('"toolbar" "alerts" "notices" "agents" "map" "work" "overview" "provider"')
+    expect(overview).toContain('"overview overview"')
+    expect(overview).toMatch(/\.hive-overview__grid \{[^}]*grid-template-columns: repeat\(3, minmax\(0, 1fr\)\) minmax\(0, 1.25fr\);[^}]*min-width: 0;/)
+    expect(compact).toContain('.hive-overview__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }')
+    expect(compact).toContain('.hive-overview[open] > summary { display: list-item; }')
+    expect(compact).toContain('.hive-overview__grid { grid-template-columns: minmax(0, 1fr); }')
+    expect(overview).toMatch(/\.hive-stage--dashboard\.hive-stage--cinema \.hive-overview,/)
     expect(overview).toContain('grid-template-rows: auto auto minmax(0, 1fr);')
     const mapTheme = workspaceTheme.match(/\.hive-stage--dashboard \.hive-stage__departments \{([^}]*)\}/)?.[1]
     expect(mapTheme).toContain('background: var(--hive-map-background);')

@@ -655,6 +655,75 @@ describe('hive dashboard', () => {
     expect(capacity.textContent).toBe('Проект: 10 / 28 · Весь улей: 31')
   })
 
+  it('uses the same selected-project count in the toolbar and overview, and leaves incomplete metrics unknown', async () => {
+    const eventState = event('hive_state.snapshot', snapshot({
+      metrics: { total_agents_online: 31, active_tasks: 4 },
+      limits: { max_parallel_subagents: 28, parallel_subagents_scope: 'project' },
+      projects: [
+        { project_id: 'p-one', path: 'D:/one', name: 'One', active_agents_count: 2 },
+        { project_id: 'p-two', path: 'D:/two', name: 'Two', active_agents_count: 29 }
+      ],
+      active_agents: [
+        { id: 'one-a', project_id: 'p-one', role: 'developer', current_action: 'running' },
+        { id: 'one-b', project_id: 'p-one', role: 'researcher', current_action: 'waiting for approval' },
+        { id: 'two-a', project_id: 'p-two', role: 'developer', current_action: 'running' }
+      ],
+      budget: { provider: 'literouter', model: 'gpt-4o-mini:free', history_available: true, requests_last_minute: 3,
+        requests_last_day: 7, limits: { rpm: 5, rpd: 0 }, daily_cost_available: false }
+    }))
+    const view = render(<HiveDashboard connection="connected" events={[eventState]} />)
+    expect((await screen.findByTestId('hive-parallel-capacity')).textContent).toBe('Проект: 2 / 28 · Весь улей: 31')
+    const readValues = (id: string) => [...screen.getByTestId(id).querySelectorAll('dd')].map((item) => item.textContent)
+    expect(screen.getByTestId('hive-overview-project-count').textContent).toBe('2')
+    expect(readValues('hive-overview-agent-breakdown')).toEqual(['1', '1', '0', '0'])
+    expect(readValues('hive-overview-queue')).toEqual(['—', '—', '—'])
+    expect(readValues('hive-overview-resources')).toEqual(['—', '—', '—', '—'])
+    expect(screen.getByTestId('hive-overview-budget').textContent).toBe('Бюджет: —')
+    expect(screen.getByTestId('hive-overview-flow').textContent).toBe('за 4 часа: — / — · за сутки: 7 / —')
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'p-two')
+    expect(screen.getByTestId('hive-parallel-capacity').textContent).toBe('Проект: 29 / 28 · Весь улей: 31')
+    expect(screen.getByTestId('hive-overview-project-count').textContent).toBe('29')
+    expect(readValues('hive-overview-agent-breakdown')).toEqual(['—', '—', '—', '—'])
+    view.rerender(<HiveDashboard connection="fatal" events={[eventState]} />)
+    expect(screen.getByTestId('hive-overview-project-count').textContent).toBe('—')
+    expect(screen.queryByTestId('hive-overview-flow')).toBeNull()
+  })
+
+  it('reads recent measured host percentages only from Core, inverting available memory and free disk', async () => {
+    const now = Date.now()
+    const metric = (value: number, overrides: Record<string, unknown> = {}) => ({
+      value, status: 'available', unit: 'percent', source: 'core-host-collector', observed_at_ms: now,
+      freshness_ms: 5_000, ...overrides
+    })
+    // The daemon snapshot may win for ordinary Hive state, but it does not own host telemetry.
+    directHiveSnapshot = snapshot({ host_resources: { observed_at_ms: now, cpu_percent: metric(99) } })
+    const host = { observed_at_ms: now, cpu_percent: metric(24), memory_available_percent: metric(38),
+      storage_free_percent: metric(59), gpu_percent: null }
+    const view = render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ host_resources: host }))]} />)
+    const readHost = () => [...screen.getByTestId('hive-overview-resources').querySelectorAll('dd')].map((item) => item.textContent)
+    await waitFor(() => expect(readHost()).toEqual(['24%', '62%', '—', '41%']))
+    expect(screen.getByTestId('hive-overview-host-summary').textContent).toBe('CPU 24% · RAM 62% · GPU — · Диск 41%')
+    const malformed = { observed_at_ms: now, cpu_percent: metric(101),
+      memory_available_percent: metric(55, { observed_at_ms: now - 100, freshness_ms: 10 }),
+      storage_free_percent: metric(100), gpu_percent: metric(23, { status: 'unsupported' }) }
+    view.rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ host_resources: malformed }))]} />)
+    await waitFor(() => expect(readHost()).toEqual(['—', '—', '—', '0%']))
+    // Replayed or daemon-only samples never fill the live resource bars.
+    view.rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ host_resources: { ...host, observed_at_ms: now - 6_000 } }))]} />)
+    expect(readHost()).toEqual(['—', '—', '—', '—'])
+  })
+
+  it('does not present a generic task graph as an authoritative Hive queue', async () => {
+    const projection = { project_id: 'p-one', observed_at_ms: Date.now(), complete: true,
+      counts: { active: 0, queued: 11, waiting: 0, error: 0, unclassified: 0 }, items: [], items_complete: false, item_limit: 128 }
+    const graph = { ...event('task.graph', { project_id: 'p-one', project_queue: projection }), projectQueue: projection }
+    render(<HiveDashboard connection="connected" events={[graph, event('hive_state.snapshot', snapshot({ projects: [
+      { project_id: 'p-one', path: 'D:/one', name: 'One', active_agents_count: 0 }
+    ] }))]} />)
+    expect([...((await screen.findByTestId('hive-overview-queue')).querySelectorAll('dd'))].map((item) => item.textContent)).toEqual(['—', '—', '—'])
+    expect(calls.some((call) => String(call.command) === 'hive.getProjectQueue')).toBe(false)
+  })
+
   it('shows actual zero and automatic limit, and avoids inventing missing counts', async () => {
     render(
       <HiveDashboard
@@ -1224,9 +1293,9 @@ describe('hive dashboard', () => {
 
     expect(screen.getByTestId('hive-self-tools-status').textContent).toBe('Инструменты развития: включены')
     expect(screen.getByTestId('hive-global-autonomy-status').textContent).toBe('Автономность Королевы: выключена')
-    expect(within(dialog).getByRole('checkbox', { name: 'Автономные циклы — C:/github/TrayCharge' })).toHaveProperty('checked', true)
+    expect(within(dialog).queryByRole('checkbox', { name: 'Автономные циклы — C:/github/TrayCharge' })).toBeNull()
     await userEvent.click(within(dialog).getByText('Как работают разрешения'))
-    expect(within(dialog).getByText(/глобальная «Автономность Королевы»/)).toBeTruthy()
+    expect(within(dialog).getByText(/Общая автономность Королевы управляется отдельно/)).toBeTruthy()
   })
 
   it('toggles queen autonomy via core.setHiveSetting proactive_evolution_enabled on the main queen panel', async () => {
@@ -2611,11 +2680,38 @@ describe('hive dashboard', () => {
     })
   })
 
+  it('starts a disabled registered project only by explicit owner action and waits for authoritative state', async () => {
+    const path = 'D:/repo-one'
+    const makeEvent = (allowAutonomousPulse: boolean): CoreEvent => event('hive_state.snapshot', snapshot({
+      watched_repositories: [path],
+      projects: [{ project_id: 'p-one', path, name: 'Repo One', paused: false, permissions: { read: true, edit: false, allow_autonomous_pulse: allowAutonomousPulse } }]
+    }))
+    const unknownEvent = event('hive_state.snapshot', snapshot({
+      watched_repositories: [path],
+      projects: [{ project_id: 'p-one', path, name: 'Repo One', paused: false, permissions: { read: true } }]
+    }))
+    const rendered = render(<HiveDashboard connection="connected" events={[unknownEvent]} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    const unknown = await within(dialog).findByRole('button', { name: 'Состояние неизвестно D:/repo-one' })
+    expect(unknown).toHaveProperty('disabled', true)
+    expect(within(dialog).getByText('Состояние неизвестно')).toBeTruthy()
+    rendered.rerender(<HiveDashboard connection="connected" events={[makeEvent(false)]} />)
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Запустить проект D:/repo-one' }))
+    expect(calls).toContainEqual({ command: 'core.hiveProjectLifecycle', payload: { operation: 'start', projectId: 'p-one' } })
+    expect(within(dialog).getByRole('button', { name: 'Запустить проект D:/repo-one' })).toHaveProperty('disabled', true)
+    rendered.rerender(<HiveDashboard connection="connected" events={[makeEvent(true)]} />)
+    expect(await within(dialog).findByText('Разрешён')).toBeTruthy()
+    expect(within(dialog).getByRole('checkbox', { name: 'Чтение — D:/repo-one' })).toHaveProperty('checked', true)
+    expect(within(dialog).getByRole('checkbox', { name: 'Редактирование — D:/repo-one' })).toHaveProperty('checked', false)
+    expect(calls.some((call) => call.command === 'core.setHiveSetting')).toBe(false)
+  })
+
   it('pauses a registered project only after an authoritative snapshot, with permissions intact', async () => {
     const path = 'D:/repo-one'
     const makeEvent = (paused: boolean): CoreEvent => event('hive_state.snapshot', snapshot({
       watched_repositories: [path],
-      projects: [{ project_id: 'p-one', path, name: 'Repo One', paused, permissions: { read: true } }]
+      projects: [{ project_id: 'p-one', path, name: 'Repo One', paused, permissions: { read: true, allow_autonomous_pulse: true } }]
     }))
     const legacyEvent = event('hive_state.snapshot', snapshot({
       watched_repositories: [path],
@@ -2656,7 +2752,7 @@ describe('hive dashboard', () => {
     expect(within(dialog).getByRole('group', { name: 'Версии и публикация' })).toBeTruthy()
     expect(within(dialog).getByRole('group', { name: 'Самостоятельная работа' })).toBeTruthy()
     expect(within(dialog).getByRole('checkbox', { name: 'Инструменты развития — D:/repo-one' })).toHaveProperty('checked', false)
-    expect(within(dialog).getByRole('checkbox', { name: 'Автономные циклы — D:/repo-one' })).toHaveProperty('checked', false)
+    expect(within(dialog).queryByRole('checkbox', { name: 'Автономные циклы — D:/repo-one' })).toBeNull()
     expect(projectsTab.getAttribute('tabindex')).toBe('0')
     expect(providersTab.getAttribute('tabindex')).toBe('-1')
     projectsTab.focus()

@@ -308,6 +308,16 @@ mod tests {
         let resumed = act(db.connection(), RESUME_ID, "resume", 2, 1000, 20).unwrap();
         assert_eq!(resumed["paused"], false);
         assert_eq!(read_settings(db.connection()).1, 3);
+        assert!(
+            !read_settings(db.connection())
+                .0
+                .projects()
+                .iter()
+                .find(|project| project.project_id == project_id)
+                .unwrap()
+                .permissions
+                .allow_autonomous_pulse
+        );
         drop(db);
         let db = SettingsDatabase::open(&db_path).unwrap();
         assert_eq!(
@@ -317,6 +327,16 @@ mod tests {
         assert!(!read_settings(db.connection())
             .0
             .is_project_paused(&project_id));
+        assert!(
+            !read_settings(db.connection())
+                .0
+                .projects()
+                .iter()
+                .find(|project| project.project_id == project_id)
+                .unwrap()
+                .permissions
+                .allow_autonomous_pulse
+        );
         assert_eq!(read_settings(db.connection()).1, 3);
         assert_eq!(read_settings(&legacy).1, 3);
         assert_eq!(

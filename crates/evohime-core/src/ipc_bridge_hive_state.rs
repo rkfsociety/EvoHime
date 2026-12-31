@@ -162,7 +162,9 @@ impl IpcBridge {
             .await?;
         self.notify_observation_settings_changed();
         let persisted = self.journal.hive_settings().await?;
-        let hive_state_snapshot = self.snapshot_from_settings(&persisted).await;
+        let mut hive_state_snapshot = self.snapshot_from_settings(&persisted).await;
+        self.attach_core_panel_extensions(&mut hive_state_snapshot)
+            .await;
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "setting_key": "watched_repositories",
@@ -1266,14 +1268,86 @@ impl IpcBridge {
                             project.direct_batch_ceiling =
                                 Some(core_direct_batch_ceiling(&settings, &project.project_id));
                         }
+                        self.attach_core_panel_extensions(&mut snapshot).await;
                         return Ok(snapshot);
                     }
-                    return Ok(self.snapshot_from_settings(&settings).await);
+                    let mut snapshot = self.snapshot_from_settings(&settings).await;
+                    self.attach_core_panel_extensions(&mut snapshot).await;
+                    return Ok(snapshot);
                 }
             }
         }
         let settings = self.journal.hive_settings().await?;
-        Ok(self.snapshot_from_settings(&settings).await)
+        let mut snapshot = self.snapshot_from_settings(&settings).await;
+        self.attach_core_panel_extensions(&mut snapshot).await;
+        Ok(snapshot)
+    }
+
+    async fn attach_core_panel_extensions(
+        &self,
+        snapshot: &mut crate::hive_state::HiveStateSnapshot,
+    ) {
+        snapshot.execution_queues.clear();
+        for project in &snapshot.projects {
+            // The bounded event/assignment history is not a complete queue census,
+            // and the queue source has no comparable per-assignment priority.
+            snapshot.execution_queues.insert(
+                project.project_id.clone(),
+                crate::hive_state::HiveProjectExecutionQueue::unavailable(),
+            );
+        }
+        let Some(coordinator) = self.coordinator.as_ref() else {
+            snapshot.host_resources = None;
+            return;
+        };
+        let Some(host) = coordinator.latest_host_resource_snapshot().await else {
+            snapshot.host_resources = None;
+            return;
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let metric = |value: &crate::host_resource_telemetry::MeasuredMetric| {
+            let max_age_ms = crate::host_resource_telemetry::PressurePolicy::default()
+                .max_age_ms
+                .min(value.freshness_ms);
+            let current = value.status == crate::host_resource_telemetry::MetricStatus::Available
+                && now_ms >= value.observed_at_ms
+                && (now_ms - value.observed_at_ms) as u64 <= max_age_ms;
+            let status = match value.status {
+                crate::host_resource_telemetry::MetricStatus::Available if current => "available",
+                crate::host_resource_telemetry::MetricStatus::Available
+                | crate::host_resource_telemetry::MetricStatus::Stale => "stale",
+                crate::host_resource_telemetry::MetricStatus::Unavailable => "unavailable",
+                crate::host_resource_telemetry::MetricStatus::PermissionDenied => {
+                    "permission_denied"
+                }
+                crate::host_resource_telemetry::MetricStatus::Unsupported => "unsupported",
+                crate::host_resource_telemetry::MetricStatus::TransientFailure => {
+                    "transient_failure"
+                }
+                crate::host_resource_telemetry::MetricStatus::InvalidSample => "invalid_sample",
+                crate::host_resource_telemetry::MetricStatus::NotCollected => "not_collected",
+            };
+            crate::hive_state::HiveHostMetric {
+                value: value.value.filter(|_| current),
+                unit: value.unit.clone(),
+                source: value.source.clone(),
+                observed_at_ms: value.observed_at_ms,
+                freshness_ms: value.freshness_ms,
+                status: status.into(),
+            }
+        };
+        snapshot.host_resources = Some(crate::hive_state::HiveHostResources {
+            observed_at_ms: host.observed_at_ms,
+            cpu_percent: metric(&host.cpu_percent),
+            memory_available_percent: metric(&host.memory_available_percent),
+            memory_total_bytes: metric(&host.memory_total_bytes),
+            memory_available_bytes: metric(&host.memory_available_bytes),
+            storage_free_percent: metric(&host.storage_free_percent),
+            storage_total_bytes: metric(&host.storage_total_bytes),
+            storage_available_bytes: metric(&host.storage_available_bytes),
+            storage_volume: host.storage_volume,
+            gpu_percent: None,
+        });
     }
 
     async fn snapshot_from_settings(
@@ -1915,6 +1989,32 @@ impl IpcBridge {
                     "error_code": "",
                 })
             }
+            "start" => {
+                if !request.path.trim().is_empty()
+                    || !request.name.trim().is_empty()
+                    || permissions.is_some()
+                {
+                    return Err("start accepts only project_id".to_owned());
+                }
+                let (settings_revision, project) =
+                    self.journal.start_hive_project(&request.project_id).await?;
+                self.notify_observation_settings_changed();
+                serde_json::json!({
+                    "accepted": true,
+                    "operation": "start",
+                    "project_id": request.project_id,
+                    "paused": false,
+                    "settings_revision": settings_revision,
+                    "lifecycle_receipt": {
+                        "operation": "start",
+                        "project_id": request.project_id,
+                        "settings_revision": settings_revision,
+                        "paused": false,
+                        "allow_autonomous_pulse": project.permissions.allow_autonomous_pulse,
+                    },
+                    "error_code": "",
+                })
+            }
             "pause" | "resume" => {
                 if !request.path.trim().is_empty()
                     || !request.name.trim().is_empty()
@@ -1923,7 +2023,8 @@ impl IpcBridge {
                     return Err("pause/resume accepts only project_id".to_owned());
                 }
                 let paused = op == "pause";
-                self.journal
+                let settings_revision = self
+                    .journal
                     .set_hive_project_paused(&request.project_id, paused)
                     .await?;
                 self.notify_observation_settings_changed();
@@ -1932,6 +2033,13 @@ impl IpcBridge {
                     "operation": op,
                     "project_id": request.project_id,
                     "paused": paused,
+                    "settings_revision": settings_revision,
+                    "lifecycle_receipt": {
+                        "operation": op,
+                        "project_id": request.project_id,
+                        "settings_revision": settings_revision,
+                        "paused": paused,
+                    },
                     "error_code": "",
                 })
             }

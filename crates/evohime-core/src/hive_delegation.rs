@@ -1462,6 +1462,8 @@ pub(super) struct HiveDelegateRequest<'a> {
     pub project_id: Option<&'a str>,
     pub parent_binding: Option<&'a crate::SessionBinding>,
     pub hive_world: bool,
+    /// Core-owned route that selected the parent Queen's Hive task.
+    pub inherited_route: Option<&'a str>,
     pub traffic_scope: evohime_local_storage::domains::receipts::DispatchTrafficScope,
     pub events: &'a EventSink,
     pub input: serde_json::Value,
@@ -1750,6 +1752,7 @@ impl ToolAgent {
             project_id,
             parent_binding,
             hive_world,
+            inherited_route,
             traffic_scope,
             events,
             input,
@@ -1782,6 +1785,7 @@ impl ToolAgent {
                 &role,
                 parsed.specialist_id.as_deref(),
                 parsed.specialist_binding_revision,
+                inherited_route,
             )
             .await;
         let (mut specialist, matching_manual_role) = match selection {

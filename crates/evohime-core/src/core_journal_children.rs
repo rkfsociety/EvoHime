@@ -501,6 +501,46 @@ impl EventJournal {
             .await
     }
 
+    /// Explicitly grants autonomous Pulse scheduling to one project and resumes it atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unknown-project, revision-conflict, validation, or storage error.
+    pub async fn start_hive_project(
+        &self,
+        project_id: &str,
+    ) -> Result<(u64, crate::hive_settings::HiveProject), String> {
+        let (_, snapshot, revision) = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?
+            .ok_or_else(|| "Hive settings are not initialized".to_owned())?;
+        let mut settings = crate::hive_settings::HiveSettings::from_json(&snapshot)
+            .map_err(|error| error.to_string())?;
+        let mut permissions = settings
+            .projects()
+            .iter()
+            .find(|project| project.project_id == project_id.trim())
+            .map(|project| project.permissions)
+            .ok_or_else(|| format!("unknown project_id: {project_id}"))?;
+        permissions.allow_autonomous_pulse = true;
+        settings
+            .update_project(project_id, None, None, Some(permissions))
+            .map_err(|error| error.to_string())?;
+        settings
+            .set_project_paused(project_id, false)
+            .map_err(|error| error.to_string())?;
+        let next_revision = self
+            .save_hive_settings_at_revision(&settings, revision)
+            .await?;
+        let project = settings
+            .projects()
+            .iter()
+            .find(|project| project.project_id == project_id.trim())
+            .cloned()
+            .ok_or_else(|| "started project disappeared".to_owned())?;
+        Ok((next_revision, project))
+    }
+
     /// Persist only the existing project's parallel override at its observed settings revision.
     ///
     /// # Errors

@@ -2379,7 +2379,7 @@ export interface CommandPayloads {
   'core.hiveProjectSpecialists': SpecialistRequest
   'core.antigravityProbe': Record<string, never>
   'core.hiveProjectLifecycle': {
-    operation: 'register' | 'update' | 'remove' | 'pause' | 'resume'
+    operation: 'register' | 'update' | 'remove' | 'start' | 'pause' | 'resume'
     projectId?: string
     path?: string
     name?: string

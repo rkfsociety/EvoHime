@@ -1,7 +1,7 @@
 // Локальный MCP-адаптер для подтверждённого владельцем канала Eva.
 // Только stdio: никакого сетевого listener, shell, сырых инструментов или ключей в аргументах.
 import { projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
-import { loadLocalAssistantIdentity } from './local-assistant-credential.mjs'
+import { createLocalAssistantCredentialStore, loadLocalAssistantIdentity } from './local-assistant-credential.mjs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { isAbsolute, basename, dirname, resolve } from 'node:path'
@@ -25,12 +25,14 @@ export async function runMcpAdapter({ executable, profileId, credentialStore, in
       typeof profileId !== 'string' || !profileIdPattern.test(profileId)) throw new Error('adapter_configuration_invalid')
   try { if (!lstatSync(executable).isFile()) throw new Error('not regular file') }
   catch { throw new Error('eva_cli_unavailable') }
-  const identity = await loadLocalAssistantIdentity(profileId, credentialStore)
+  const effectiveCredentialStore = credentialStore ?? createLocalAssistantCredentialStore(profileId)
+  const identity = await loadLocalAssistantIdentity(profileId, effectiveCredentialStore)
   const { privateKey, publicHex, fingerprint } = identity
   const proposalIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   const grantIdPattern = /^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   const objectValue = value => value !== null && typeof value === 'object' && !Array.isArray(value)
-  let grantId = null
+  const storedGrantId = typeof effectiveCredentialStore.readGrantId === 'function' ? await effectiveCredentialStore.readGrantId() : null
+  let grantId = typeof storedGrantId === 'string' && grantIdPattern.test(storedGrantId) ? storedGrantId : null
   let followupEnqueueAvailable = false
   let followupStatusAvailable = false
   let selectedSeedAvailable = false
@@ -90,6 +92,15 @@ function boundedAutonomyMarker(bytes) {
   return code?`core_autonomy_rejected_${code}`:null
 }
 
+const stableGrantErrors = new Set(['connection_not_available','grant_not_active','invalid_grant_record','fresh_key_required','permission_denied'])
+function boundedBridgeMarker(bytes) {
+  let line
+  try { line=utf8.decode(bytes) } catch { return null }
+  if(line.endsWith('\r\n'))line=line.slice(0,-2)
+  else if(line.endsWith('\n'))line=line.slice(0,-1)
+  return stableGrantErrors.has(line) ? line : null
+}
+
 function runCli(args, secretInput) {
   return new Promise((resolve,reject) => {
     const child = spawnProcess(executable,args,{ cwd:dirname(executable), env:childEnv, shell:false, windowsHide:true, stdio:['pipe','pipe','pipe'] })
@@ -97,6 +108,8 @@ function runCli(args, secretInput) {
     const captureFollowup=args[0]==='bridge'&&['task-enqueue','task-queue-status'].includes(args[1])
     const captureAutonomy=args[0]==='bridge'&&args[1]==='hive-autonomy'
     const captureOrdinaryProjectCreate=args[0]==='bridge'&&args[1]==='ordinary-project-create'
+    const captureBridgeError=args[0]==='bridge'&&['request','status','inventory','project-inventory','ordinary-create-status',
+      'task-status','task-queue-status','update-receipt','ui-snapshot-receipt','ui-view-receipt','chat-lifecycle-receipt','schedule-inventory','ordinary-chat-readback'].includes(args[1])
     let boundedStderr=Buffer.alloc(0), stderrExceeded=false
     let settled = false
     const finish = (error,value) => {
@@ -119,15 +132,18 @@ function runCli(args, secretInput) {
     })
     // Drain every stream, but inspect only tiny exact allowlisted Core markers.
     child.stderr.on('data',chunk=>{
-      if((!captureFollowup&&!captureAutonomy&&!captureOrdinaryProjectCreate)||stderrExceeded)return
+      if((!captureFollowup&&!captureAutonomy&&!captureOrdinaryProjectCreate&&!captureBridgeError)||stderrExceeded)return
       if(boundedStderr.length+chunk.length>128){stderrExceeded=true;boundedStderr=Buffer.alloc(0);return}
       boundedStderr=Buffer.concat([boundedStderr,chunk])
     })
     child.on('close',code => {
       if (code !== 0) {
-        const marker=Number.isInteger(code)&&!stderrExceeded&&stdout.length===0
-          ?captureFollowup?boundedFollowupMarker(boundedStderr):captureAutonomy?boundedAutonomyMarker(boundedStderr):captureOrdinaryProjectCreate?boundedOrdinaryProjectCreateMarker(boundedStderr):null
-          :null
+        const marker=Number.isInteger(code)&&!stderrExceeded&&stdout.length===0 ? (
+          (captureFollowup&&boundedFollowupMarker(boundedStderr)) ||
+          (captureAutonomy&&boundedAutonomyMarker(boundedStderr)) ||
+          (captureOrdinaryProjectCreate&&boundedOrdinaryProjectCreateMarker(boundedStderr)) ||
+          (captureBridgeError&&boundedBridgeMarker(boundedStderr)) || null
+        ) : null
         finish(marker??'local_bridge_rejected_or_unavailable'); return
       }
       try {
@@ -1023,11 +1039,12 @@ async function handle(request) {
         throw new Error('local_bridge_invalid_response')
       }
       if(grantId!==result.connection_id){appliedSnapshotViews.clear();snapshotOperations.clear()}
+      grantId=result.connection_id
       setFollowupAvailable(false,false)
       setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({})
       setOrdinaryChatReadbackAvailable(false)
       setProjectSpecialistsAvailable(false)
-      grantId=result.connection_id
+      if(typeof effectiveCredentialStore.saveGrantId==='function') await effectiveCredentialStore.saveGrantId(result.connection_id)
       reply(id,resultText({connection_id:grantId,fingerprint:result.fingerprint,state:result.state,version:result.version,expires_at_ms:result.expires_at_ms}))
       return
     }
@@ -1185,7 +1202,9 @@ async function handle(request) {
     // Return the request identity and never auto-retry or claim rejection/commit.
     if(name==='project_inventory'){setFollowupAvailable(false,false);setSelectedSeedAvailable(false);setOrdinaryCreateCapabilities({});setOrdinaryChatReadbackAvailable(false)}
     if(name==='project_status')setProjectSpecialistsAvailable(false)
-    if(ordinaryProjectCreate&&ordinaryProjectMutationDispatched) {
+    if(name==='request_pairing'&&failure?.message==='grant_store_unavailable') {
+      reply(id,resultText({error:'grant_store_unavailable',outcome:'unconfirmed'},true))
+    } else if(ordinaryProjectCreate&&ordinaryProjectMutationDispatched) {
       if(failure?.message===ordinaryProjectCreateIdempotencyMarker) {
         reply(id,resultText({error:'idempotency_conflict',outcome:'request_rejected',operation_id:args.operation_id},true))
       } else {
@@ -1194,7 +1213,7 @@ async function handle(request) {
     } else if(ordinaryCreateStatus) {
       reply(id,resultText({error:'local_bridge_status_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,next:'ordinary_create_status'},true))
     } else if(followupControl) {
-      const code=coreFollowupCode(failure?.message)
+      const code=coreFollowupCode(failure?.message)??(stableGrantErrors.has(failure?.message)?failure.message:null)
       const identity={project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id}
       if(followupEnqueue) {
         // This request may be rejected while an older immutable operation exists.
@@ -1207,7 +1226,7 @@ async function handle(request) {
         reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',outcome,...identity},true))
       }
     } else if(globalAutonomy) {
-      const code=coreAutonomyCode(failure?.message)
+      const code=coreAutonomyCode(failure?.message)??(stableGrantErrors.has(failure?.message)?failure.message:null)
       const ambiguous=code==='storage_failed'&&args.action!=='status'
       reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',
         ...(code&&!ambiguous?{outcome:'request_rejected'}:{outcome:'unconfirmed'}),operation_id:args.operation_id,
@@ -1235,7 +1254,8 @@ async function handle(request) {
     } else if (name==='submit_proposal' || name==='cancel_proposal') {
       reply(id,resultText({error:'local_bridge_rejected_or_result_unavailable',outcome:'unconfirmed',proposal_id:args.proposal_id,...(targeted?{project_id:args.project_id}:{}),next:'get_proposal_status'},true))
     } else {
-      reply(id,resultText({error:'local_bridge_rejected_or_unavailable'},true))
+      const code=stableGrantErrors.has(failure?.message)?failure.message:null
+      reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',...(code?{outcome:'request_rejected'}:{})},true))
     }
   }
 }
@@ -1274,6 +1294,7 @@ async function main() {
   catch (failure) {
     if (failure?.message === 'eva_cli_unavailable') process.stderr.write('Eva CLI is unavailable.\n')
     else if (failure?.message === 'adapter_configuration_invalid') process.stderr.write('Invalid MCP client profile. Use a unique lowercase UUID v4.\n')
+    else if (failure?.message === 'grant_store_unavailable') process.stderr.write('Saved MCP grant metadata is unavailable. Check Windows Credential Manager, then restart.\n')
     else process.stderr.write('Secure local identity unavailable. Check Windows Credential Manager, then restart and request pairing again.\n')
     process.exitCode = 2
   }

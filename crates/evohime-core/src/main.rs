@@ -637,6 +637,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(_) => {}
         Err(error) => tracing::warn!(%error, "task recovery failed"),
     }
+    #[cfg(windows)]
+    let host_resource_sampler = {
+        let sampler_coordinator = coordinator.clone();
+        tokio::spawn(async move {
+            loop {
+                let snapshot =
+                    evohime_core::host_resource_telemetry::collect_windows_host_snapshot().await;
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                if let Err(error) = sampler_coordinator
+                    .record_host_resource_snapshot(snapshot, now_ms)
+                    .await
+                {
+                    tracing::debug!(%error, "host resource telemetry sample rejected");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            }
+        })
+    };
     proactivity.attach_coordinator(coordinator.clone()).await;
     let workspace_index_maintenance_task =
         evohime_core::spawn_workspace_index_maintenance(journal.clone(), coordinator.clone());
@@ -878,6 +896,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let _ = event_trigger_source_task.await;
     free_access_probe_cancellation.cancel();
     result.map_err(|error| format!("core failed: {error}"))?;
+    #[cfg(windows)]
+    host_resource_sampler.abort();
     heartbeat_task.abort();
     automation_scheduler_task.abort();
     if let Some(task) = free_access_probe_task {

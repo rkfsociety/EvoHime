@@ -1783,7 +1783,7 @@ function dispatch(
       if (
         operation === null
         || operation.length > 32
-        || !['register', 'update', 'remove', 'pause', 'resume'].includes(operation)
+        || !['register', 'update', 'remove', 'start', 'pause', 'resume'].includes(operation)
         || projectId.length > 128
         || path.length > 4_096
         || name.length > 256

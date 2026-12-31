@@ -2010,16 +2010,55 @@ mod hive_specialist_pin_tests {
     }
 
     fn child() -> ConversationExecutionContext {
+        child_on_route("hive")
+    }
+
+    fn child_on_route(route: &str) -> ConversationExecutionContext {
         ConversationExecutionContext {
             dispatch_traffic_scope:
                 evohime_local_storage::domains::receipts::DispatchTrafficScope::Hive,
-            preferred_route_hint: Some("hive".into()),
+            preferred_route_hint: Some(route.into()),
             hive_project_id: Some("project-a".into()),
             hive_project_root: Some(std::path::PathBuf::from("project-a")),
             child_role: Some("reviewer".into()),
+            read_only_subagent: true,
             agent_depth: 1,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn exact_specialist_pin_accepts_the_inherited_fallback_route_and_model() {
+        let routes = [
+            (
+                "hive".to_owned(),
+                Arc::new(MockProvider::with_tool_call_sequence(
+                    "primary-model",
+                    Vec::new(),
+                )) as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+            ),
+            (
+                "hive_fallback".to_owned(),
+                Arc::new(MockProvider::with_tool_call_sequence(
+                    "fallback-model",
+                    Vec::new(),
+                )) as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+            ),
+        ]
+        .into();
+        let captured = Arc::new(ModelGateway::from_routes("hive", routes).unwrap());
+        let context = child_on_route("hive_fallback")
+            .with_hive_specialist_execution(
+                Arc::clone(&captured),
+                "hive_fallback",
+                "fallback-model",
+                None,
+            )
+            .unwrap();
+        assert!(context.read_only_subagent);
+        let pin = context.hive_specialist_execution.unwrap();
+        assert_eq!(pin.route, "hive_fallback");
+        assert_eq!(pin.model, "fallback-model");
     }
 
     #[test]

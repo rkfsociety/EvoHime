@@ -410,11 +410,63 @@ const HIVE_SESSION_STATUS_LABELS: Record<string, string> = {
 }
 
 /** Normalized, bounded view of Core's `hive_state.snapshot` payload. */
+interface HiveHostMetricView {
+  readonly value: number
+  readonly observedAtMs: number
+  readonly expiresAtMs: number
+}
+
+interface HiveHostResourcesView {
+  readonly observedAtMs: number
+  readonly cpu: HiveHostMetricView | null
+  readonly memoryAvailable: HiveHostMetricView | null
+  readonly storageFree: HiveHostMetricView | null
+  readonly gpu: HiveHostMetricView | null
+}
+
+// Match Core's default PressurePolicy maximum age. Its own freshness cap may
+// be stricter than this, and a disconnected or expired sample is never live.
+const HIVE_HOST_MAX_AGE_MS = 5_000
+
+function readHiveHostMetric(value: unknown): HiveHostMetricView | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const metric = value as Record<string, unknown>
+  const measured = metric['value'], observed = metric['observed_at_ms'], freshness = metric['freshness_ms']
+  if (metric['status'] !== 'available' || metric['unit'] !== 'percent' ||
+    typeof metric['source'] !== 'string' || metric['source'].trim().length === 0 || metric['source'].length > 96 ||
+    typeof measured !== 'number' || !Number.isFinite(measured) || measured < 0 || measured > 100 ||
+    typeof observed !== 'number' || !Number.isSafeInteger(observed) || observed <= 0 ||
+    typeof freshness !== 'number' || !Number.isSafeInteger(freshness) || freshness < 0) return null
+  const expiresAtMs = observed + Math.min(freshness, HIVE_HOST_MAX_AGE_MS)
+  if (!Number.isSafeInteger(expiresAtMs)) return null
+  return { value: measured, observedAtMs: observed, expiresAtMs }
+}
+
+function readHiveHostResources(value: unknown): HiveHostResourcesView | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const host = value as Record<string, unknown>
+  const observed = host['observed_at_ms']
+  if (typeof observed !== 'number' || !Number.isSafeInteger(observed) || observed <= 0) return null
+  return {
+    observedAtMs: observed,
+    cpu: readHiveHostMetric(host['cpu_percent']),
+    memoryAvailable: readHiveHostMetric(host['memory_available_percent']),
+    storageFree: readHiveHostMetric(host['storage_free_percent']),
+    gpu: readHiveHostMetric(host['gpu_percent'])
+  }
+}
+
+function currentHiveHostPercent(metric: HiveHostMetricView | null | undefined, nowMs: number, invert = false): number | null {
+  if (!metric || nowMs < metric.observedAtMs || nowMs > metric.expiresAtMs) return null
+  return Math.round(invert ? 100 - metric.value : metric.value)
+}
+
 interface HiveStateView {
+  readonly hostResources: HiveHostResourcesView | null
   readonly queen: { readonly status: string; readonly name: string; readonly reason: string; readonly wakeAtMs: number | null }
   readonly metrics: {
     readonly totalAgentsOnline: number | null
-    readonly activeTasks: number
+    readonly activeTasks: number | null
     readonly tasksToday: number
     readonly averageTaskTimeSec: number
     readonly efficiencyPercent: number
@@ -446,6 +498,7 @@ interface HiveStateView {
   readonly budget: {
     readonly provider: string
     readonly historyAvailable: boolean
+    readonly observedWindows: { readonly minute: boolean; readonly fourHours: boolean; readonly day: boolean }
     readonly model: string
     readonly requestsLastMinute: number
     readonly requestsLastHour: number
@@ -517,6 +570,11 @@ interface HiveProjectPermissionsView {
   readonly allow_autonomous_pulse: boolean
 }
 
+interface HiveProjectSnapshotPermissionsView extends Omit<HiveProjectPermissionsView, 'allow_autonomous_pulse'> {
+  /** Null when older or partial Core snapshots omit the scheduling grant. */
+  readonly allow_autonomous_pulse: boolean | null
+}
+
 type HiveGitPushPolicyView = 'manual' | 'after_each_commit' | 'after_goal_completion'
 type HiveProjectBooleanPermissionView = Exclude<keyof HiveProjectPermissionsView, 'git_push_policy'>
 
@@ -528,7 +586,7 @@ interface HiveProjectSummaryView {
   readonly projectId: string
   readonly path: string
   readonly name: string
-  readonly permissions: HiveProjectPermissionsView
+  readonly permissions: HiveProjectSnapshotPermissionsView
   readonly queenStatus: string
   readonly activeAgentsCount: number | null
   /** Undefined: older Core; null: explicitly inherit its default. */
@@ -968,6 +1026,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
       retryAtMs: typeof codexRetry === 'number' && Number.isSafeInteger(codexRetry) && codexRetry > 0 ? codexRetry : null
     } : null
   return {
+    hostResources: readHiveHostResources(root['host_resources']),
     queen: {
       status: text(queen['status'], 32),
       name: text(queen['name'], 64),
@@ -978,7 +1037,9 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
       totalAgentsOnline: typeof metrics['total_agents_online'] === 'number' &&
         Number.isSafeInteger(metrics['total_agents_online']) && metrics['total_agents_online'] >= 0
         ? count(metrics['total_agents_online'], 65_535) : null,
-      activeTasks: count(metrics['active_tasks'], 65_535),
+      activeTasks: typeof metrics['active_tasks'] === 'number' &&
+        Number.isSafeInteger(metrics['active_tasks']) && metrics['active_tasks'] >= 0
+        ? count(metrics['active_tasks'], 65_535) : null,
       tasksToday: count(metrics['tasks_today'], 1_000_000),
       averageTaskTimeSec: count(metrics['average_task_time_sec'], 86_400),
       efficiencyPercent: count(metrics['efficiency_percent'], 100)
@@ -1034,6 +1095,11 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     budget: {
       provider: text(budget['provider'], 64),
       historyAvailable: budget['history_available'] === true,
+      observedWindows: {
+        minute: typeof budget['requests_last_minute'] === 'number' && Number.isSafeInteger(budget['requests_last_minute']) && budget['requests_last_minute'] >= 0,
+        fourHours: typeof budget['requests_last_4_hours'] === 'number' && Number.isSafeInteger(budget['requests_last_4_hours']) && budget['requests_last_4_hours'] >= 0,
+        day: typeof budget['requests_last_day'] === 'number' && Number.isSafeInteger(budget['requests_last_day']) && budget['requests_last_day'] >= 0
+      },
       model: text(budget['model'], 128),
       requestsLastHour: count(budget['requests_last_hour'], 1_000_000),
       requestsLast4Hours: count(budget['requests_last_4_hours'], 1_000_000),
@@ -1135,7 +1201,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
               push: perms['push'] === true,
               git_push_policy: parseHiveGitPushPolicy(perms['git_push_policy']),
               allow_self_tools: perms['allow_self_tools'] === true,
-              allow_autonomous_pulse: perms['allow_autonomous_pulse'] === true
+              allow_autonomous_pulse: typeof perms['allow_autonomous_pulse'] === 'boolean'
+                ? perms['allow_autonomous_pulse'] : null
             },
             queenStatus: typeof queen['status'] === 'string' ? queen['status'] : 'idle',
             activeAgentsCount: typeof item['active_agents_count'] === 'number' &&
@@ -1512,6 +1579,30 @@ function dispatchLabel(dispatch: import('@shared/hive-city-map').HoneycombPulseD
       if (dispatch.accessKind === 'write') return translate('Запись файла')
       return translate('Работа с файлом')
   }
+}
+
+type HiveOverviewAgentState = 'running' | 'waiting' | 'queued' | 'failed'
+
+function overviewAgentState(agent: HiveStateView['activeAgents'][number]): HiveOverviewAgentState | null {
+  // Native lifecycle is authoritative; legacy actions are counted only when known.
+  const state = agent.session?.status ?? agent.currentAction.trim().toLowerCase()
+  if (['running', 'executing', 'reading', 'read', 'write', 'thinking', 'reasoning', 'retry', 'task', 'report', 'validating report', 'revising plan'].includes(state)) return 'running'
+  if (['starting', 'waiting', 'waiting for approval', 'waiting for parent'].includes(state)) return 'waiting'
+  if (state === 'queued') return 'queued'
+  if (state === 'failed' || state === 'timed out') return 'failed'
+  return null
+}
+
+/** A bounded list must never be treated as a complete project census. */
+function overviewAgentBreakdown(count: number | null, agents: HiveStateView['activeAgents']): Readonly<Record<HiveOverviewAgentState, number>> | null {
+  if (count === null || agents.length !== count || agents.some((agent) => !agent.id) || new Set(agents.map((agent) => agent.id)).size !== count) return null
+  const result = { running: 0, waiting: 0, queued: 0, failed: 0 }
+  for (const agent of agents) {
+    const state = overviewAgentState(agent)
+    if (state === null) return null
+    result[state] += 1
+  }
+  return result
 }
 
 function hiveAgentActionLabel(action: string): string {
@@ -2376,6 +2467,7 @@ function ApprovalRequest({ request, busy, onResolve }: { readonly request: Appro
 const EMPTY_BUDGET: HiveStateView['budget'] = {
   provider: '',
   historyAvailable: false,
+  observedWindows: { minute: false, fourHours: false, day: false },
   model: '',
   requestsLastMinute: 0,
   requestsLastHour: 0,
@@ -2840,7 +2932,7 @@ export function HiveDashboard({
   const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
   const [watchedReposBusy, setWatchedReposBusy] = useState(false)
   const [watchedReposError, setWatchedReposError] = useState<string | null>(null)
-  const [projectPausePending, setProjectPausePending] = useState<{ projectId: string; paused: boolean } | null>(null)
+  const [projectLifecyclePending, setProjectLifecyclePending] = useState<{ projectId: string; operation: 'start' | 'pause' | 'resume' } | null>(null)
   const [hiveProviderProfile, setHiveProviderProfile] = useState('')
   const [hiveTier, setHiveTier] = useState<ModelTier>('free')
   const [hiveModelDraft, setHiveModelDraft] = useState('')
@@ -2949,6 +3041,21 @@ export function HiveDashboard({
   // Pause is decided by Core, not a possibly older/newer daemon projection.
   const coreHiveStateEvent = latest(events, 'hive_state.snapshot')
   const coreHiveState = useMemo(() => parseHiveState(coreHiveStateEvent), [coreHiveStateEvent])
+  const hostSample = connected ? coreHiveState?.hostResources ?? null : null
+  // This is a one-shot repaint at expiry, not a sensor request. It also clears
+  // stale values if the existing Core refresh is delayed while the UI is open.
+  const [hostExpiryTick, setHostExpiryTick] = useState(0)
+  useEffect(() => {
+    if (!hostSample) return
+    const now = Date.now()
+    const snapshotExpiry = hostSample.observedAtMs + HIVE_HOST_MAX_AGE_MS
+    if (hostSample.observedAtMs > now || snapshotExpiry < now) return
+    const expiries = [hostSample.cpu, hostSample.memoryAvailable, hostSample.storageFree, hostSample.gpu]
+      .flatMap((metric) => metric && metric.observedAtMs <= now && metric.expiresAtMs >= now ? [metric.expiresAtMs] : [])
+    if (expiries.length === 0) return
+    const timer = window.setTimeout(() => setHostExpiryTick((tick) => tick + 1), Math.min(snapshotExpiry, ...expiries) - now + 1)
+    return () => window.clearTimeout(timer)
+  }, [hostSample, hostExpiryTick])
   const hiveEventSource = directHiveStateEvent ?? coreHiveStateEvent
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
@@ -4313,45 +4420,48 @@ export function HiveDashboard({
 
   // The shell acknowledges transport, not persistence. Confirm the transition
   // only from a new Hive state snapshot and never mutate permissions locally.
-  const setProjectPaused = useCallback(async (projectId: string, paused: boolean): Promise<void> => {
-    if (!api || projectPausePending) return
+  const setProjectLifecycle = useCallback(async (projectId: string, operation: 'start' | 'pause' | 'resume'): Promise<void> => {
+    if (!api || projectLifecyclePending) return
     setWatchedReposError(null)
-    setProjectPausePending({ projectId, paused })
+    setProjectLifecyclePending({ projectId, operation })
     try {
-      const result = await api.invoke('core.hiveProjectLifecycle', { operation: paused ? 'pause' : 'resume', projectId })
+      const result = await api.invoke('core.hiveProjectLifecycle', { operation, projectId })
       if (!result.ok || !result.value.accepted) {
-        setProjectPausePending(null)
+        setProjectLifecyclePending(null)
         setWatchedReposError(result.ok ? translate('Не удалось изменить состояние проекта.') : result.message)
         return
       }
       requestSnapshot()
       void api.invoke('core.getHiveState', {}).catch(() => undefined)
     } catch {
-      setProjectPausePending(null)
+      setProjectLifecyclePending(null)
       setWatchedReposError(translate('Не удалось изменить состояние проекта.'))
     }
-  }, [api, projectPausePending, requestSnapshot])
+  }, [api, projectLifecyclePending, requestSnapshot])
 
   useEffect(() => {
-    if (!projectPausePending) return
-    const project = coreHiveState?.projects.find((item) => item.projectId === projectPausePending.projectId)
-    if (project?.paused === projectPausePending.paused) {
-      setProjectPausePending(null)
+    if (!projectLifecyclePending) return
+    const project = coreHiveState?.projects.find((item) => item.projectId === projectLifecyclePending.projectId)
+    const confirmed = projectLifecyclePending.operation === 'start'
+      ? project?.paused === false && project.permissions.allow_autonomous_pulse
+      : project?.paused === (projectLifecyclePending.operation === 'pause')
+    if (confirmed) {
+      setProjectLifecyclePending(null)
     }
-  }, [coreHiveState, projectPausePending])
+  }, [coreHiveState, projectLifecyclePending])
 
   useEffect(() => {
-    if (!projectPausePending) return
+    if (!projectLifecyclePending) return
     const interval = window.setInterval(() => {
       requestSnapshot()
       void api?.invoke('core.getHiveState', {}).catch(() => undefined)
     }, 1_000)
     const timeout = window.setTimeout(() => {
-      setProjectPausePending(null)
+      setProjectLifecyclePending(null)
       setWatchedReposError(translate('Core не подтвердил изменение состояния проекта.'))
     }, 15_000)
     return () => { window.clearInterval(interval); window.clearTimeout(timeout) }
-  }, [api, projectPausePending, requestSnapshot])
+  }, [api, projectLifecyclePending, requestSnapshot])
 
   const updateProjectPermission = useCallback(async (
     path: string,
@@ -4688,7 +4798,7 @@ export function HiveDashboard({
   }, [api, chatDraft, connected, onChatTouched, sendingMessage])
 
   const budget = hive?.budget ?? EMPTY_BUDGET
-  const activeTasks = hive?.metrics.activeTasks ?? 0
+  const activeTasks = connected ? hive?.metrics.activeTasks ?? '—' : '—'
   // The saved maximum is not a project constraint until Core explicitly reports that scope.
   const configuredParallelLimit = hiveParallelLimitFromSnapshot
   // An invalid legacy snapshot is intentionally rendered as an empty projection
@@ -5182,9 +5292,37 @@ export function HiveDashboard({
     && ((selectedHoneycombCity?.modules.length ?? 0) === 0 || selectedProjectMap.status === 'partial' || selectedProjectMap.status === 'stale')
     ? selectedProjectMap
     : null
-  const minuteLimit = !codexHiveActive && budget.historyAvailable && budget.limits.rpm > 0
+  const minuteLimit = connected && !codexHiveActive && budget.historyAvailable && budget.observedWindows.minute && budget.limits.rpm > 0
     ? { used: budget.requestsLastMinute, cap: budget.limits.rpm }
     : null
+
+  const overviewProjectCount = typeof projectOnlineLabel === 'number' ? projectOnlineLabel : null
+  const overviewCapacity = connected && projectParallelLimitEnforced && selectedHiveProject ? selectedConfiguredLimit ?? null : null
+  const overviewCapacityLabel = overviewCapacity === 0 ? translate('Авто') : overviewCapacity ?? '—'
+  const overviewBreakdown = overviewAgentBreakdown(overviewProjectCount, selectedHiveActiveAgents)
+  const overviewPercent = overviewProjectCount !== null && overviewCapacity !== null && overviewCapacity > 0
+    ? Math.max(0, Math.min(100, 100 * overviewProjectCount / overviewCapacity)) : null
+  const overviewActiveTasks = activeTasks
+  // Task graph rows do not establish an authoritative Hive execution queue.
+  // Do not request or count them as such. Host measurements are Core-owned;
+  // the daemon's preferred Hive state is deliberately not their source.
+  const hostNow = Date.now()
+  const currentHost = hostSample && hostNow >= hostSample.observedAtMs && hostNow - hostSample.observedAtMs <= HIVE_HOST_MAX_AGE_MS ? hostSample : null
+  const overviewHost = [
+    { label: 'CPU', percent: currentHiveHostPercent(currentHost?.cpu, hostNow) },
+    { label: 'RAM', percent: currentHiveHostPercent(currentHost?.memoryAvailable, hostNow, true) },
+    { label: 'GPU', percent: currentHiveHostPercent(currentHost?.gpu, hostNow) },
+    { label: translate('Диск'), percent: currentHiveHostPercent(currentHost?.storageFree, hostNow, true) }
+  ]
+  const hostValueLabel = (percent: number | null): string => percent === null ? '—' : `${percent}%`
+  const overviewRpm = connected && !codexHiveActive && budget.historyAvailable && budget.observedWindows.minute
+    ? `${budget.requestsLastMinute} / ${budget.limits.rpm > 0 ? budget.limits.rpm : '—'}` : '—'
+  const overviewBudget = connected && !codexHiveActive && spentUsd !== null
+    ? `${spentLabel} / ${dailyBudgetUsd > 0 ? `$${dailyBudgetUsd.toFixed(2)}` : '—'}` : '—'
+  const overviewWindows = connected && !codexHiveActive && budget.historyAvailable ? [
+    `${translate('за 4 часа')}: ${budget.observedWindows.fourHours ? budget.requestsLast4Hours : '—'} / ${(budget.limits.rp4h ?? 0) > 0 ? budget.limits.rp4h : '—'}`,
+    `${translate('за сутки')}: ${budget.observedWindows.day ? budget.requestsLastDay : '—'} / ${budget.limits.rpd > 0 ? budget.limits.rpd : '—'}`
+  ].join(' · ') : null
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
@@ -5216,7 +5354,7 @@ export function HiveDashboard({
                 : paused || observationStatus === 'waiting_for_limits' ? ' is-waiting' : queenWorking ? ' is-working' : ''}`}
               data-testid={workingAgentCount > 0 ? 'hive-active-work-status' : undefined}>
               {workingAgentCount > 0 && !paused && !waitingApproval
-                ? `${translate('Агенты работают')} · ${workingAgentCount}`
+                ? translate('Агенты работают')
                 : translate(observationLimitLabel ?? gitSyncReasonLabel ?? (paused ? 'Ожидает (лимиты)' : observationStatusLabel))}
             </span>
             {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
@@ -5226,6 +5364,13 @@ export function HiveDashboard({
               <span>{workerSummaryLabel}</span>
             </span>
             {codexHiveActive ? <span className="hive-toolbar__workers" title={translate('Ограничение одного пакета не является общим лимитом проекта или квотой подписки. Доступность может меняться.')}>{codexBatchLabel}</span> : null}
+            <div className="hive-toolbar__overview" aria-label={translate('Обзор Улья')}>
+              <span title={translate('Весь улей:')}>{translate('Задачи:')} {overviewActiveTasks}</span>
+              <span title={translate('Нет подтверждённой очереди Улья')}>{translate('Очередь:')} —</span>
+              <span data-testid="hive-overview-budget">{translate('Бюджет:')} {overviewBudget}</span>
+              <span>{`RPM: ${overviewRpm}`}</span>
+              <span title={translate('Ресурсы системы')} data-testid="hive-overview-host-summary">{overviewHost.map(({ label, percent }) => `${label} ${hostValueLabel(percent)}`).join(' · ')}</span>
+            </div>
           </div>
           <div className="hive-console__controls">
             {!connected ? (
@@ -5797,6 +5942,58 @@ export function HiveDashboard({
           </section>
         </aside>
 
+        <details className="hive-overview" data-testid="hive-overview" open>
+          <summary>{translate('Обзор Улья')}</summary>
+          <div className="hive-overview__grid">
+            <section className="hive-overview__card" aria-label={translate('Агенты по проекту')}>
+              <h3><UiIcon name="chat" size={15} />{translate('Агенты')}</h3>
+              <div className="hive-overview__split">
+                <div className="hive-overview__ring" style={overviewPercent === null ? undefined : { background: `conic-gradient(var(--hive-green) ${overviewPercent}%, var(--bg-active) 0)` }}>
+                  <div><strong data-testid="hive-overview-project-count">{overviewProjectCount ?? '—'}</strong><small> / {overviewCapacityLabel}</small></div>
+                </div>
+                <dl className="hive-overview__rows" data-testid="hive-overview-agent-breakdown">
+                  {([['running', 'Работают'], ['waiting', 'Ожидают'], ['queued', 'В очереди'], ['failed', 'Ошибка']] as const).map(([state, label]) => (
+                    <div key={state}><dt><i className={`hive-overview__dot--${state}`} aria-hidden="true" />{translate(label)}</dt><dd>{overviewBreakdown?.[state] ?? '—'}</dd></div>
+                  ))}
+                </dl>
+              </div>
+            </section>
+            <section className="hive-overview__card" aria-label={translate('Очередь задач')} title={translate('Нет подтверждённой очереди Улья')}>
+              <h3><UiIcon name="list-checks" size={15} />{translate('Очередь задач')}</h3>
+              <div className="hive-overview__split">
+                <div className="hive-overview__ring"><div><strong>—</strong><small>{translate('В очереди')}</small></div></div>
+                <dl className="hive-overview__rows" data-testid="hive-overview-queue">
+                  {([['failed', 'Высокий'], ['queued', 'Средний'], ['running', 'Низкий']] as const).map(([state, label]) => (
+                    <div key={label}><dt><i className={`hive-overview__dot--${state}`} aria-hidden="true" />{translate(label)}</dt><dd>—</dd></div>
+                  ))}
+                </dl>
+              </div>
+            </section>
+            <section className="hive-overview__card" aria-label={translate('Ресурсы системы')}>
+              <h3><UiIcon name="activity" size={15} />{translate('Ресурсы системы')}</h3>
+              <dl className="hive-overview__rows hive-overview__resources" data-testid="hive-overview-resources">
+                {overviewHost.map(({ label, percent }) => (
+                  <div key={label} title={label === translate('Диск') ? translate('Занятое место на измеренном томе') : undefined}>
+                    <dt>{label}</dt><dd><span aria-hidden="true" className="hive-overview__track">
+                      {percent !== null ? <i style={{ width: `${percent}%` }} /> : null}
+                    </span>{hostValueLabel(percent)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+            <section className="hive-overview__card" aria-label={translate('Активность Улья')}>
+              <h3><UiIcon name="pulse" size={15} />{translate('Последние события')}</h3>
+              <ol className="hive-overview__activity" data-testid="hive-overview-recent">
+                {visibleActivity.slice(0, 4).map((entry) => {
+                  const description = localizedHiveLogDescription(entry)
+                  return <li key={entry.id} title={description}><UiIcon name={hiveActivityEventIcon(entry.eventType, entry.level)} size={12} /><span>{`${entry.at} · ${description}`}</span></li>
+                })}
+              </ol>
+              {visibleActivity.length === 0 ? <small>{translate('Нет данных')}</small> : null}
+            </section>
+          </div>
+        </details>
+
         <footer className="hive-provider-bar">
           <span className="hive-budget-card__provider-tag">{codexHiveActive ? 'Codex CLI' : snapshotBudgetLabel}</span>
           <span title={codexHiveActive ? savedHiveBackend.model ?? undefined : budget.model}>{(codexHiveActive ? savedHiveBackend.model : budget.model) ? `${translate('Текущая модель:')} ${codexHiveActive ? savedHiveBackend.model : budget.model}` : translate('Модель ещё не известна')}</span>
@@ -5890,6 +6087,7 @@ export function HiveDashboard({
               </div>
             </section>
           </details>
+          {overviewWindows ? <span className="hive-provider-bar__flow" data-testid="hive-overview-flow">{overviewWindows}</span> : null}
         </footer>
 
         {hiveChatOpen ? (
@@ -6152,7 +6350,7 @@ export function HiveDashboard({
                   </div>
                   <details className="hive-settings-disclosure">
                     <summary>{translate('Как работают разрешения')}</summary>
-                    <p>{translate('Улей изучает зарегистрированные проекты. Для самостоятельной работы нужны «Инструменты развития» (Self-Tools / eva_workspace_*) и «Автономные циклы» (Pulse) проекта, а также глобальная «Автономность Королевы». Установленный продукт не изменяется.')}</p>
+                    <p>{translate('Запуск разрешает циклы только для этого проекта. Общая автономность Королевы управляется отдельно.')}</p>
                   </details>
                   {watchedRepositories.length > 0 ? (
                     <ul className="hive-watched-repos">
@@ -6174,8 +6372,7 @@ export function HiveDashboard({
                             ['push', 'Отправка в Git']
                           ]],
                           ['Самостоятельная работа', 'sparkles', [
-                            ['allow_self_tools', 'Инструменты развития'],
-                            ['allow_autonomous_pulse', 'Автономные циклы']
+                            ['allow_self_tools', 'Инструменты развития']
                           ]]
                         ] as const
                         return (
@@ -6185,19 +6382,35 @@ export function HiveDashboard({
                               <div className="hive-project-card__identity">
                                 <h4 title={projectName}>{projectName}</h4>
                                 <span className="hive-watched-repos__path" title={repo}>{repo}</span>
-                                {coreProject?.paused === true ? <span className="hive-project-card__state" role="status">{translate('На паузе')}</span> : null}
+                                {coreProject ? <span className="hive-project-card__state" role="status">
+                                  {translate(coreProject.paused === null || coreProject.permissions.allow_autonomous_pulse === null ? 'Состояние неизвестно'
+                                    : !coreProject.permissions.allow_autonomous_pulse ? 'Не запущен'
+                                      : coreProject.paused ? 'На паузе' : 'Разрешён')}
+                                </span> : null}
                               </div>
-                              {coreProject && coreProject.paused !== null ? (
-                                <button
-                                  type="button"
-                                  className="hive-project-card__pause"
-                                  aria-label={`${translate(coreProject.paused ? 'Возобновить проект' : 'Приостановить проект')} ${repo}`}
-                                  title={translate('Остановить новые назначения; текущая работа завершится безопасно.')}
-                                  disabled={!connected || watchedReposBusy || projectPausePending !== null}
-                                  onClick={() => void setProjectPaused(coreProject.projectId, !coreProject.paused)}
-                                >
-                                  {translate(projectPausePending?.projectId === coreProject.projectId ? 'Сохранение…' : coreProject.paused ? 'Возобновить' : 'Пауза')}
-                                </button>
+                              {coreProject ? (
+                                (() => {
+                                  const operation = coreProject.paused === null || coreProject.permissions.allow_autonomous_pulse === null
+                                    ? null
+                                    : !coreProject.permissions.allow_autonomous_pulse
+                                      ? 'start' as const
+                                      : coreProject.paused ? 'resume' as const : 'pause' as const
+                                  const actionLabel = operation === null ? 'Недоступно'
+                                    : operation === 'start' ? 'Запустить проект'
+                                      : operation === 'resume' ? 'Возобновить' : 'Пауза'
+                                  return (
+                                    <button
+                                      type="button"
+                                      className="hive-project-card__pause"
+                                      aria-label={`${translate(operation === null ? 'Состояние неизвестно' : operation === 'start' ? 'Запустить проект' : operation === 'resume' ? 'Возобновить проект' : 'Приостановить проект')} ${repo}`}
+                                      title={translate(operation === 'start' ? 'Разрешить автономные циклы только для этого проекта.' : operation === null ? 'Состояние проекта пока не подтверждено.' : 'Остановить новые назначения; текущая работа завершится безопасно.')}
+                                      disabled={!connected || watchedReposBusy || projectLifecyclePending !== null || operation === null}
+                                      onClick={() => { if (operation) void setProjectLifecycle(coreProject.projectId, operation) }}
+                                    >
+                                      {translate(projectLifecyclePending?.projectId === coreProject.projectId ? 'Сохранение…' : actionLabel)}
+                                    </button>
+                                  )
+                                })()
                               ) : null}
                               <button
                                 type="button"

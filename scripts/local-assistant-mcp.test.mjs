@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { deflateSync } from 'node:zlib'
 import { validSnapshotPng, projectSnapshotImage } from './local-assistant-snapshot-image.mjs'
-import { loadLocalAssistantIdentity, localAssistantCredentialTarget } from './local-assistant-credential.mjs'
+import { createLocalAssistantCredentialStore, loadLocalAssistantIdentity, localAssistantCredentialTarget } from './local-assistant-credential.mjs'
 
 const id='local-assistant-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const profileId='12345678-1234-4234-8234-123456789abc'
@@ -72,6 +72,12 @@ test('local assistant identity survives client restart and Eva update without ex
   protectedBlob.fill(0)
 })
 
+test('production credential store exposes one profile-scoped identity and grant store',()=>{
+  const store=createLocalAssistantCredentialStore(profileId)
+  for(const method of ['read','createIfAbsent','readGrantId','saveGrantId']) assert.equal(typeof store[method],'function')
+  assert.throws(()=>createLocalAssistantCredentialStore('invalid-profile'),/invalid_local_assistant_profile/)
+})
+
 test('local assistant identity is device scoped and corrupt credentials fail closed', async()=>{
   let deviceABlob=null
   let deviceBBlob=null
@@ -125,6 +131,8 @@ const selectedFlag=path.join(__dirname,'owner-selected-seed')
 const updaterFlag=path.join(__dirname,'owner-updater')
 const windowSnapshotFlag=path.join(__dirname,'owner-window-snapshot')
 const logFile=path.join(__dirname,'calls.jsonl')
+const activeGrantFlag=path.join(__dirname,'owner-grant-active')
+const grantFailureFlag=path.join(__dirname,'grant-failure')
 const proposalFile=path.join(__dirname,'proposals.json')
 const taskFile=path.join(__dirname,'tasks.json')
 const followupFlag=path.join(__dirname,'owner-followup')
@@ -158,7 +166,7 @@ const save=rows=>fs.writeFileSync(proposalFile,JSON.stringify(rows))
 if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(!/^[a-f0-9]{64}$/.test(input)) process.exit(2)
   fs.writeFileSync(pubFile,input);log()
-  console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
+  console.log(JSON.stringify({connection_id:'${id}',fingerprint:crypto.createHash('sha256').update(Buffer.from(input,'hex')).digest('hex'),state:fs.existsSync(activeGrantFlag)?'active':'pairing',version:1,expires_at_ms:12345,project_id:'DO_NOT_LEAK_PAIRING'}))
 }else if(argv.length===6&&argv[0]==='bridge'&&argv[1]==='hive-autonomy'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
   if(!fs.existsSync(fullFlag)||!fs.existsSync(autonomyFlag)||!['status','run','drain','stop'].includes(argv[4])||!['0','4','5'].includes(argv[5]))process.exit(7)
@@ -374,10 +382,12 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   console.log(JSON.stringify({...row,path:'PRIVATE_PATH_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='status'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
+  if(fs.existsSync(grantFailureFlag)){console.error(fs.readFileSync(grantFailureFlag,'utf8'));process.exit(7)}
   if(fs.existsSync(inventoryFlag)||fs.existsSync(fullFlag))process.exit(7)
   console.log(JSON.stringify({schema_version:1,observed_at_ms:12345,project_id:'safe-project',label:'Fixture',paused:false,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,capabilities:permitted()?[...${JSON.stringify(caps)},...(fs.existsSync(specialistsFlag)?['project_specialists']:[])]:['project_status'],path:'PRIVATE_PATH_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
+  if(fs.existsSync(grantFailureFlag)){console.error(fs.readFileSync(grantFailureFlag,'utf8'));process.exit(7)}
   if(!fs.existsSync(inventoryFlag))process.exit(7)
   const projects=[{project_id:'safe-project',label:'Fixture',paused:false,status_available:true,queen_status:'active',reason_code:null,active_agents:2,attention_count:0,survey_stale:false,last_scan_ms:null,path:'PRIVATE_PATH_FIXTURE'}, {project_id:'unknown-project',label:'Unknown',paused:true,status_available:false,queen_status:null,reason_code:null,active_agents:null,attention_count:null,survey_stale:null,last_scan_ms:null,secret:'PRIVATE_SECRET_FIXTURE'}]
   if(fs.readFileSync(inventoryFlag,'utf8')==='malformed')projects[1].active_agents=0
@@ -407,10 +417,16 @@ async function withBridgeFixture(run) {
   await writeFile(executable,fake)
   await chmod(executable,0o700)
   const adapter=fileURLToPath(new URL('./local-assistant-mcp-test-runner.mjs',import.meta.url))
-  const child=spawn(process.execPath,[adapter,executable,profileId],{stdio:['pipe','pipe','pipe'],shell:false,env:{...process.env,MCP_TEST_SECRET:'SYNTHETIC_SECRET',EVOHIME_LAUNCH_CONTEXT:'SYNTHETIC_DEV_OVERRIDE'}})
-  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
-  const closed=new Promise((resolve,reject)=>{child.on('close',code=>resolve(code));child.on('error',reject)})
-  child.stderr.resume()
+  let child,lines,closed
+  const start=clientProfile=>{
+    child=spawn(process.execPath,[adapter,executable,clientProfile],{stdio:['pipe','pipe','pipe'],shell:false,env:{...process.env,MCP_TEST_SECRET:'SYNTHETIC_SECRET',EVOHIME_LAUNCH_CONTEXT:'SYNTHETIC_DEV_OVERRIDE'}})
+    lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
+    closed=new Promise((resolve,reject)=>{child.on('close',code=>resolve(code));child.on('error',reject)})
+    child.stderr.resume()
+  }
+  start(profileId)
+  const stop=()=>{if(child.exitCode===null)child.stdin.end();return closed}
+  const restart=async(clientProfile=profileId)=>{const code=await stop();start(clientProfile);return code}
   let counter=0
   async function rpc(method,params={}) {
     const id=++counter
@@ -431,9 +447,8 @@ async function withBridgeFixture(run) {
   }
   const notifyInitialized=()=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
   try{
-    await run({root,rpc,tool,notifyInitialized})
-    child.stdin.end()
-    assert.equal(await closed,0)
+    const expectedExitCode=await run({root,rpc,tool,notifyInitialized,restart,stop})??0
+    assert.equal(await stop(),expectedExitCode)
   }finally{
     if(child.exitCode===null){child.kill();await closed}
     await rm(root,{recursive:true,force:true})
@@ -882,6 +897,117 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const disabled=await tool('schedule_set_enabled',{project_id:'other-project',operation_id:proposal,schedule_id:'schedule-1',expected_revision:revision,enabled:false})
     assert.equal(disabled.value.schedule.enabled,false)
     assert.equal(disabled.value.affects_future_firings_only,true)
+  })
+})
+
+test('active grant ID survives a new adapter process and capabilities are renegotiated', {timeout:30_000},async()=>{
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized,restart})=>{
+    await writeFile(join(root,'owner-grant-active'),'owner-approved fixture')
+    await writeFile(join(root,'owner-proposals'),'owner-approved fixture')
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    const pairing=(await tool('request_pairing')).value
+    assert.equal(pairing.state,'active')
+    assert.equal(pairing.connection_id,id)
+    const requestsBeforeRestart=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(line=>line.includes('"request"')).length
+    assert.equal(requestsBeforeRestart,1)
+
+    assert.equal(await restart(),0)
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    const status=await tool('project_status')
+    assert.equal(status.isError,false)
+    assert.deepEqual(status.value.capabilities,caps)
+    await writeFile(join(root,'owner-inventory'),'owner-approved fixture')
+    const inventory=await tool('hive_inventory')
+    assert.equal(inventory.isError,false)
+    assert.equal(inventory.value.projects[0].project_id,'safe-project')
+    const calls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(JSON.parse)
+    assert.equal(calls.filter(argv=>argv[0]==='bridge'&&argv[1]==='request').length,1)
+    assert.deepEqual(calls.filter(argv=>argv[1]==='status'||argv[1]==='inventory').map(argv=>argv[2]),[id,id])
+  })
+})
+
+test('persisting a pending pairing ID never grants access or creates another request', {timeout:30_000},async()=>{
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized,restart})=>{
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    assert.equal((await tool('request_pairing')).value.state,'pairing')
+    assert.equal(await restart(),0)
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    await writeFile(join(root,'grant-failure'),'grant_not_active')
+    assert.deepEqual(await tool('project_status'),{isError:true,value:{error:'grant_not_active',outcome:'request_rejected'}})
+    assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(line=>line.includes('"request"')).length,1)
+  })
+})
+
+test('invalid stored IDs and a different profile key fail closed without automatic pairing', {timeout:30_000},async()=>{
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized,restart})=>{
+    await writeFile(join(root,'owner-grant-active'),'owner-approved fixture')
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    assert.equal((await tool('request_pairing')).value.state,'active')
+    const grantIdPath=join(root,'eva.grant-id')
+    await writeFile(grantIdPath,'not-a-grant-id')
+    assert.equal(await restart(),0)
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    assert.equal((await tool('project_status')).value.error,'request_pairing_first')
+    assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(line=>line.includes('"request"')).length,1)
+
+    await writeFile(grantIdPath,id)
+    assert.equal(await restart('87654321-4321-4321-8321-cba987654321'),0)
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    const otherKey=await tool('project_status')
+    assert.equal(otherKey.isError,true)
+    assert.equal(otherKey.value.error,'local_bridge_rejected_or_unavailable')
+    assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(line=>line.includes('"request"')).length,1)
+  })
+})
+
+test('expired or revoked grants return exact bounded status and grant-store failures stay explicit', {timeout:30_000},async()=>{
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized,restart})=>{
+    await writeFile(join(root,'owner-grant-active'),'owner-approved fixture')
+    await writeFile(join(root,'owner-inventory'),'owner-approved fixture')
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    assert.equal((await tool('request_pairing')).value.state,'active')
+    assert.equal(await restart(),0)
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    await writeFile(join(root,'grant-failure'),'grant_not_active')
+    assert.deepEqual(await tool('hive_inventory'),{isError:true,value:{error:'grant_not_active',outcome:'request_rejected'}})
+    await writeFile(join(root,'grant-failure'),'connection_not_available')
+    assert.deepEqual(await tool('project_status'),{isError:true,value:{error:'connection_not_available',outcome:'request_rejected'}})
+    await writeFile(join(root,'grant-failure'),'PRIVATE_DIAGNOSTIC')
+    const privateMarker=await tool('hive_inventory')
+    assert.equal(privateMarker.value.error,'local_bridge_rejected_or_unavailable')
+    assert.equal(JSON.stringify(privateMarker).includes('PRIVATE_DIAGNOSTIC'),false)
+  })
+
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized})=>{
+    await writeFile(join(root,'owner-grant-active'),'owner-approved fixture')
+    await writeFile(join(root,'eva.store-failure'),'write')
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    assert.deepEqual(await tool('request_pairing'),{isError:true,value:{error:'grant_store_unavailable',outcome:'unconfirmed'}})
+    assert.equal((await readFile(join(root,'calls.jsonl'),'utf8')).includes('"request"'),true)
+    assert.equal((await readFile(join(root,'eva.grant-id'),'utf8').catch(()=>'')),'')
+  })
+
+  await withBridgeFixture(async({root,rpc,tool,notifyInitialized,restart,stop})=>{
+    await writeFile(join(root,'owner-grant-active'),'owner-approved fixture')
+    await rpc('initialize',{protocolVersion:'2025-03-26'})
+    notifyInitialized()
+    assert.equal((await tool('request_pairing')).value.state,'active')
+    assert.equal(await restart(),0)
+    await writeFile(join(root,'eva.store-failure'),'read')
+    assert.equal(await stop(),0)
+    assert.equal(await restart(),0)
+    assert.equal(await stop(),2)
+    return 2
   })
 })
 

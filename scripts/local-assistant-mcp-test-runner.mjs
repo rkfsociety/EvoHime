@@ -1,15 +1,33 @@
 // Synthetic subprocess entrypoint for local-assistant-mcp.test.mjs only.
-// It injects a disposable in-memory credential store; the production CLI has
-// no environment or argv option for replacing its Windows credential store.
+// It injects a deterministic in-memory signer and persists only the synthetic
+// grant ID for restart regressions; production has no store override option.
 import { runMcpAdapter } from './local-assistant-mcp.mjs'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 const fixtureExecutable = process.argv[2]
-let credentialBlob = null
+const profileId = process.argv[3]
+const credentialBlob = Buffer.concat([
+  Buffer.from('302e020100300506032b657004220420', 'hex'),
+  createHash('sha256').update(profileId).digest(),
+])
+const grantIdPath = `${fixtureExecutable}.grant-id`
+const storeFailurePath = `${fixtureExecutable}.store-failure`
+let grantId = null
+try { if (existsSync(grantIdPath)) grantId = readFileSync(grantIdPath, 'utf8') } catch {}
 const credentialStore = {
-  async read() { return credentialBlob === null ? null : Buffer.from(credentialBlob) },
+  async read() { return Buffer.from(credentialBlob) },
+  async readGrantId() {
+    if (existsSync(storeFailurePath) && readFileSync(storeFailurePath, 'utf8') === 'read') throw new Error('grant_store_unavailable')
+    return grantId
+  },
+  async saveGrantId(value) {
+    if (existsSync(storeFailurePath) && readFileSync(storeFailurePath, 'utf8') === 'write') throw new Error('grant_store_unavailable')
+    grantId = value
+    writeFileSync(grantIdPath, value)
+  },
   async createIfAbsent(candidate) {
-    if (credentialBlob === null) credentialBlob = Buffer.from(candidate)
     return Buffer.from(credentialBlob)
   },
 }
@@ -23,7 +41,7 @@ function spawnSyntheticCli(executable, args, options) {
 try {
   await runMcpAdapter({
     executable: fixtureExecutable,
-    profileId: process.argv[3],
+    profileId,
     credentialStore,
     spawnProcess: spawnSyntheticCli,
   })
@@ -31,5 +49,5 @@ try {
   process.stderr.write('Synthetic MCP fixture could not start.\n')
   process.exitCode = 2
 } finally {
-  credentialBlob?.fill(0)
+  credentialBlob.fill(0)
 }

@@ -7199,6 +7199,7 @@ impl ToolAgent {
                         context: &context, delivery: &hive_delivery, parent_task_id: &task_id,
                         project_root: hive_project_root.as_deref(), project_id: resolved_project_id.as_deref(),
                         parent_binding: session_binding.as_ref(), hive_world, traffic_scope: dispatch_traffic_scope, events,
+                        inherited_route: preferred_route.as_deref(),
                         input: serde_json::json!({"role":"researcher", "agent_name":"Исследователь шага", "prompt":prompt, "max_steps":6}),
                         cancellation: &cancellation,
                     }).await
@@ -9696,6 +9697,7 @@ impl ToolAgent {
                             let project_id_ref = resolved_project_id.as_deref();
                             let parent_binding_ref = session_binding.as_ref();
                             let cancellation_ref = &cancellation;
+                            let inherited_route_ref = preferred_route.as_deref();
                             let parallel_futures = parallel_batch.into_iter().zip(permits).map(
                                 move |((call_idx, call_name, redacted_input), permit)| async move {
                                     let arguments = bounded_tool_arguments(&redacted_input);
@@ -9725,6 +9727,7 @@ impl ToolAgent {
                                                 parent_binding: parent_binding_ref,
                                                 traffic_scope: dispatch_traffic_scope,
                                                 hive_world,
+                                                inherited_route: inherited_route_ref,
                                                 events,
                                                 input: redacted_input,
                                                 cancellation: cancellation_ref,
@@ -10975,6 +10978,7 @@ impl ToolAgent {
                                 parent_binding: session_binding.as_ref(),
                                 traffic_scope: dispatch_traffic_scope,
                                 hive_world,
+                                inherited_route: preferred_route.as_deref(),
                                 events,
                                 input,
                                 cancellation: &cancellation,

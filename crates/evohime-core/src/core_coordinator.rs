@@ -252,6 +252,13 @@ impl TaskCoordinator {
             .record(snapshot, now_ms)
     }
 
+    /// Returns the latest retained Core-owned host sample, if available.
+    pub async fn latest_host_resource_snapshot(
+        &self,
+    ) -> Option<crate::host_resource_telemetry::HostResourceSnapshot> {
+        self.state.lock().await.host_telemetry.latest().cloned()
+    }
+
     /// Creates a coordinator with an optional task executor and no journal.
     ///
     /// The returned broadcast receiver observes emitted events.

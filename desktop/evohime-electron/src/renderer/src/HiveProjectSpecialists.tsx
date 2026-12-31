@@ -177,7 +177,7 @@ export function HiveProjectSpecialists({projectId,projectName,enabled}:{readonly
       {page.rows.length===0?<p role="status">{t('В проекте пока нет специалистов.')}</p>:<ul className="hive-watched-repos">
         {page.rows.map(row=><li key={row.membership.specialist_id} className="hive-watched-repos__item">
           <div className="hive-project-card__header"><div className="hive-project-card__identity hive-specialist-card__identity"><strong>{row.display_name}</strong>
-            <small>{t(Object.prototype.hasOwnProperty.call(ROLE_LABELS,row.membership.role_slug)?ROLE_LABELS[row.membership.role_slug]:row.membership.role_slug)} · {t('Приоритет')} {row.membership.priority} · {t(LABELS[row.membership.state])}</small>
+            <small>{t(Object.prototype.hasOwnProperty.call(ROLE_LABELS,row.membership.role_slug)?(ROLE_LABELS[row.membership.role_slug]??row.membership.role_slug):row.membership.role_slug)} · {t('Приоритет')} {row.membership.priority} · {t(LABELS[row.membership.state])}</small>
             {assignmentLabel(row)?<small role="status" className="hive-settings-hint">{t(assignmentLabel(row)!)}</small>:null}</div></div>
           <div className="hive-project-instruction__actions">
             <button type="button" disabled={!enabled||busy||draft!==null||!specialistEditable(row)} onClick={()=>void startEdit(row)}>{t('Редактировать')}</button>

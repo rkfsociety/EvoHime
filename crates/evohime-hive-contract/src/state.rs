@@ -22,6 +22,67 @@ pub const MAX_HIVE_DEPARTMENTS: usize = 16;
 /// Maximum number of active agents rendered at once.
 pub const MAX_HIVE_ACTIVE_AGENTS: usize = 64;
 
+/// One measured host resource value with explicit unit, provenance and freshness.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HiveHostMetric {
+    /// Measurement value; absent when unavailable or stale.
+    pub value: Option<f64>,
+    /// Unit of the value (`percent` or `bytes` for current metrics).
+    pub unit: String,
+    /// OS API or collector that produced the measurement.
+    pub source: String,
+    /// Unix timestamp in milliseconds when the measurement was observed.
+    pub observed_at_ms: i64,
+    /// Maximum accepted age of this measurement in milliseconds.
+    pub freshness_ms: u64,
+    /// Availability and validity status.
+    pub status: String,
+}
+
+/// Measured host resources collected inside Core; no UI-triggered sampling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HiveHostResources {
+    /// Unix timestamp in milliseconds for this Core sample.
+    pub observed_at_ms: i64,
+    /// OS-measured aggregate CPU utilization percentage.
+    pub cpu_percent: HiveHostMetric,
+    /// Available physical RAM percentage, not RAM usage.
+    pub memory_available_percent: HiveHostMetric,
+    /// Total installed physical RAM in bytes.
+    pub memory_total_bytes: HiveHostMetric,
+    /// Physical RAM available to Core in bytes.
+    pub memory_available_bytes: HiveHostMetric,
+    /// Bytes available to Core as a percentage of data-volume capacity.
+    pub storage_free_percent: HiveHostMetric,
+    /// Total capacity of the volume containing Core's data directory in bytes.
+    pub storage_total_bytes: HiveHostMetric,
+    /// Bytes available to the current process on the data volume.
+    pub storage_available_bytes: HiveHostMetric,
+    /// Volume root containing Core's data directory.
+    pub storage_volume: Option<String>,
+    /// GPU utilization is not measured by Core; VRAM is not utilization.
+    pub gpu_percent: Option<HiveHostMetric>,
+}
+
+/// Explicit unavailable state for a project queue without a complete Hive census.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveProjectExecutionQueue {
+    /// Whether Core has an authoritative complete queue census for this project.
+    pub available: bool,
+    /// Stable reason code; there are no count or priority fields when unavailable.
+    pub reason: Option<String>,
+}
+
+impl HiveProjectExecutionQueue {
+    /// Marks the queue unavailable without manufacturing zero counts.
+    pub fn unavailable() -> Self {
+        Self {
+            available: false,
+            reason: Some("authoritative_hive_queue_unavailable".into()),
+        }
+    }
+}
+
 /// Rolling window the per-model minute cap is enforced over, in milliseconds.
 pub const HIVE_MINUTE_WINDOW_MS: i64 = 60_000;
 /// Rolling window the per-model hourly cap is enforced over, in milliseconds.
@@ -497,6 +558,9 @@ pub struct HiveStateSnapshot {
     /// Per-project world summaries for registered projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<HiveProjectSummary>,
+    /// Queue availability keyed by the exact registered Hive `project_id`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub execution_queues: std::collections::BTreeMap<String, HiveProjectExecutionQueue>,
     /// Исполнитель Улья. Старые API-снимки не содержат этого поля.
     #[serde(
         default,
@@ -586,6 +650,9 @@ pub struct HiveStateSnapshot {
     /// Unix milliseconds at which the daemon plans its next observation cycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_wake_at_ms: Option<i64>,
+    /// Core-native host metrics; absent until the first retained sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_resources: Option<HiveHostResources>,
 }
 
 fn default_snapshot_local_observation_interval_secs() -> u64 {
@@ -622,6 +689,7 @@ impl Default for HiveStateSnapshot {
             watched_repositories: Vec::new(),
             project_permissions: settings.project_permissions.clone(),
             projects: Vec::new(),
+            execution_queues: std::collections::BTreeMap::new(),
             hive_execution_backend: HiveExecutionBackend::ModelGateway,
             hive_codex_model: None,
             hive_codex_reasoning_effort: None,
@@ -650,6 +718,32 @@ impl Default for HiveStateSnapshot {
             llm_dispatch_interval_secs: settings.llm_dispatch_interval_secs,
             observation_status: HIVE_OBSERVATION_DISABLED.into(),
             next_wake_at_ms: None,
+            host_resources: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod host_and_queue_contract_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_queue_has_no_fabricated_counts_or_priorities() {
+        let queue = HiveProjectExecutionQueue::unavailable();
+        let value = serde_json::to_value(queue).expect("serialize queue availability");
+        assert_eq!(value["available"], false);
+        assert_eq!(value["reason"], "authoritative_hive_queue_unavailable");
+        assert!(value.get("counts").is_none());
+        assert!(value.get("items").is_none());
+    }
+
+    #[test]
+    fn host_resource_and_queue_fields_are_explicitly_optional() {
+        let snapshot = HiveStateSnapshot::default();
+        assert!(snapshot.host_resources.is_none());
+        assert!(snapshot.execution_queues.is_empty());
+        let value = serde_json::to_value(snapshot).expect("serialize empty snapshot");
+        assert!(value.get("host_resources").is_none());
+        assert!(value.get("execution_queues").is_none());
     }
 }

@@ -112,8 +112,7 @@ impl MeasuredMetric {
     pub fn is_current(&self, now_ms: i64, max_age_ms: u64) -> bool {
         self.status == MetricStatus::Available
             && now_ms >= self.observed_at_ms
-            && (now_ms - self.observed_at_ms) as u64
-                <= max_age_ms.min(self.freshness_ms.max(max_age_ms))
+            && (now_ms - self.observed_at_ms) as u64 <= max_age_ms.min(self.freshness_ms)
     }
 }
 
@@ -130,8 +129,18 @@ pub struct HostResourceSnapshot {
     pub cpu_percent: MeasuredMetric,
     /// Available memory percentage.
     pub memory_available_percent: MeasuredMetric,
+    /// Total installed physical memory in bytes.
+    pub memory_total_bytes: MeasuredMetric,
+    /// Physical memory currently available to the process in bytes.
+    pub memory_available_bytes: MeasuredMetric,
     /// Free storage percentage for the measured volume.
     pub storage_free_percent: MeasuredMetric,
+    /// Total capacity of the volume containing the Core data directory in bytes.
+    pub storage_total_bytes: MeasuredMetric,
+    /// Storage bytes available to the current process on the data volume.
+    pub storage_available_bytes: MeasuredMetric,
+    /// Volume root containing Core's data directory (for example, `C:\\`).
+    pub storage_volume: Option<String>,
     /// Pressure level computed from the measurements.
     pub pressure: PressureLevel,
     /// Bounded explanations supporting the pressure level.
@@ -158,7 +167,16 @@ impl HostResourceSnapshot {
         }
         self.cpu_percent.validate(now_ms)?;
         self.memory_available_percent.validate(now_ms)?;
+        self.memory_total_bytes.validate(now_ms)?;
+        self.memory_available_bytes.validate(now_ms)?;
         self.storage_free_percent.validate(now_ms)?;
+        self.storage_total_bytes.validate(now_ms)?;
+        self.storage_available_bytes.validate(now_ms)?;
+        if self.storage_volume.as_ref().is_some_and(|volume| {
+            volume.is_empty() || volume.len() > 128 || volume.chars().any(char::is_control)
+        }) {
+            return Err(TelemetryError::InvalidSample);
+        }
         Ok(())
     }
 }
@@ -220,7 +238,11 @@ pub fn evaluate(
     let metrics = [
         &snapshot.cpu_percent,
         &snapshot.memory_available_percent,
+        &snapshot.memory_total_bytes,
+        &snapshot.memory_available_bytes,
         &snapshot.storage_free_percent,
+        &snapshot.storage_total_bytes,
+        &snapshot.storage_available_bytes,
     ];
     if metrics
         .iter()
@@ -278,7 +300,11 @@ impl HostTelemetryService {
         mut snapshot: HostResourceSnapshot,
         now_ms: i64,
     ) -> Result<PressureLevel, TelemetryError> {
-        let level = evaluate(&snapshot, self.policy, now_ms)?;
+        let level = match evaluate(&snapshot, self.policy, now_ms) {
+            Ok(level) => level,
+            Err(TelemetryError::UnknownPressure) => PressureLevel::Unknown,
+            Err(error) => return Err(error),
+        };
         snapshot.pressure = level;
         if self.history.len() == MAX_HISTORY {
             self.history.pop_front();
@@ -300,18 +326,203 @@ impl HostTelemetryService {
     }
 }
 
+/// Computes total CPU utilization from two Windows system-time samples.
+/// `kernel` includes idle time, so its delta is added to user time before
+/// subtracting the idle delta.
+#[cfg(any(windows, test))]
+fn cpu_utilization_percent(
+    idle_before: u64,
+    kernel_before: u64,
+    user_before: u64,
+    idle_after: u64,
+    kernel_after: u64,
+    user_after: u64,
+) -> Option<f64> {
+    let idle = idle_after.checked_sub(idle_before)?;
+    let kernel = kernel_after.checked_sub(kernel_before)?;
+    let user = user_after.checked_sub(user_before)?;
+    let total = kernel.checked_add(user)?;
+    if total == 0 || idle > total {
+        return None;
+    }
+    Some((total - idle) as f64 * 100.0 / total as f64)
+}
+
+#[cfg(windows)]
+fn read_system_times() -> Option<(u64, u64, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+
+    fn ticks(value: FILETIME) -> u64 {
+        (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
+    }
+
+    let mut idle: FILETIME = unsafe { std::mem::zeroed() };
+    let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+    let mut user: FILETIME = unsafe { std::mem::zeroed() };
+    (unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0)
+        .then(|| (ticks(idle), ticks(kernel), ticks(user)))
+}
+
+/// Reads physical-memory totals with the same Core-native Windows API used by
+/// hardware discovery.
+#[cfg(windows)]
+pub(crate) fn windows_memory_bytes() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    memory.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    (unsafe { GlobalMemoryStatusEx(&mut memory) } != 0 && memory.ullTotalPhys > 0)
+        .then_some((memory.ullTotalPhys, memory.ullAvailPhys))
+}
+
+/// Reads the Core data-directory volume's total and process-available bytes.
+#[cfg(windows)]
+pub(crate) fn windows_data_volume() -> Option<(String, u64, u64)> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumePathNameW};
+
+    let data_dir = crate::get_data_directory();
+    let wide_path: Vec<u16> = data_dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut volume = vec![0_u16; 32_768];
+    if unsafe { GetVolumePathNameW(wide_path.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) }
+        == 0
+    {
+        return None;
+    }
+    let end = volume.iter().position(|unit| *unit == 0)?;
+    let volume = std::ffi::OsString::from_wide(&volume[..end])
+        .into_string()
+        .ok()?;
+    let mut available_to_process = 0_u64;
+    let mut total = 0_u64;
+    let mut total_free = 0_u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide_path.as_ptr(),
+            &mut available_to_process,
+            &mut total,
+            &mut total_free,
+        )
+    } != 0;
+    (ok && total > 0).then_some((volume, total, available_to_process))
+}
+
+#[cfg(windows)]
+fn measured(value: Option<f64>, unit: &str, source: &str, observed_at_ms: i64) -> MeasuredMetric {
+    match value {
+        Some(value) => MeasuredMetric {
+            value: Some(value),
+            unit: unit.into(),
+            source: source.into(),
+            observed_at_ms,
+            freshness_ms: 5_000,
+            status: MetricStatus::Available,
+        },
+        None => MeasuredMetric::unavailable(
+            unit,
+            source,
+            observed_at_ms,
+            MetricStatus::TransientFailure,
+        ),
+    }
+}
+
+/// Collects a bounded Windows host snapshot using only Core-native system APIs.
+/// CPU is the delta of two `GetSystemTimes` samples separated by 100 ms.
+#[cfg(windows)]
+pub async fn collect_windows_host_snapshot() -> HostResourceSnapshot {
+    let before = read_system_times();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let after = read_system_times();
+    let cpu = before.and_then(|before| {
+        after.and_then(|after| {
+            cpu_utilization_percent(before.0, before.1, before.2, after.0, after.1, after.2)
+        })
+    });
+    let memory = windows_memory_bytes();
+    let volume = windows_data_volume();
+    let observed_at_ms = chrono::Utc::now().timestamp_millis();
+    let memory_total = memory.map(|sample| sample.0);
+    let memory_available = memory.map(|sample| sample.1);
+    let (storage_volume, storage_total, storage_available) = match volume {
+        Some((volume, total, available)) => (Some(volume), Some(total), Some(available)),
+        None => (None, None, None),
+    };
+    let percent = |available: Option<u64>, total: Option<u64>| {
+        available
+            .zip(total)
+            .filter(|(_, total)| *total > 0)
+            .map(|(available, total)| available.min(total) as f64 * 100.0 / total as f64)
+    };
+    HostResourceSnapshot {
+        contract_version: CONTRACT_VERSION.into(),
+        snapshot_id: uuid::Uuid::now_v7().to_string(),
+        observed_at_ms,
+        cpu_percent: measured(cpu, "percent", "windows_get_system_times", observed_at_ms),
+        memory_available_percent: measured(
+            percent(memory_available, memory_total),
+            "percent",
+            "windows_global_memory_status_ex",
+            observed_at_ms,
+        ),
+        memory_total_bytes: measured(
+            memory_total.map(|value| value as f64),
+            "bytes",
+            "windows_global_memory_status_ex",
+            observed_at_ms,
+        ),
+        memory_available_bytes: measured(
+            memory_available.map(|value| value as f64),
+            "bytes",
+            "windows_global_memory_status_ex",
+            observed_at_ms,
+        ),
+        storage_free_percent: measured(
+            percent(storage_available, storage_total),
+            "percent",
+            "windows_get_disk_free_space_ex",
+            observed_at_ms,
+        ),
+        storage_total_bytes: measured(
+            storage_total.map(|value| value as f64),
+            "bytes",
+            "windows_get_disk_free_space_ex",
+            observed_at_ms,
+        ),
+        storage_available_bytes: measured(
+            storage_available.map(|value| value as f64),
+            "bytes",
+            "windows_get_disk_free_space_ex_available_to_process",
+            observed_at_ms,
+        ),
+        storage_volume,
+        pressure: PressureLevel::Unknown,
+        reasons: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn metric(value: f64, now: i64) -> MeasuredMetric {
+
+    fn metric_with_unit(value: f64, unit: &str, now: i64) -> MeasuredMetric {
         MeasuredMetric {
             value: Some(value),
-            unit: "%".into(),
+            unit: unit.into(),
             source: "fixture".into(),
             observed_at_ms: now,
             freshness_ms: 5_000,
             status: MetricStatus::Available,
         }
+    }
+
+    fn metric(value: f64, now: i64) -> MeasuredMetric {
+        metric_with_unit(value, "percent", now)
     }
     fn snapshot(now: i64, memory: f64, storage: f64) -> HostResourceSnapshot {
         HostResourceSnapshot {
@@ -320,7 +531,12 @@ mod tests {
             observed_at_ms: now,
             cpu_percent: metric(20.0, now),
             memory_available_percent: metric(memory, now),
+            memory_total_bytes: metric_with_unit(16_000_000_000.0, "bytes", now),
+            memory_available_bytes: metric_with_unit(8_000_000_000.0, "bytes", now),
             storage_free_percent: metric(storage, now),
+            storage_total_bytes: metric_with_unit(500_000_000_000.0, "bytes", now),
+            storage_available_bytes: metric_with_unit(250_000_000_000.0, "bytes", now),
+            storage_volume: Some("C:\\".into()),
             pressure: PressureLevel::Unknown,
             reasons: vec![],
         }
@@ -335,6 +551,27 @@ mod tests {
         assert_eq!(
             evaluate(&value, PressurePolicy::default(), now),
             Err(TelemetryError::UnknownPressure)
+        );
+    }
+
+    #[test]
+    fn cpu_delta_includes_kernel_and_user_and_subtracts_idle() {
+        assert_eq!(cpu_utilization_percent(10, 30, 20, 20, 50, 40), Some(75.0));
+        assert_eq!(cpu_utilization_percent(10, 30, 20, 9, 50, 40), None);
+        assert_eq!(cpu_utilization_percent(10, 30, 20, 20, 30, 20), None);
+    }
+
+    #[test]
+    fn service_retains_explicit_unavailable_sensor_state() {
+        let now = 1_000;
+        let mut value = snapshot(now, 50.0, 50.0);
+        value.cpu_percent =
+            MeasuredMetric::unavailable("percent", "fixture", now, MetricStatus::Unsupported);
+        let mut service = HostTelemetryService::new(PressurePolicy::default());
+        assert_eq!(service.record(value, now), Ok(PressureLevel::Unknown));
+        assert_eq!(
+            service.latest().map(|sample| sample.cpu_percent.status),
+            Some(MetricStatus::Unsupported)
         );
     }
 

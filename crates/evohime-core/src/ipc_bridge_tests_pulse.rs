@@ -883,6 +883,110 @@ async fn project_permissions_require_a_registered_project_and_round_trip() {
 }
 
 #[tokio::test]
+async fn explicit_project_start_atomically_grants_only_its_pulse_and_resumes_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first_path = dir.path().join("start-a");
+    let second_path = dir.path().join("start-b");
+    std::fs::create_dir_all(&first_path).expect("mkdir first");
+    std::fs::create_dir_all(&second_path).expect("mkdir second");
+    let journal = EventJournal::open(dir.path().join("project-start.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal.clone());
+
+    let register = |path: &std::path::Path, name: &str, request_id: &str| {
+        generated::HiveProjectLifecycleCommand {
+            schema_version: 1,
+            request_id: request_id.into(),
+            operation: "register".into(),
+            project_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            name: name.into(),
+            permissions_json: serde_json::json!({
+                "read": true,
+                "edit": false,
+                "run_commands": false,
+                "commit": false,
+                "push": false,
+                "allow_self_tools": false,
+                "allow_autonomous_pulse": false
+            })
+            .to_string(),
+        }
+    };
+    let first: serde_json::Value = serde_json::from_slice(
+        &bridge
+            .hive_project_lifecycle(&register(&first_path, "First", "start-r1"))
+            .await
+            .expect("register first"),
+    )
+    .expect("first json");
+    let second: serde_json::Value = serde_json::from_slice(
+        &bridge
+            .hive_project_lifecycle(&register(&second_path, "Second", "start-r2"))
+            .await
+            .expect("register second"),
+    )
+    .expect("second json");
+    let first_id = first["project"]["project_id"].as_str().expect("first id");
+    let second_id = second["project"]["project_id"].as_str().expect("second id");
+    journal
+        .set_hive_project_paused(first_id, true)
+        .await
+        .expect("pause first");
+    journal
+        .set_hive_project_paused(second_id, true)
+        .await
+        .expect("pause second");
+
+    let started: serde_json::Value = serde_json::from_slice(
+        &bridge
+            .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {
+                schema_version: 1,
+                request_id: "start-r3".into(),
+                operation: "start".into(),
+                project_id: first_id.into(),
+                path: String::new(),
+                name: String::new(),
+                permissions_json: String::new(),
+            })
+            .await
+            .expect("start first"),
+    )
+    .expect("start json");
+    assert_eq!(started["accepted"], true);
+    assert_eq!(started["lifecycle_receipt"]["operation"], "start");
+    assert_eq!(started["lifecycle_receipt"]["project_id"], first_id);
+    assert_eq!(started["lifecycle_receipt"]["paused"], false);
+    assert_eq!(started["lifecycle_receipt"]["allow_autonomous_pulse"], true);
+    assert_eq!(
+        started["lifecycle_receipt"]["settings_revision"],
+        started["settings_revision"]
+    );
+
+    let settings = journal.hive_settings().await.expect("settings reload");
+    let first_project = settings
+        .projects()
+        .iter()
+        .find(|project| project.project_id == first_id)
+        .expect("first project");
+    let second_project = settings
+        .projects()
+        .iter()
+        .find(|project| project.project_id == second_id)
+        .expect("second project");
+    assert!(first_project.permissions.allow_autonomous_pulse);
+    assert!(first_project.permissions.read);
+    assert!(!first_project.permissions.edit);
+    assert!(!first_project.permissions.run_commands);
+    assert!(!first_project.permissions.allow_self_tools);
+    assert!(!first_project.permissions.commit);
+    assert!(!first_project.permissions.push);
+    assert!(!settings.is_project_paused(first_id));
+    assert!(!second_project.permissions.allow_autonomous_pulse);
+    assert!(settings.is_project_paused(second_id));
+    assert!(!settings.proactive_evolution_enabled);
+}
+
+#[tokio::test]
 async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
     use evohime_hive_contract::HiveJournalProvider as _;
 

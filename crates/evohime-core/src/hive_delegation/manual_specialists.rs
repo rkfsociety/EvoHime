@@ -3,9 +3,9 @@
 use super::*;
 use crate::agent_role_profiles::{self, AgentRoleProfile, ExecutionMode};
 use evohime_hive_contract::project_specialists::{
-    AssignmentExpectation, MembershipState, ModelRouteRef, ProjectSpecialistMembership,
-    ResolvedModelConfig, SpecialistAssignmentPin, SpecialistInstruction, TrustedMembershipRefs,
-    CONTRACT_VERSION,
+    AssignmentExpectation, MembershipState, ModelPolicy, ModelRouteRef,
+    ProjectSpecialistMembership, ResolvedModelConfig, SpecialistAssignmentPin,
+    SpecialistInstruction, TrustedMembershipRefs, CONTRACT_VERSION,
 };
 use evohime_local_storage::hive_project_specialist_store as storage;
 
@@ -314,7 +314,13 @@ fn manual_tools(member: &CanonicalSpecialist, role: &str) -> Result<Vec<String>,
 fn defaults(
     gateway: &ModelGateway,
     settings: &crate::hive_settings::HiveSettings,
+    inherited_route: &str,
 ) -> Result<ResolvedModelConfig, ToolError> {
+    if !matches!(inherited_route, "hive" | "hive_fallback") {
+        return Err(ToolError::Execution(
+            "hive_specialist_route_unavailable".into(),
+        ));
+    }
     let effort = match settings.hive_reasoning_effort.as_deref() {
         None | Some("") | Some("auto") => None,
         Some(value) => {
@@ -323,7 +329,7 @@ fn defaults(
             Some(effort.as_api_str().to_owned())
         }
     };
-    let route = "hive";
+    let route = inherited_route;
     Ok(ResolvedModelConfig {
         route: ModelRouteRef {
             backend: crate::hive_settings::HiveExecutionBackend::ModelGateway,
@@ -345,6 +351,28 @@ fn defaults(
             .to_owned(),
         reasoning_effort: effort,
     })
+}
+
+fn defaults_route<'a>(
+    policy: &'a ModelPolicy,
+    inherited_route: Option<&'a str>,
+) -> Result<&'a str, ToolError> {
+    match policy {
+        ModelPolicy::Inherit => inherited_route
+            .ok_or_else(|| ToolError::Execution("hive_specialist_route_unavailable".into())),
+        ModelPolicy::Pinned { route, .. }
+            if route.backend == crate::hive_settings::HiveExecutionBackend::ModelGateway
+                && route.route_ref == "hive" =>
+        {
+            // Owner CRUD only marks the configured primary Hive gateway route
+            // selectable for explicit pins. Verify its full identity against
+            // the current gateway in `ModelPolicy::resolve` below.
+            Ok(&route.route_ref)
+        }
+        ModelPolicy::Pinned { .. } => Err(ToolError::Execution(
+            "hive_specialist_route_unavailable".into(),
+        )),
+    }
 }
 
 // Validate the original objective against the same contract as owner CRUD.
@@ -446,7 +474,7 @@ impl ManualSpecialist {
         rules_digest: &str,
         registered_guidance: crate::hive_project_instruction::SpecialistProjectGuidance,
         max_steps: usize,
-        context: ConversationExecutionContext,
+        mut context: ConversationExecutionContext,
     ) -> Result<ConversationExecutionContext, ToolError> {
         let membership = &self.member.membership;
         let settings = journal.hive_settings().await.map_err(|_| unavailable())?;
@@ -553,6 +581,10 @@ impl ManualSpecialist {
                 })
             })
             .transpose()?;
+        // Inherit policy uses the parent's exact route; an explicit owner pin
+        // uses its separately validated configured route. Bind the child to
+        // the route recorded in the signed assignment tuple in either case.
+        context.preferred_route_hint = Some(self.selected.route.route_ref.clone());
         let mut context = context
             .with_hive_specialist_execution(
                 Arc::clone(&self.gateway),
@@ -763,6 +795,7 @@ impl ToolAgent {
         role: &str,
         specialist_id: Option<&str>,
         expected_binding_revision: Option<u64>,
+        inherited_route: Option<&str>,
     ) -> Result<ManualSpecialistSelection, ToolError> {
         let Some(journal) = self.journal.as_ref() else {
             if specialist_id.is_some() {
@@ -840,7 +873,8 @@ impl ToolAgent {
             ));
         }
         let gateway = self.latest_gateway();
-        let defaults = defaults(&gateway, &settings)?;
+        let defaults_route = defaults_route(&member.membership.model_policy, inherited_route)?;
+        let defaults = defaults(&gateway, &settings, defaults_route)?;
         let selected = member
             .membership
             .model_policy
@@ -946,6 +980,7 @@ impl ToolAgent {
 mod tests {
     use super::*;
     use crate::agent_role_profiles::BudgetDefaults;
+    use evohime_model_gateway::providers::mock::MockProvider;
 
     fn insert(
         conn: &mut rusqlite::Connection,
@@ -1053,6 +1088,62 @@ mod tests {
     }
 
     #[test]
+    fn inherited_route_defaults_keep_the_exact_fallback_route_and_model() {
+        use evohime_hive_contract::project_specialists::{ModelSelection, ReasoningPolicy};
+        let routes = [
+            (
+                "hive".to_owned(),
+                Arc::new(MockProvider::with_tool_call_sequence(
+                    "primary-model",
+                    Vec::new(),
+                )) as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+            ),
+            (
+                "hive_fallback".to_owned(),
+                Arc::new(MockProvider::with_tool_call_sequence(
+                    "fallback-model",
+                    Vec::new(),
+                )) as Arc<dyn evohime_model_gateway::providers::ModelProvider>,
+            ),
+        ]
+        .into();
+        let gateway = ModelGateway::from_routes("hive", routes).unwrap();
+        let settings = crate::hive_settings::HiveSettings::default();
+
+        let inherit = ModelPolicy::Inherit;
+        let inherited_defaults = defaults_route(&inherit, Some("hive_fallback")).unwrap();
+        let resolved = defaults(&gateway, &settings, inherited_defaults).unwrap();
+        assert_eq!(resolved.route.route_ref, "hive_fallback");
+        assert_eq!(resolved.model, "fallback-model");
+        assert!(defaults(&gateway, &settings, "chat").is_err());
+
+        let primary_defaults = defaults(&gateway, &settings, "hive").unwrap();
+        let pinned = ModelPolicy::Pinned {
+            route: primary_defaults.route.clone(),
+            model: ModelSelection::Pinned {
+                model: primary_defaults.model.clone(),
+            },
+            reasoning_effort: ReasoningPolicy::Inherit,
+        };
+        let pinned_defaults = defaults_route(&pinned, Some("hive_fallback")).unwrap();
+        let pinned_route_defaults = defaults(&gateway, &settings, pinned_defaults).unwrap();
+        let resolved = pinned.resolve(&pinned_route_defaults).unwrap();
+        assert_eq!(resolved.route.route_ref, "hive");
+        assert_eq!(resolved.model, "primary-model");
+        let unsupported = ModelPolicy::Pinned {
+            route: ModelRouteRef {
+                backend: crate::hive_settings::HiveExecutionBackend::ModelGateway,
+                route_ref: "hive_fallback".into(),
+                provider: primary_defaults.route.provider,
+                provider_profile: primary_defaults.route.provider_profile,
+            },
+            model: ModelSelection::Inherit,
+            reasoning_effort: ReasoningPolicy::Inherit,
+        };
+        assert!(defaults_route(&unsupported, Some("hive")).is_err());
+    }
+
+    #[test]
     fn actual_storage_roster_selects_exact_project_and_priority_with_busy_fence() {
         let (_directory, mut database) = database();
         let conn = database.connection_mut();
@@ -1069,7 +1160,11 @@ mod tests {
         };
         let (first, first_lease) = choose(load(), "reviewer").unwrap().unwrap();
         assert_eq!(first.agent.id, "z-high");
-        assert_eq!(manual_tools(&first, "reviewer").unwrap(), ["read"]);
+        let read_only_tools = manual_tools(&first, "reviewer").unwrap();
+        assert_eq!(read_only_tools, ["read"]);
+        for forbidden in ["edit", "run_commands", "commit", "push"] {
+            assert!(!read_only_tools.iter().any(|tool| tool == forbidden));
+        }
         let exact = specialist_selection_event(
             "project-selector",
             "reviewer",

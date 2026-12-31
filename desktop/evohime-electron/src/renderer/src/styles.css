@@ -11883,13 +11883,14 @@ body {
   --hive-panel-radius: 12px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(248px, 30%, 376px);
-  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto;
   grid-template-areas:
     "toolbar toolbar"
     "alerts alerts"
     "notices notices"
     "agents work"
     "map work"
+    "overview overview"
     "provider provider";
   column-gap: 8px;
   padding: 8px;
@@ -12286,6 +12287,7 @@ body {
 
 .hive-stage--dashboard.hive-stage--cinema .hive-hud-agents,
 .hive-stage--dashboard.hive-stage--cinema .hive-work-panel,
+.hive-stage--dashboard.hive-stage--cinema .hive-overview,
 .hive-stage--dashboard.hive-stage--cinema .hive-provider-bar {
   display: none;
 }
@@ -12624,6 +12626,103 @@ body {
   scrollbar-width: thin;
 }
 
+/* Compact, read-only Hive overview. A missing metric stays a dash, not a zero bar. */
+.hive-toolbar__overview {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  min-width: 0;
+}
+.hive-toolbar__overview > span {
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--hive-hud-border);
+  border-radius: 6px;
+  color: var(--hive-hud-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.hive-overview {
+  grid-area: overview;
+  min-width: 0;
+  margin-top: 6px;
+}
+.hive-overview > summary {
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: var(--hive-hud-muted);
+  cursor: pointer;
+  font-size: 11px;
+}
+.hive-overview[open] > summary { display: none; }
+.hive-overview__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.25fr);
+  gap: 6px;
+  min-width: 0;
+}
+.hive-overview__card {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--hive-hud-border));
+  border-radius: var(--hive-panel-radius);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 7%, var(--hive-hud-bg)), var(--hive-hud-bg));
+  color: var(--hive-hud-fg);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.hive-overview__card h3 {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding-bottom: 5px;
+  margin: 0 0 6px;
+  border-bottom: 1px solid var(--hive-hud-border);
+  color: var(--hive-hud-fg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.hive-overview__card h3 svg { flex: 0 0 auto; color: var(--accent); }
+.hive-overview__split { display: grid; grid-template-columns: minmax(52px, 72px) minmax(0, 1fr); align-items: center; gap: 7px; }
+.hive-overview__ring {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 4px;
+  border-radius: 50%;
+  background: var(--bg-active);
+}
+.hive-overview__ring > div {
+  display: grid;
+  place-content: center;
+  min-width: 0;
+  border-radius: 50%;
+  background: var(--hive-hud-bg-strong);
+  text-align: center;
+}
+.hive-overview__ring strong { font-size: 18px; line-height: 1.1; }
+.hive-overview__ring small { color: var(--hive-hud-muted); overflow-wrap: anywhere; }
+.hive-overview__rows { display: grid; gap: 3px; margin: 0; min-width: 0; }
+.hive-overview__rows > div { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 5px; }
+.hive-overview__rows dt { display: flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.hive-overview__rows dd { margin: 0; color: var(--hive-hud-fg); font-weight: 650; }
+.hive-overview__rows dt i { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--hive-hud-muted); }
+.hive-overview__rows dt .hive-overview__dot--running { background: var(--hive-green); }
+.hive-overview__rows dt .hive-overview__dot--queued { background: var(--hive-amber); }
+.hive-overview__rows dt .hive-overview__dot--failed { background: var(--hive-red); }
+.hive-overview__resources > div { grid-template-columns: 30px minmax(0, 1fr); }
+.hive-overview__resources dd { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: 6px; }
+.hive-overview__track { height: 5px; overflow: hidden; border-radius: 999px; background: var(--bg-active); }
+.hive-overview__track > i { display: block; height: 100%; background: var(--hive-green); border-radius: inherit; }
+.hive-overview__activity { display: grid; gap: 3px; list-style: none; padding: 0; margin: 0; min-width: 0; }
+.hive-overview__activity > li { display: flex; min-width: 0; gap: 5px; align-items: center; }
+.hive-overview__activity > li svg { flex: 0 0 auto; color: var(--accent); }
+.hive-overview__activity > li span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hive-provider-bar__flow { min-width: 0; margin-inline-start: auto; overflow-wrap: anywhere; color: var(--hive-hud-muted); }
+
 .hive-provider-bar {
   --hive-provider-inline-inset: 10px;
   position: relative;
@@ -12768,6 +12867,8 @@ body {
 }
 
 @container hive-dashboard (max-width: 1160px) {
+  .hive-overview[open] > summary { display: list-item; }
+  .hive-overview__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hive-chat-icon-btn {
     width: 32px;
     padding: 0;
@@ -12792,7 +12893,7 @@ body {
      canvas or clip a wrapping status. Reserve the actual scene content,
      including a 220px canvas and intrinsic goal, heading and footer rows. */
   .hive-stage--dashboard:not(.hive-stage--cinema) {
-    grid-template-rows: auto auto auto auto minmax(min-content, 1fr) auto;
+    grid-template-rows: auto auto auto auto minmax(min-content, 1fr) auto auto;
     overflow-y: auto;
     scrollbar-gutter: stable;
   }
@@ -12878,8 +12979,8 @@ body {
 @container hive-dashboard (max-width: 760px) {
   .hive-stage--dashboard:not(.hive-stage--cinema) {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: max-content max-content max-content max-content minmax(min-content, 1fr) clamp(350px, 60vh, 460px) max-content;
-    grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "provider";
+    grid-template-rows: max-content max-content max-content max-content minmax(min-content, 1fr) clamp(350px, 60vh, 460px) max-content max-content;
+    grid-template-areas: "toolbar" "alerts" "notices" "agents" "map" "work" "overview" "provider";
     overflow-y: auto;
   }
   .hive-stage--dashboard:not(.hive-stage--cinema) .hive-stage__departments {
@@ -12892,6 +12993,7 @@ body {
   .hive-work-notices { block-size: 38px; }
 }
 @container hive-dashboard (max-width: 420px) {
+  .hive-overview__grid { grid-template-columns: minmax(0, 1fr); }
   .hive-work-panel__tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hive-stage--dashboard .hive-city-scene__footer {
     block-size: auto;
@@ -12911,8 +13013,8 @@ body {
 
 @container hive-dashboard (min-width: 761px) {
   @media (max-height: 600px) {
-    .hive-stage--dashboard {
-      grid-template-rows: auto auto auto auto minmax(290px, 1fr) auto;
+    .hive-stage--dashboard:not(.hive-stage--cinema) {
+      grid-template-rows: auto auto auto auto minmax(290px, 1fr) auto auto;
     }
   }
 }

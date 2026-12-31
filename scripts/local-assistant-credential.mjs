@@ -34,8 +34,13 @@ export function localAssistantCredentialTarget(profileId) {
   return `EvoHime.LocalAssistant.Ed25519.v1.${profileId}`
 }
 
-function powershellSource(mode, profileId) {
-  const target = localAssistantCredentialTarget(profileId)
+function localAssistantGrantTarget(profileId) {
+  if (!validProfile(profileId)) throw new Error('invalid_local_assistant_profile')
+  return `EvoHime.LocalAssistant.Grant.v1.${profileId}`
+}
+
+function powershellSource(mode, profileId, grant = false) {
+  const target = grant ? localAssistantGrantTarget(profileId) : localAssistantCredentialTarget(profileId)
   const mutexName = `Global\\EvoHime.LocalAssistant.Ed25519.${profileId}`
   return String.raw`
 $ErrorActionPreference = 'Stop'
@@ -51,19 +56,23 @@ try {
   catch [System.Threading.AbandonedMutexException] { $held = $true }
   if (-not $held) { throw 'identity_lock_timeout' }
   $found = [NativeCredential]::CredRead($target, 1, 0, [ref]$ptr)
+  $credentialError = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  if ($mode -eq 'grant-write' -and $found) {
+    [NativeCredential]::CredFree($ptr)
+    $ptr = [IntPtr]::Zero
+    $found = $false
+  }
   if ($found) {
     $credential = [System.Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][NativeCredential+CREDENTIAL])
     if ($credential.CredentialBlobSize -gt 512) { throw 'identity_blob_invalid' }
     $bytes = [byte[]]::new([int]$credential.CredentialBlobSize)
     if ($bytes.Length -gt 0) { [System.Runtime.InteropServices.Marshal]::Copy($credential.CredentialBlob, $bytes, 0, $bytes.Length) }
-  } elseif ([System.Runtime.InteropServices.Marshal]::GetLastWin32Error() -eq 1168 -and $mode -eq 'read') {
-    [Console]::Out.WriteLine('missing')
-    return
-  } elseif ([System.Runtime.InteropServices.Marshal]::GetLastWin32Error() -eq 1168) {
+  } elseif ($mode -eq 'grant-write' -or ($credentialError -eq 1168 -and $mode -eq 'create')) {
     $candidate = [Console]::In.ReadLine()
     if ([string]::IsNullOrEmpty($candidate)) { throw 'identity_candidate_missing' }
     $bytes = [Convert]::FromBase64String($candidate)
-    if ($bytes.Length -ne 48) { throw 'identity_candidate_invalid' }
+    if (($mode -eq 'create' -and $bytes.Length -ne 48) -or ($mode -eq 'grant-write' -and
+        [System.Text.Encoding]::ASCII.GetString($bytes) -notmatch '^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')) { throw 'identity_candidate_invalid' }
     $blobPtr = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
     [System.Runtime.InteropServices.Marshal]::Copy($bytes, 0, $blobPtr, $bytes.Length)
     $credential = [NativeCredential+CREDENTIAL]::new()
@@ -74,8 +83,12 @@ try {
     $credential.CredentialBlob = $blobPtr
     $credential.Persist = 2
     if (-not [NativeCredential]::CredWrite([ref]$credential, 0)) { throw 'identity_store_write_failed' }
+  } elseif ($credentialError -eq 1168 -and $mode -in @('read','grant-read')) {
+    [Console]::Out.WriteLine('missing')
+    return
   } else { throw 'identity_store_read_failed' }
-  [Console]::Out.WriteLine([Convert]::ToBase64String($bytes))
+  if ($mode -eq 'grant-read') { [Console]::Out.WriteLine([System.Text.Encoding]::ASCII.GetString($bytes)) }
+  else { [Console]::Out.WriteLine([Convert]::ToBase64String($bytes)) }
 } finally {
   if ($ptr -ne [IntPtr]::Zero) { [NativeCredential]::CredFree($ptr) }
   if ($blobPtr -ne [IntPtr]::Zero) {
@@ -88,11 +101,12 @@ try {
 }`
 }
 
-async function runCredentialHelper(mode, profileId, candidate) {
+async function runCredentialHelper(mode, profileId, candidate, grant = false) {
   if (process.platform !== 'win32') throw new Error('secure_identity_store_unavailable')
   const powershellPath = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const script = `Add-Type -TypeDefinition @'\n${nativeCredential}\n'@\n${powershellSource(mode, profileId)}`
-  return await new Promise((resolve, reject) => {
+  const script = `Add-Type -TypeDefinition @'\n${nativeCredential}\n'@\n${powershellSource(mode, profileId, grant)}`
+  const candidateBytes = Buffer.isBuffer(candidate) ? candidate : typeof candidate === 'string' ? Buffer.from(candidate, 'ascii') : null
+  try { return await new Promise((resolve, reject) => {
     const child = spawn(powershellPath, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
       windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
       env: Object.fromEntries(Object.entries({ SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, TEMP: process.env.TEMP, TMP: process.env.TMP }).filter(([, value]) => typeof value === 'string')),
@@ -128,21 +142,46 @@ async function runCredentialHelper(mode, profileId, candidate) {
       if (settled) return
       if (code !== 0) { finish('rejected'); return }
       const text = output.toString('ascii')
-      if (mode === 'read' && (text === 'missing\r\n' || text === 'missing\n')) { finish(null, null); return }
+      if (['read','grant-read'].includes(mode) && (text === 'missing\r\n' || text === 'missing\n')) { finish(null, null); return }
+      if (mode === 'grant-read') {
+        const match = /^(local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\r?\n$/.exec(text)
+        finish(match ? null : 'protocol', match?.[1] ?? null)
+        return
+      }
+      if (mode === 'grant-write') {
+        const expected = candidateBytes?.toString('base64')
+        finish(expected && (text === `${expected}\r\n` || text === `${expected}\n`) ? null : 'protocol', true)
+        return
+      }
       const match = /^([A-Za-z0-9+/]{64})\r?\n$/.exec(text)
       if (!match) { finish('protocol'); return }
       const bytes = Buffer.from(match[1], 'base64')
       if (bytes.length !== 48 || bytes.toString('base64') !== match[1]) { bytes.fill(0); finish('protocol'); return }
       finish(null, bytes)
     })
-    child.stdin.end(candidate ? candidate.toString('base64') + '\n' : '')
-  })
+    child.stdin.end(candidateBytes ? candidateBytes.toString('base64') + '\n' : '')
+  }) } finally { if (typeof candidate === 'string') candidateBytes?.fill(0) }
 }
 
-function windowsCredentialStore(profileId) {
+/** Creates the profile-scoped Windows Credential Manager store for identity and grant metadata. */
+export function createLocalAssistantCredentialStore(profileId) {
+  if (!validProfile(profileId)) throw new Error('invalid_local_assistant_profile')
   return {
     read() { return runCredentialHelper('read', profileId) },
     createIfAbsent(candidate) { return runCredentialHelper('create', profileId, candidate) },
+    readGrantId() {
+      return runCredentialHelper('grant-read', profileId, undefined, true).catch(() => {
+        throw new Error('grant_store_unavailable')
+      })
+    },
+    saveGrantId(grantId) {
+      if (typeof grantId !== 'string' || !/^local-assistant-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(grantId)) {
+        return Promise.reject(new Error('invalid_local_assistant_grant'))
+      }
+      return runCredentialHelper('grant-write', profileId, grantId, true).catch(() => {
+        throw new Error('grant_store_unavailable')
+      })
+    },
   }
 }
 
@@ -153,7 +192,7 @@ function readPublicBytes(privateKey) {
 }
 
 /** Loads one profile's signing key from an injected store or Windows Credential Manager. */
-export async function loadLocalAssistantIdentity(profileId, credentialStore = windowsCredentialStore(profileId)) {
+export async function loadLocalAssistantIdentity(profileId, credentialStore = createLocalAssistantCredentialStore(profileId)) {
   if (!validProfile(profileId)) throw new Error('invalid_local_assistant_profile')
   let stored = await credentialStore.read()
   if (stored === null) {
