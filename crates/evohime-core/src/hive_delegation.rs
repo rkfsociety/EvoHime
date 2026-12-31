@@ -1995,6 +1995,7 @@ impl ToolAgent {
             routing_approvals: self.routing_approvals.clone(),
             journal: self.journal.clone(),
             selected_model: self.selected_model.clone(),
+            selected_codex_model: self.selected_codex_model.clone(),
             receipt_keys: self.receipt_keys.clone(),
             extraction_guard: Arc::clone(&self.extraction_guard),
             extraction_lease: Arc::clone(&self.extraction_lease),
