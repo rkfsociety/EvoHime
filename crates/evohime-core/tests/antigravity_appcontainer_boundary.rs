@@ -13,16 +13,17 @@ use windows_sys::Win32::Foundation::{
     GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
-    DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT,
-    TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_W,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    GetNamedSecurityInfoW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, GetAppContainerFolderPath,
 };
 use windows_sys::Win32::Security::{
-    FreeSid, GetTokenInformation, TokenAppContainerSid, TokenIsAppContainer,
-    DACL_SECURITY_INFORMATION, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_QUERY,
+    FreeSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation,
+    TokenAppContainerSid, TokenIsAppContainer, TokenUser, ACE_HEADER, ACL,
+    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_CAPABILITIES,
+    SE_DACL_PROTECTED, SID_AND_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::{
@@ -43,8 +44,6 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
 const FILE_TRAVERSE: u32 = 0x0000_0020;
-const OBJECT_INHERIT_ACE: u32 = 0x01;
-const CONTAINER_INHERIT_ACE: u32 = 0x02;
 
 type FixtureResult<T> = Result<T, String>;
 
@@ -147,30 +146,165 @@ fn verify_token(token: HANDLE, expected_sid: &str) -> FixtureResult<()> {
     Ok(())
 }
 
-fn add_sid_ace(
-    path: &Path,
-    sid: PSID,
-    mode: i32,
-    rights: u32,
-    inheritance: u32,
-) -> FixtureResult<()> {
-    let path_w = wide(
+fn parent_user_sid() -> FixtureResult<String> {
+    let mut token = ptr::null_mut();
+    // SAFETY: query-only current primary token.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(api_error("OpenProcessToken(fixture owner)"));
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token as RawHandle) };
+    let mut needed = 0u32;
+    // SAFETY: documented variable-sized token query.
+    let first = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle() as _,
+            TokenUser,
+            ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    if first != 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
+        return Err(api_error("GetTokenInformation(TokenUser size probe)"));
+    }
+    if needed < size_of::<TOKEN_USER>() as u32 || needed > 4096 {
+        return Err("TokenUser returned an invalid buffer size".into());
+    }
+    let mut storage = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+    // SAFETY: aligned and sufficiently large storage for TOKEN_USER and SID.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle() as _,
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    } == 0
+    {
+        return Err(api_error("GetTokenInformation(TokenUser)"));
+    }
+    let user = unsafe { &*storage.as_ptr().cast::<TOKEN_USER>() };
+    if user.User.Sid.is_null() {
+        return Err("TokenUser returned a null SID".into());
+    }
+    sid_text(user.User.Sid)
+}
+
+struct LocalDescriptor(*mut std::ffi::c_void);
+
+impl Drop for LocalDescriptor {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: both descriptor APIs below allocate with LocalAlloc.
+            unsafe { LocalFree(self.0.cast()) };
+        }
+    }
+}
+
+fn protected_dacl(descriptor: &LocalDescriptor) -> FixtureResult<*mut ACL> {
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    // SAFETY: descriptor owns a valid Win32 security descriptor.
+    if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
+        return Err(api_error("GetSecurityDescriptorControl"));
+    }
+    if control & SE_DACL_PROTECTED == 0 {
+        return Err("synthetic DACL is not protected from inheritance".into());
+    }
+    let mut present = 0;
+    let mut defaulted = 0;
+    let mut acl = ptr::null_mut();
+    // SAFETY: returned ACL belongs to the live descriptor.
+    if unsafe {
+        GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted)
+    } == 0
+    {
+        return Err(api_error("GetSecurityDescriptorDacl"));
+    }
+    if present == 0 || acl.is_null() {
+        return Err("synthetic security descriptor has no non-null DACL".into());
+    }
+    Ok(acl)
+}
+
+fn acl_entries(acl: *mut ACL) -> FixtureResult<Vec<Vec<u8>>> {
+    // SAFETY: the ACL comes from a live, successfully parsed Win32 descriptor.
+    let count = unsafe { (*acl).AceCount };
+    let mut entries = Vec::new();
+    for index in 0..u32::from(count) {
+        let mut ace = ptr::null_mut();
+        // SAFETY: index is within the OS-provided ACL's ACE count.
+        if unsafe { GetAce(acl, index, &mut ace) } == 0 || ace.is_null() {
+            return Err(api_error("GetAce(synthetic DACL)"));
+        }
+        let bytes = unsafe { (*ace.cast::<ACE_HEADER>()).AceSize } as usize;
+        if bytes < size_of::<ACE_HEADER>() || bytes > 4096 {
+            return Err("synthetic ACE has an invalid size".into());
+        }
+        // SAFETY: GetAce returned a valid ACE with its complete size in the header.
+        entries.push(unsafe { std::slice::from_raw_parts(ace.cast::<u8>(), bytes) }.to_vec());
+    }
+    Ok(entries)
+}
+
+fn set_protected_dacl(path: &Path, sddl: &str) -> FixtureResult<()> {
+    let name = wide(
         path.to_str()
             .ok_or_else(|| "fixture path is not valid UTF-16".to_owned())?,
     );
-    let mut old_dacl = ptr::null_mut();
-    let mut descriptor = ptr::null_mut();
-    // SAFETY: query only the DACL of an object created by this fixture.
+    let text = wide(sddl);
+    let mut desired = LocalDescriptor(ptr::null_mut());
+    // SAFETY: SDDL consists solely of explicit fixture SID strings and rights.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            1,
+            &mut desired.0,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(api_error(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+        ));
+    }
+    if desired.0.is_null() {
+        return Err("SDDL conversion produced a null descriptor".into());
+    }
+    let desired_acl = protected_dacl(&desired)?;
+    // SAFETY: replace only the DACL of this exact newly created synthetic object.
+    // The protected flag prevents the profile's inherited ACL from being merged.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            desired_acl,
+            ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(format!(
+            "SetNamedSecurityInfoW failed with Win32 error {status}"
+        ));
+    }
+
+    let mut observed = LocalDescriptor(ptr::null_mut());
+    let mut readback_acl = ptr::null_mut();
+    // SAFETY: query the exact same synthetic object and own the returned descriptor.
     let status = unsafe {
         GetNamedSecurityInfoW(
-            path_w.as_ptr(),
+            name.as_ptr(),
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             ptr::null_mut(),
             ptr::null_mut(),
-            &mut old_dacl,
+            &mut readback_acl,
             ptr::null_mut(),
-            &mut descriptor,
+            &mut observed.0,
         )
     };
     if status != 0 {
@@ -178,49 +312,25 @@ fn add_sid_ace(
             "GetNamedSecurityInfoW failed with Win32 error {status}"
         ));
     }
-    let access = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: rights,
-        grfAccessMode: mode,
-        grfInheritance: inheritance,
-        Trustee: TRUSTEE_W {
-            pMultipleTrustee: ptr::null_mut(),
-            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-            TrusteeForm: TRUSTEE_IS_SID,
-            TrusteeType: TRUSTEE_IS_GROUP,
-            ptstrName: sid.cast(),
-        },
-    };
-    let mut new_dacl = ptr::null_mut();
-    // SAFETY: SID and old DACL are live; new ACL is allocated by the API.
-    let status = unsafe { SetEntriesInAclW(1, &access, old_dacl, &mut new_dacl) };
-    if status != 0 {
-        unsafe { LocalFree(descriptor.cast()) };
-        return Err(format!("SetEntriesInAclW failed with Win32 error {status}"));
+    if observed.0.is_null() {
+        return Err("DACL readback returned a null descriptor".into());
     }
-    if new_dacl.is_null() {
-        unsafe { LocalFree(descriptor.cast()) };
-        return Err("SetEntriesInAclW succeeded without returning a DACL".into());
+    let observed_acl = protected_dacl(&observed)?;
+    if observed_acl != readback_acl {
+        return Err("DACL readback pointers disagree".into());
     }
-    // SAFETY: this mutates only the exact synthetic file/directory DACL.
-    let status = unsafe {
-        SetNamedSecurityInfoW(
-            path_w.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            new_dacl,
-            ptr::null_mut(),
-        )
-    };
-    unsafe {
-        LocalFree(new_dacl.cast());
-        LocalFree(descriptor.cast());
+    let mut expected = acl_entries(desired_acl)?;
+    let mut actual = acl_entries(observed_acl)?;
+    // The deny precedes all allow entries in the requested SDDL. Verify it
+    // remains first, then compare every ACE (type, flags, mask, SID) exactly.
+    if expected.first().map(|ace| ace[0]) == Some(1) && actual.first().map(|ace| ace[0]) != Some(1)
+    {
+        return Err("synthetic access-denied ACE is not first".into());
     }
-    if status != 0 {
-        return Err(format!(
-            "SetNamedSecurityInfoW failed with Win32 error {status}"
-        ));
+    expected.sort();
+    actual.sort();
+    if expected != actual {
+        return Err("synthetic protected DACL readback differs from requested ACEs".into());
     }
     Ok(())
 }
@@ -368,26 +478,26 @@ impl AppContainerFixture {
         let sentinel = root.join("outside-scratch-sentinel.txt");
         std::fs::write(&sentinel, b"SYNTHETIC_SENTINEL_ONLY")
             .map_err(|e| format!("create synthetic sentinel failed: {e}"))?;
-        // The container can traverse this owned root to the specifically granted
-        // scratch, but cannot list it, create siblings, or open sibling files.
-        // SetEntriesInAcl merges rights for the same trustee. Apply the
-        // restrictive deny last, so it cannot be folded into a later grant.
-        add_sid_ace(&root, self.sid, GRANT_ACCESS, FILE_TRAVERSE, 0)?;
-        add_sid_ace(
+        let owner = parent_user_sid()?;
+        let container = sid_text(self.sid)?;
+        // Replace rather than merge ACLs on these three synthetic objects.
+        // The exact parent user retains maintenance rights; the AppContainer
+        // gets only traverse on root, full scratch, and no sentinel access.
+        let denied = FILE_ALL_ACCESS & !FILE_TRAVERSE;
+        set_protected_dacl(
             &root,
-            self.sid,
-            DENY_ACCESS,
-            FILE_ALL_ACCESS & !FILE_TRAVERSE,
-            0,
+            &format!(
+                "D:P(D;;0x{denied:x};;;{container})(A;;FA;;;{owner})(A;;0x{FILE_TRAVERSE:x};;;{container})"
+            ),
         )?;
-        add_sid_ace(
+        set_protected_dacl(
             &scratch,
-            self.sid,
-            GRANT_ACCESS,
-            FILE_ALL_ACCESS,
-            OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+            &format!("D:P(A;OICI;FA;;;{owner})(A;OICI;FA;;;{container})"),
         )?;
-        add_sid_ace(&sentinel, self.sid, DENY_ACCESS, FILE_ALL_ACCESS, 0)?;
+        set_protected_dacl(
+            &sentinel,
+            &format!("D:P(D;;FA;;;{container})(A;;FA;;;{owner})"),
+        )?;
         Ok((scratch, sentinel))
     }
 
