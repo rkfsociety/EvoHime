@@ -1,4 +1,5 @@
 name: Core CI validation
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 # CI implementation changes must exercise the same workflow without changing
 # a product version or overwriting a published module. Production releases
@@ -11,14 +12,20 @@ name: Core CI validation
 # unit tests and uploaded both caches with key 825d308f0acb.
 # Revalidate without changing dependency inputs to measure exact warm reuse.
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/core.yml'
-      - '.github/workflows/core-ci-validation.yml'
-      - 'scripts/core_ci.py'
-      - 'scripts/test_core_ci.py'
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
 
 jobs:
   validate:
@@ -30,3 +37,4 @@ jobs:
     uses: ./.github/workflows/core.yml
     with:
       validation_only: true
+      source_sha: ${{ inputs.source_sha || github.sha }}

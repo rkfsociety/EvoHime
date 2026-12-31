@@ -15,6 +15,10 @@ on:
       version_file:
         required: true
         type: string
+      source_sha:
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -25,6 +29,7 @@ env:
 
 jobs:
   test:
+    if: inputs.source_sha == github.sha
     name: ${{ inputs.module }} - tests
     runs-on: windows-latest
     steps:
@@ -56,6 +61,7 @@ jobs:
       - run: cargo test --locked -p ${{ inputs.package }}
 
   build:
+    if: inputs.source_sha == github.sha
     name: ${{ inputs.module }} - release build
     runs-on: windows-latest
     steps:
@@ -76,6 +82,7 @@ jobs:
           if-no-files-found: error
 
   lint:
+    if: inputs.source_sha == github.sha
     name: ${{ inputs.module }} - lint
     runs-on: windows-latest
     env:
@@ -96,7 +103,7 @@ jobs:
   publish:
     name: ${{ inputs.module }} - release
     needs: [test, build, lint]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.source_sha == github.sha
     runs-on: windows-latest
     permissions:
       contents: write
@@ -106,6 +113,12 @@ jobs:
         with:
           name: module-${{ inputs.module }}
           path: module-output
+      - name: Verify batch source is still main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+        run: ./scripts/assert-batch-source-sha.ps1 -ExpectedSha $env:EXPECTED_SHA
       - name: Publish module release
         shell: pwsh
         env:

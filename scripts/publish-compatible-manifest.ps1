@@ -289,6 +289,7 @@ try {
 } finally { Remove-Item -LiteralPath $previousDir -Recurse -Force }
 $compatibilityTitle = Get-EvoHimeReleaseTitle -Module 'compatibility' -Version $releaseVersion
 $aliasTitle = 'EvoHime · Совместимость компонентов · актуальный манифест'
+& (Join-Path $PSScriptRoot 'assert-batch-source-sha.ps1') -ExpectedSha $env:GITHUB_SHA
 & (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $env:GITHUB_REPOSITORY -Tag $versionedTag -TagPrefix 'compatibility-v' -Version ([version]::Parse($releaseVersion)) -Title $compatibilityTitle -NotesPath $notes -Assets @($output) -Commit $env:GITHUB_SHA
 $releaseExists = $true
 $null = Invoke-GhWithRetry -FailureMessage "Не удалось проверить release $tag." -AllowNotFound -Command {
@@ -297,6 +298,7 @@ $null = Invoke-GhWithRetry -FailureMessage "Не удалось проверит
 if ($LASTEXITCODE -ne 0) {
     $releaseExists = $false
 }
+& (Join-Path $PSScriptRoot 'assert-batch-source-sha.ps1') -ExpectedSha $env:GITHUB_SHA
 if (-not $releaseExists) {
     Invoke-GhWithRetry -FailureMessage 'Не удалось создать release совместимого комплекта.' -Command {
         gh release create $tag --repo $env:GITHUB_REPOSITORY --title $aliasTitle --notes-file $notes --latest=false
@@ -306,6 +308,7 @@ if (-not $releaseExists) {
         gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $aliasTitle --notes-file $notes --latest=false
     } | Out-Null
 }
+& (Join-Path $PSScriptRoot 'assert-batch-source-sha.ps1') -ExpectedSha $env:GITHUB_SHA
 Invoke-GhWithRetry -FailureMessage 'Не удалось опубликовать манифест совместимого комплекта.' -Command {
     gh release upload $tag --repo $env:GITHUB_REPOSITORY $output --clobber
 } | Out-Null

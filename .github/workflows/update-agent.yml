@@ -1,8 +1,22 @@
 name: updater module
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
   pull_request:
     paths:
       - 'crates/evohime-update-agent/**'
@@ -42,6 +56,7 @@ env:
 
 jobs:
   rust:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: updater — Rust tests and build
     runs-on: windows-latest
     steps:
@@ -65,6 +80,7 @@ jobs:
           if-no-files-found: error
 
   electron:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: updater — Electron checks and package
     runs-on: windows-latest
     steps:
@@ -101,6 +117,7 @@ jobs:
           if-no-files-found: error
 
   build:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: updater — assemble package
     needs: [rust, electron]
     runs-on: windows-latest
@@ -132,9 +149,9 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (inputs.source_sha == '' || inputs.source_sha == github.sha)) }}
     name: updater — release
     needs: build
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -144,6 +161,12 @@ jobs:
         with:
           name: module-updater
           path: updater-output
+      - name: Verify batch source is still main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
+        run: ./scripts/assert-batch-source-sha.ps1 -ExpectedSha $env:EXPECTED_SHA
       - name: Publish updater release
         shell: pwsh
         env:
@@ -153,7 +176,7 @@ jobs:
           ./scripts/module-release.ps1 -Module updater -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'updater-output\updater.zip') -Summary 'Самостоятельный модуль обновления: Rust worker с встроенной транзакцией и Electron-интерфейс EvoHimeUpdater.'
 
   performance:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch') }}
     needs: publish
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml

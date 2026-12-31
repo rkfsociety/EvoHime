@@ -1,8 +1,22 @@
 name: web installer
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
   pull_request:
     paths:
       - 'installer/EvoHime.iss'
@@ -26,6 +40,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: web installer — build and smoke
     runs-on: windows-latest
     timeout-minutes: 35
@@ -74,9 +89,9 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && github.ref == 'refs/heads/main' && (inputs.source_sha == '' || inputs.source_sha == github.sha)) }}
     name: web installer — release
     needs: build
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -86,6 +101,12 @@ jobs:
         with:
           name: evohime-web-installer
           path: installer-output
+      - name: Verify batch source is still main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
+        run: ./scripts/assert-batch-source-sha.ps1 -ExpectedSha $env:EXPECTED_SHA
       - name: Publish web installer release
         shell: pwsh
         env:
@@ -93,7 +114,7 @@ jobs:
         run: ./scripts/publish-installer-release.ps1 -SetupPath installer-output/EvoHime-Setup.exe -Version ((Get-Content -LiteralPath 'release-versions\installer.txt' -Raw).Trim()) -Commit $env:GITHUB_SHA
 
   performance:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch') }}
     needs: publish
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml

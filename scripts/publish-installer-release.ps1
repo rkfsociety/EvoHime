@@ -41,6 +41,7 @@ $description = @(
 )
 $description | Set-Content -LiteralPath $notes -Encoding utf8NoBOM
 $title = Get-EvoHimeReleaseTitle -Module 'installer' -Version $Version
+& (Join-Path $PSScriptRoot 'assert-batch-source-sha.ps1') -ExpectedSha $Commit
 & (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $repo -Tag "installer-v$Version" -TagPrefix 'installer-v' -Version ([version]::Parse($Version)) -Title $title -NotesPath $notes -Assets @($setup, $manifestPath) -Commit $Commit
 
 # The versioned release is canonical. Verify its public metadata before exposing it.

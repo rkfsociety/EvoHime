@@ -1,19 +1,27 @@
 name: Antigravity AppContainer boundary
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/antigravity-appcontainer-boundary.yml
-      - crates/evohime-core/Cargo.toml
-      - crates/evohime-core/tests/antigravity_appcontainer_boundary.rs
-
+  workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
 permissions:
   contents: read
 
 jobs:
   windows-appcontainer-boundary:
+    if: ${{ inputs.source_sha == '' || inputs.source_sha == github.sha }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

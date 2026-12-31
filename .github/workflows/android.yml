@@ -1,9 +1,25 @@
 name: Android APK
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 on:
-  push:
-    branches: [main]
-    paths: ['android/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/android.yml']
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
+      validation_only:
+        description: "Run the batch validation without publishing an Android release"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -11,6 +27,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     runs-on: ubuntu-latest
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
@@ -109,6 +126,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/evohime.jks"
 
   native-tests:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     runs-on: ubuntu-latest
     env:
       # Preserve actionable backtraces without full debug symbols in cached tests.
@@ -153,8 +171,8 @@ jobs:
           done
 
   publish:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main' && !inputs.validation_only && (inputs.source_sha == '' || inputs.source_sha == github.sha)) }}
     needs: [build, native-tests]
-    if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -167,6 +185,13 @@ jobs:
         with:
           name: EvoHime-Android
           path: .
+      - name: Verify batch source is still main
+        if: ${{ !inputs.validation_only }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
+        run: pwsh -NoProfile -File scripts/assert-batch-source-sha.ps1 -ExpectedSha "$EXPECTED_SHA"
       - name: Publish signed APK
         run: |
           set -euo pipefail

@@ -1,8 +1,22 @@
 name: tools-exec module
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
   pull_request:
     paths:
       - 'crates/evohime-tools-exec/**'
@@ -17,6 +31,7 @@ concurrency:
 
 jobs:
   module:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     uses: ./.github/workflows/module-native.yml
     permissions: { contents: write }
     with:
@@ -24,9 +39,10 @@ jobs:
       package: evohime-tools-exec
       artifact: evohime-tools-exec.exe
       version_file: release-versions/tools-exec.txt
+      source_sha: ${{ inputs.source_sha || github.sha }}
 
   performance:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch') }}
     needs: module
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml

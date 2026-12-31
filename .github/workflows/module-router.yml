@@ -1,8 +1,6 @@
 name: module router
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       modules:
@@ -60,6 +58,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           MANUAL_MODULES: ${{ inputs.modules }}
         run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Batch router must be dispatched from main.' }
           $modules = @('shell-host', 'ui-bundle', 'core', 'core-assets', 'supervisor', 'cli', 'analysis-worker', 'listener', 'listener-runtime', 'transaction', 'verifier', 'updater', 'hive', 'evals', 'media-voice', 'research', 'remote-a2a', 'ambient', 'computer-use', 'workflow-engine', 'rag-memory', 'tools-workspace', 'tools-exec', 'model-adapters', 'model-router')
           $manual = @($env:MANUAL_MODULES -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
           $manualSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -222,6 +221,7 @@ jobs:
     needs: changes
     outputs:
       children: ${{ toJSON(steps.route.outputs) }}
+      source_sha: ${{ github.sha }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -264,8 +264,14 @@ jobs:
             'model-router' = '${{ needs.changes.outputs.model-router }}'
             'installer' = '${{ needs.changes.outputs.installer }}'
           }
+          $selected['native-acceptance'] = 'true'
+          $selected['rustdoc'] = 'true'
+          $selected['core-validation'] = 'true'
+          $selected['appcontainer-boundary'] = 'true'
+          $selected['eval-gate'] = 'true'
+          $selected['android-validation'] = 'true'
           $workflowFiles = @{
-            'shell-host' = 'shell-host.yml'; 'ui-bundle' = 'ui-bundle.yml'; 'core' = 'core.yml'; 'core-assets' = 'core-assets.yml'; 'supervisor' = 'supervisor.yml'; 'cli' = 'cli.yml'; 'analysis-worker' = 'analysis-worker.yml'; 'listener' = 'listener-module.yml'; 'listener-runtime' = 'listener.yml'; 'transaction' = 'transaction.yml'; 'verifier' = 'verifier.yml'; 'updater' = 'update-agent.yml'; 'hive' = 'hive.yml'; 'evals' = 'evals.yml'; 'media-voice' = 'media-voice.yml'; 'research' = 'research.yml'; 'remote-a2a' = 'remote-a2a.yml'; 'ambient' = 'ambient.yml'; 'computer-use' = 'computer-use.yml'; 'workflow-engine' = 'workflow-engine.yml'; 'rag-memory' = 'rag-memory.yml'; 'tools-workspace' = 'tools-workspace.yml'; 'tools-exec' = 'tools-exec.yml'; 'model-adapters' = 'model-adapters.yml'; 'model-router' = 'model-router.yml'; 'installer' = 'installer.yml'
+            'shell-host' = 'shell-host.yml'; 'ui-bundle' = 'ui-bundle.yml'; 'core' = 'core.yml'; 'core-assets' = 'core-assets.yml'; 'supervisor' = 'supervisor.yml'; 'cli' = 'cli.yml'; 'analysis-worker' = 'analysis-worker.yml'; 'listener' = 'listener-module.yml'; 'listener-runtime' = 'listener.yml'; 'transaction' = 'transaction.yml'; 'verifier' = 'verifier.yml'; 'updater' = 'update-agent.yml'; 'hive' = 'hive.yml'; 'evals' = 'evals.yml'; 'media-voice' = 'media-voice.yml'; 'research' = 'research.yml'; 'remote-a2a' = 'remote-a2a.yml'; 'ambient' = 'ambient.yml'; 'computer-use' = 'computer-use.yml'; 'workflow-engine' = 'workflow-engine.yml'; 'rag-memory' = 'rag-memory.yml'; 'tools-workspace' = 'tools-workspace.yml'; 'tools-exec' = 'tools-exec.yml'; 'model-adapters' = 'model-adapters.yml'; 'model-router' = 'model-router.yml'; 'installer' = 'installer.yml'; 'native-acceptance' = 'windows.yml'; 'rustdoc' = 'rustdoc.yml'; 'core-validation' = 'core-ci-validation.yml'; 'appcontainer-boundary' = 'antigravity-appcontainer-boundary.yml'; 'eval-gate' = 'eval-gate.yml'; 'android-validation' = 'android.yml'
           }
           function Invoke-GhRetry {
             param(
@@ -304,6 +310,7 @@ jobs:
                 $_.event -eq 'workflow_dispatch' -and
                 $_.head_branch -eq $env:REF -and
                 $_.head_sha -eq $env:SHA -and
+                $_.display_title -eq "batch-router-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -and
                 [int64]$_.id -gt $baselineRunId
               } | Sort-Object created_at -Descending)
               if ($runs.Count -gt 0) {
@@ -312,6 +319,7 @@ jobs:
                   Module = $item.Module
                   Workflow = $item.Workflow
                   RunId = [int64]$runs[0].id
+                  RunAttempt = [int]$runs[0].run_attempt
                 }
               }
               Start-Sleep -Seconds 5
@@ -319,17 +327,72 @@ jobs:
             throw "Не удалось определить запуск workflow модуля $($item.Module) после dispatch."
           }
 
+          # Complete the full non-release acceptance batch before allowing any
+          # module release workflow to publish a versioned artifact.
+          $batchGates = @('native-acceptance', 'rustdoc', 'core-validation', 'appcontainer-boundary', 'eval-gate', 'android-validation')
+          $requiredGateJobs = @{
+            'native-acceptance' = @('Документация', 'Rust — тесты и security-гейты', 'Electron — E2E и пакет', 'Сборка — native package и smoke')
+            'rustdoc' = @('Workspace rustdoc and doc-tests')
+            'core-validation' = @('validate / Core — Linux headless CLI runtime', 'validate / Core — unit test build', 'validate / Core — unit tests (heavy)', 'validate / Core — unit tests (rest)', 'validate / Core — integration tests', 'validate / Core — support library tests', 'validate / Core — lint', 'validate / Core — release build')
+            'appcontainer-boundary' = @('windows-appcontainer-boundary')
+            'eval-gate' = @('Redacted trace and benchmark reports')
+            'android-validation' = @('build', 'native-tests')
+          }
+          $gatePending = [System.Collections.Generic.List[object]]::new()
+          foreach ($module in $batchGates) {
+            $workflow = $workflowFiles[$module]
+            $item = [PSCustomObject]@{ Module = $module; Workflow = $workflow }
+            $baselineRunId = Get-LatestWorkflowRunId $item
+            Invoke-GhRetry -ErrorMessage "Не удалось запустить batch gate $module." -Command {
+              if ($module -eq 'android-validation') {
+                gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF --field source_sha=$env:SHA --field validation_only=true --field batch_run_id=$env:GITHUB_RUN_ID --field batch_run_attempt=$env:GITHUB_RUN_ATTEMPT
+              } else {
+                gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF --field source_sha=$env:SHA --field batch_run_id=$env:GITHUB_RUN_ID --field batch_run_attempt=$env:GITHUB_RUN_ATTEMPT
+              }
+            } | Out-Null
+            [void]$gatePending.Add([PSCustomObject]@{ Item = $item; BaselineRunId = $baselineRunId })
+          }
+          $gateRuns = [System.Collections.Generic.List[object]]::new()
+          foreach ($entry in $gatePending) { [void]$gateRuns.Add((Resolve-DispatchedRun $entry.Item $entry.BaselineRunId)) }
+          $gateFailures = [System.Collections.Generic.List[string]]::new()
+          foreach ($run in $gateRuns) {
+            do {
+              $stateJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать состояние batch gate $($run.Module), run $($run.RunId)." -Command {
+                gh run view $run.RunId --repo $env:REPOSITORY --json status,conclusion
+              }
+              $state = $stateJson | ConvertFrom-Json
+              if ($state.status -ne 'completed') { Start-Sleep -Seconds 15 }
+            } while ($state.status -ne 'completed')
+            $jobsJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать jobs batch gate $($run.Module), run $($run.RunId)." -Command {
+              gh api "repos/$env:REPOSITORY/actions/runs/$($run.RunId)/attempts/$($run.RunAttempt)/jobs?per_page=100"
+            }
+            $jobs = $jobsJson | ConvertFrom-Json
+            $successfulJobs = @($jobs.jobs | Where-Object { $_.status -eq 'completed' -and $_.conclusion -eq 'success' })
+            $missingRequired = @($requiredGateJobs[$run.Module] | Where-Object { $requiredName = $_; @($successfulJobs | Where-Object { $_.name -ceq $requiredName }).Count -ne 1 })
+            if ($state.conclusion -ne 'success' -or [int]$jobs.total_count -lt 1 -or $successfulJobs.Count -lt 1 -or $missingRequired.Count -gt 0) {
+              [void]$gateFailures.Add("Batch gate $($run.Module), run $($run.RunId), conclusion=$($state.conclusion), jobs=$($jobs.total_count), successful=$($successfulJobs.Count), missing-required=$($missingRequired -join ',').")
+            }
+            $run | Add-Member -NotePropertyName RequiredJobs -NotePropertyValue @($requiredGateJobs[$run.Module]) -Force
+          }
+          if ($gateFailures.Count -gt 0) {
+            throw "Обязательные batch gates не пройдены; модульные релизы и compatibility manifest не запускаются:`n$($gateFailures -join "`n")"
+          }
+
           $pending = [System.Collections.Generic.List[object]]::new()
-          # Queue critical-path modules first; preserve selection for all others.
+          # Only after all acceptance gates pass, dispatch versioned module releases.
           $priority = @('verifier', 'core', 'updater')
-          $dispatchOrder = @($priority | Where-Object { $selected.ContainsKey($_) }) + @($selected.Keys | Where-Object { $_ -notin $priority })
+          $dispatchOrder = @($priority | Where-Object { $selected.ContainsKey($_) }) + @($selected.Keys | Where-Object { $_ -notin $priority -and $_ -notin $batchGates })
           foreach ($module in $dispatchOrder) {
             if ($module -eq 'installer' -or $selected[$module] -ne 'true') { continue }
             $workflow = $workflowFiles[$module]
             $item = [PSCustomObject]@{ Module = $module; Workflow = $workflow }
             $baselineRunId = Get-LatestWorkflowRunId $item
             Invoke-GhRetry -ErrorMessage "Не удалось запустить workflow модуля $module." -Command {
-              gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
+              if ($module -eq 'android-validation') {
+                gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF --field source_sha=$env:SHA --field validation_only=true --field batch_run_id=$env:GITHUB_RUN_ID --field batch_run_attempt=$env:GITHUB_RUN_ATTEMPT
+              } else {
+                gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF --field source_sha=$env:SHA --field batch_run_id=$env:GITHUB_RUN_ID --field batch_run_attempt=$env:GITHUB_RUN_ATTEMPT
+              }
             } | Out-Null
             Write-Host "Запущен отдельный workflow: $module"
             [void]$pending.Add([PSCustomObject]@{ Item = $item; BaselineRunId = $baselineRunId })
@@ -351,12 +414,18 @@ jobs:
               $state = $stateJson | ConvertFrom-Json
               if ($state.status -ne 'completed') { Start-Sleep -Seconds 15 }
             } while ($state.status -ne 'completed')
-            if ($state.conclusion -ne 'success') {
-              $failure = "Workflow модуля $($run.Module), run $($run.RunId), завершился: $($state.conclusion)."
+            $jobsJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать jobs workflow $($run.Module), run $($run.RunId)." -Command {
+              gh api "repos/$env:REPOSITORY/actions/runs/$($run.RunId)/attempts/$($run.RunAttempt)/jobs?per_page=100"
+            }
+            $jobs = $jobsJson | ConvertFrom-Json
+            $successfulJobs = @($jobs.jobs | Where-Object { $_.status -eq 'completed' -and $_.conclusion -eq 'success' })
+            if ($state.conclusion -ne 'success' -or [int]$jobs.total_count -lt 1 -or $successfulJobs.Count -lt 1) {
+              $failure = "Workflow модуля $($run.Module), run $($run.RunId), conclusion=$($state.conclusion), jobs=$($jobs.total_count), successful=$($successfulJobs.Count)."
               Write-Error $failure -ErrorAction Continue
               [void]$workflowFailures.Add($failure)
               continue
             }
+            $run | Add-Member -NotePropertyName RequiredJobs -NotePropertyValue @($successfulJobs | ForEach-Object { $_.name }) -Force
             Write-Host "Workflow модуля $($run.Module) завершён успешно."
           }
 
@@ -364,53 +433,93 @@ jobs:
             throw "Ошибки дочерних workflow до публикации совместимого комплекта; предыдущий комплект сохранён:`n$($workflowFailures -join "`n")"
           }
 
-          $manifestItem = [PSCustomObject]@{ Module = 'compatible-manifest'; Workflow = 'compatible-manifest.yml' }
-          $manifestBaselineRunId = Get-LatestWorkflowRunId $manifestItem
-          Invoke-GhRetry -ErrorMessage 'Не удалось запустить публикацию compatibility-манифеста.' -Command {
-            gh workflow run compatible-manifest.yml --repo $env:REPOSITORY --ref $env:REF
-          } | Out-Null
-          Write-Host 'Запущена финальная публикация compatibility-манифеста после проверки всех модулей.'
-          $manifestRun = Resolve-DispatchedRun $manifestItem $manifestBaselineRunId
+          $receipt = [PSCustomObject]@{
+            schema = 'evohime.batch-receipt.v1'
+            router_run_id = [string]$env:GITHUB_RUN_ID
+            router_run_attempt = [int]$env:GITHUB_RUN_ATTEMPT
+            source_sha = $env:SHA
+            ref = $env:REF
+            gate_runs = @($gateRuns | ForEach-Object { [PSCustomObject]@{ module = $_.Module; workflow = $_.Workflow; run_id = [string]$_.RunId; run_attempt = [int]$_.RunAttempt; required_jobs = @($_.RequiredJobs) } })
+            module_runs = @($runs | ForEach-Object { [PSCustomObject]@{ module = $_.Module; workflow = $_.Workflow; run_id = [string]$_.RunId; run_attempt = [int]$_.RunAttempt; required_jobs = @($_.RequiredJobs) } })
+          }
+          $receiptPath = Join-Path $env:RUNNER_TEMP 'evohime-batch-receipt.json'
+          $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $receiptPath -Encoding utf8
+          Write-Host "All required workflows passed. Receipt prepared for SHA $env:SHA."
+      - name: Upload verified batch receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: evohime-batch-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evohime-batch-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+  finalize:
+    name: Publish verified compatible manifest
+    needs: [changes, dispatch]
+    if: ${{ !cancelled() && needs.dispatch.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch and await manifest publication for this exact receipt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ needs.dispatch.outputs.source_sha }}
+          INSTALLER_SELECTED: ${{ needs.changes.outputs.installer }}
+          ROUTER_RUN_ID: ${{ github.run_id }}
+          ROUTER_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $beforeJson = gh api "repos/$env:REPOSITORY/actions/workflows/compatible-manifest.yml/runs?per_page=1"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read existing manifest runs.' }
+          $before = (@(($beforeJson | ConvertFrom-Json).workflow_runs) | Select-Object -First 1)
+          $baseline = if ($null -eq $before) { [int64]0 } else { [int64]$before.id }
+          gh workflow run compatible-manifest.yml --repo $env:REPOSITORY --ref main --field source_sha=$env:SHA --field router_run_id=$env:ROUTER_RUN_ID --field router_run_attempt=$env:ROUTER_RUN_ATTEMPT
+          if ($LASTEXITCODE -ne 0) { throw 'Could not dispatch compatible manifest with exact router receipt.' }
+          $run = $null
+          for ($i = 0; $i -lt 30 -and $null -eq $run; $i++) {
+            $runsJson = gh api "repos/$env:REPOSITORY/actions/workflows/compatible-manifest.yml/runs?per_page=10"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve compatible manifest run.' }
+            $run = @((($runsJson | ConvertFrom-Json).workflow_runs) | Where-Object { $_.event -eq 'workflow_dispatch' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $env:SHA -and [int64]$_.id -gt $baseline -and $_.display_title -ceq "compatible-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT" } | Sort-Object created_at -Descending | Select-Object -First 1)
+            if ($run.Count -eq 0) { $run = $null; Start-Sleep -Seconds 5 }
+          }
+          if ($null -eq $run) { throw 'Manifest run for this exact router receipt was not created.' }
           do {
-            $stateJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать состояние compatibility workflow, run $($manifestRun.RunId)." -Command {
-              gh run view $manifestRun.RunId --repo $env:REPOSITORY --json status,conclusion
-            }
+            $stateJson = gh run view $run.id --repo $env:REPOSITORY --json status,conclusion
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read manifest run state.' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'completed') { Start-Sleep -Seconds 15 }
           } while ($state.status -ne 'completed')
-          if ($state.conclusion -ne 'success') { throw "Compatibility workflow, run $($manifestRun.RunId), завершился: $($state.conclusion)." }
-          Write-Host 'Совместимый комплект опубликован из точных версий текущих release inputs.'
-          # Web installer скачивает опубликованный self-contained updater module.
-          # Сначала публикуем весь совместимый комплект, затем installer:
-          # новый worker проверяется на реальном опубликованном наборе в smoke.
-          if ($selected['installer'] -eq 'true' -and $workflowFailures.Count -eq 0) {
-            $workflow = $workflowFiles['installer']
-            $installerItem = [PSCustomObject]@{ Module = 'installer'; Workflow = $workflow }
-            $installerBaselineRunId = Get-LatestWorkflowRunId $installerItem
-            Invoke-GhRetry -ErrorMessage 'Не удалось запустить web installer workflow.' -Command {
-              gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
-            } | Out-Null
-            $installerRun = Resolve-DispatchedRun $installerItem $installerBaselineRunId
-            do {
-              $stateJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать состояние workflow installer, run $($installerRun.RunId)." -Command {
-                gh run view $installerRun.RunId --repo $env:REPOSITORY --json status,conclusion
-              }
-              $state = $stateJson | ConvertFrom-Json
-              if ($state.status -ne 'completed') { Start-Sleep -Seconds 15 }
-            } while ($state.status -ne 'completed')
-            if ($state.conclusion -ne 'success') {
-              $failure = "Workflow web installer, run $($installerRun.RunId), завершился: $($state.conclusion)."
-              Write-Error $failure -ErrorAction Continue
-              [void]$workflowFailures.Add($failure)
-            } else {
-              Write-Host 'Web installer workflow завершён успешно.'
+          if ($state.conclusion -ne 'success') { throw "Compatibility manifest failed: $($state.conclusion). Existing compatibility pointer remains active." }
+          $publishJobsJson = gh api "repos/$env:REPOSITORY/actions/runs/$($run.id)/jobs?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify manifest publication job.' }
+          $publishJobs = $publishJobsJson | ConvertFrom-Json
+          $published = @($publishJobs.jobs | Where-Object { $_.name -ceq 'Publish compatible set manifest' -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' })
+          if ($published.Count -ne 1) { throw 'Compatible publication job did not succeed.' }
+          if ($env:INSTALLER_SELECTED -eq 'true') {
+            $installerBeforeJson = gh api "repos/$env:REPOSITORY/actions/workflows/installer.yml/runs?per_page=1"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read existing installer runs.' }
+            $installerBefore = (@(($installerBeforeJson | ConvertFrom-Json).workflow_runs) | Select-Object -First 1)
+            $installerBaseline = if ($null -eq $installerBefore) { [int64]0 } else { [int64]$installerBefore.id }
+            gh workflow run installer.yml --repo $env:REPOSITORY --ref main --field source_sha=$env:SHA --field batch_run_id=$env:ROUTER_RUN_ID --field batch_run_attempt=$env:ROUTER_RUN_ATTEMPT
+            if ($LASTEXITCODE -ne 0) { throw 'Could not dispatch selected installer release.' }
+            $installerRun = $null
+            for ($i = 0; $i -lt 30 -and $null -eq $installerRun; $i++) {
+              $installerRunsJson = gh api "repos/$env:REPOSITORY/actions/workflows/installer.yml/runs?per_page=10"
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve installer run.' }
+              $installerRun = @((($installerRunsJson | ConvertFrom-Json).workflow_runs) | Where-Object { $_.event -eq 'workflow_dispatch' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $env:SHA -and $_.display_title -eq "batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT" -and [int64]$_.id -gt $installerBaseline } | Sort-Object created_at -Descending | Select-Object -First 1)
+              if ($installerRun.Count -eq 0) { $installerRun = $null; Start-Sleep -Seconds 5 }
             }
-          } elseif ($selected['installer'] -eq 'true') {
-            Write-Warning 'Installer workflow пропущен: один или несколько модульных workflow завершились ошибкой.'
-          }
-
-          if ($workflowFailures.Count -gt 0) {
-            throw "Ошибки дочерних workflow после публикации актуального совместимого комплекта:`n$($workflowFailures -join "`n")"
+            if ($null -eq $installerRun) { throw 'Installer run for this exact batch was not created.' }
+            do {
+              $installerStateJson = gh run view $installerRun.id --repo $env:REPOSITORY --json status,conclusion
+              if ($LASTEXITCODE -ne 0) { throw 'Cannot read installer run state.' }
+              $installerState = $installerStateJson | ConvertFrom-Json
+              if ($installerState.status -ne 'completed') { Start-Sleep -Seconds 15 }
+            } while ($installerState.status -ne 'completed')
+            if ($installerState.conclusion -ne 'success') { throw "Selected installer release failed: $($installerState.conclusion)." }
           }
 
   performance:

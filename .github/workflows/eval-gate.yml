@@ -1,24 +1,7 @@
 name: execution trace evaluation gates
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'crates/evohime-eval/**'
-      - 'crates/evohime-core/src/tool_simulation_runtime/scenario/**'
-      - 'crates/evohime-core/src/tool_simulation_runtime/scenario.rs'
-      - 'crates/evohime-workflow/src/agent_benchmark_matrix.rs'
-      - 'crates/evohime-core/src/agent_benchmark_matrix.rs'
-      - 'crates/evohime-core/src/receipt_trace.rs'
-      - 'crates/evohime-core/src/workflow_trace.rs'
-      - 'crates/evohime-local-storage/src/execution_ledger.rs'
-      - 'crates/evohime-local-storage/src/ledger_store.rs'
-      - 'crates/evohime-service-contract/src/execution_trace_evaluation.rs'
-      - 'tests/evals/**'
-      - 'scripts/eval-gate.tests.ps1'
-      - 'scripts/security-eval-gate.tests.ps1'
-      - 'scripts/benchmark-matrix.tests.ps1'
-      - '.github/workflows/eval-gate.yml'
   pull_request:
     paths:
       - 'crates/evohime-eval/**'
@@ -37,16 +20,30 @@ on:
       - 'scripts/benchmark-matrix.tests.ps1'
       - '.github/workflows/eval-gate.yml'
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: eval-gate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   evaluation:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Redacted trace and benchmark reports
     runs-on: windows-latest
     timeout-minutes: 45

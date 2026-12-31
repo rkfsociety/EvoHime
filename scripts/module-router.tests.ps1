@@ -2,6 +2,7 @@
 $root = Split-Path -Parent $PSScriptRoot
 $router = Get-Content -LiteralPath (Join-Path $root '.github\workflows\module-router.yml') -Raw
 if ($router -notmatch 'name: module router') { throw 'Central module router is missing.' }
+if ($router -notmatch '(?m)^on:\s*\r?\n  workflow_dispatch:' -or $router -match '(?m)^  (push|workflow_run):') { throw 'Router must be manual-dispatch only.' }
 if ($router -match '(?m)^\s+uses:\s+\.\/\.github/workflows/') { throw 'Router still nests module workflows instead of dispatching separate runs.' }
 if ($router -notmatch 'gh workflow run') { throw 'Router does not dispatch independent module workflow runs.' }
 if ($router -match 'git diff|git log|github\.event\.before|MANUAL_BASE|base:') { throw 'Router still uses commit/path diff as the production release criterion.' }
@@ -55,7 +56,7 @@ if ($uiBuild -notmatch 'shard: \[1, 2\]' -or -not $uiBuild.Contains('npm test --
 if ((Get-WorkflowJob $uiWorkflow 'publish') -notmatch '(?m)^    needs: build\s*$') {
     throw 'UI publication must wait for the complete build matrix.'
 }
-if ($uiWorkflow -notmatch '(?ms)workflow_dispatch:\s+inputs:\s+validation_only:.*?type: boolean\s+required: false\s+default: false' -or
+if ($uiWorkflow -notmatch '(?ms)workflow_dispatch:\s+inputs:\s+.*?\n      validation_only:.*?type: boolean\s+required: false\s+default: false' -or
     -not (Get-WorkflowJob $uiWorkflow 'publish').Contains("!(github.event_name == 'workflow_dispatch' && inputs.validation_only)")) {
     throw 'UI validation-only dispatch must preserve the default release path and explicitly skip publication.'
 }
@@ -148,6 +149,7 @@ if ($validation -notmatch 'uses: \.\/\.github/workflows/core\.yml' -or $validati
     (Get-WorkflowJob $coreWorkflow 'publish') -notmatch 'inputs\.validation_only != true') {
     throw 'Core CI validation must reuse the module workflow and never publish a module.'
 }
+if ($coreWorkflow -notmatch '(?ms)workflow_call:\s+inputs:\s+source_sha:.*?type: string' -or $validation -notmatch 'source_sha: \$\{\{ inputs\.source_sha \|\| github\.sha \}\}') { throw 'Core reusable workflow must declare and receive source_sha.' }
 
 Assert-CoreTestPair 'Core integration test build' 'Core integration tests' "--bins --test '*' --examples" "--bins --test '*'"
 foreach ($step in @('Core integration test build', 'Core integration tests')) {
@@ -178,6 +180,10 @@ $nativeWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\w
 if ($nativeWorkflow -notmatch 'actions/download-artifact@v8' -or $nativeWorkflow -notmatch 'build-windows-native\.ps1 -SkipBuild') { throw 'Native workflow still rebuilds instead of consuming checked artifacts.' }
 $installer = Get-Content -LiteralPath (Join-Path $root '.github\workflows\installer.yml') -Raw
 if ($installer -match '(?m)^\s{2}push:') { throw 'web installer workflow still has a direct push trigger.' }
+foreach ($separate in @('android.yml','pages.yml')) {
+    $separateWorkflow = Get-Content -LiteralPath (Join-Path $root ".github\workflows\$separate") -Raw
+    if ($separateWorkflow -notmatch '(?m)^\s{2}workflow_dispatch:') { throw "$separate lost its deliberate manual publication path." }
+}
 if ($installer -notmatch '(?m)^\s{2}workflow_call:\s*$') { throw 'web installer workflow is not reusable.' }
 if ($installer -notmatch "github\.event_name == 'workflow_dispatch'") { throw 'web installer publish job is not enabled for routed runs.' }
 if ($installer -notmatch "github\.event_name == 'workflow_call'") { throw 'web installer publish job is not enabled for reusable runs.' }
@@ -202,13 +208,16 @@ $dispatchLoop = $dispatchBlock.IndexOf('foreach ($module in $dispatchOrder)', [S
 if ($runIdFunction -lt 0 -or $dispatchLoop -lt $runIdFunction) { throw 'Router declares workflow lookup functions after dispatch begins.' }
 if ($dispatchBlock -notmatch 'gh run view') { throw 'Router does not wait for dispatched module workflows.' }
 if ($dispatchBlock -notmatch 'conclusion -ne .success') { throw 'Router does not fail when a dispatched module workflow fails.' }
-if ($dispatchBlock -notmatch 'gh workflow run compatible-manifest\.yml') { throw 'Router does not publish the compatibility manifest after module workflows.' }
-$manifestDispatch = $dispatchBlock.IndexOf('gh workflow run compatible-manifest.yml', [StringComparison]::Ordinal)
-$moduleFailure = $dispatchBlock.IndexOf('Ошибки дочерних workflow до публикации совместимого комплекта', [StringComparison]::Ordinal)
-if ($manifestDispatch -lt 0 -or $moduleFailure -lt 0 -or $moduleFailure -gt $manifestDispatch) { throw 'Router must preserve the previous compatible set when a module workflow fails.' }
-if ($dispatchBlock -notmatch 'workflowFailures = \[System\.Collections\.Generic\.List\[string\]\]::new\(\)') { throw 'Router does not retain child workflow failures before deciding whether to publish a compatible set.' }
-if ($dispatchBlock -notmatch 'Resolve-DispatchedRun \$manifestItem \$manifestBaselineRunId') { throw 'Router does not wait for the compatibility manifest workflow.' }
-if ($dispatchBlock -notmatch 'workflowFailures\.Count -eq 0') { throw 'Router may publish the installer after a module workflow failure.' }
+$dispatchOnly = Get-WorkflowJob $router 'dispatch'
+$finalizeBlock = (Get-WorkflowJob $router 'finalize')
+if ($dispatchOnly -match 'gh workflow run compatible-manifest\.yml' -or $finalizeBlock -notmatch 'gh workflow run compatible-manifest\.yml') { throw 'Manifest must run only after router receipt upload.' }
+if ($dispatchOnly -notmatch 'evohime\.batch-receipt\.v1' -or $dispatchBlock -notmatch 'gate_runs' -or $dispatchBlock -notmatch 'required_jobs') { throw 'Router does not create a receipt with exact gate and successful job evidence.' }
+if ($dispatchOnly -notmatch 'successfulJobs\.Count -lt 1' -or $dispatchBlock -notmatch 'jobs\.total_count -lt 1') { throw 'Router can accept a skipped or all-skipped child run.' }
+if ($dispatchOnly -notmatch 'display_title -eq "batch-router-\$env:GITHUB_RUN_ID-\$env:GITHUB_RUN_ATTEMPT"') { throw 'Router does not distinguish child runs from simultaneous batch launches.' }
+if ($dispatchOnly -notmatch 'batch_run_id=\$env:GITHUB_RUN_ID' -or $dispatchBlock -notmatch 'batch_run_attempt=\$env:GITHUB_RUN_ATTEMPT') { throw 'Router does not pass its exact run identity to child workflows.' }
+if ($router -notmatch 'actions/upload-artifact@v7' -or $router -notmatch 'evohime-batch-receipt-\$\{\{ github\.run_attempt \}\}') { throw 'Router does not persist the receipt artifact before finalization.' }
+if ($finalizeBlock -notmatch 'needs: \[changes, dispatch\]' -or $finalizeBlock -notmatch 'state\.conclusion -ne .success') { throw 'Manifest finalization is not downstream of successful dispatch and manifest completion.' }
+if ($dispatchOnly -notmatch 'Ошибки дочерних workflow до публикации совместимого комплекта') { throw 'Router does not preserve the previous compatible set on failed children.' }
 foreach ($module in $manifestModules) {
     if ($dispatchBlock -notmatch [regex]::Escape("'$module'")) { throw "Dispatch map is missing: $module" }
 }

@@ -147,6 +147,7 @@ $notesText | Set-Content -LiteralPath $generatedNotesPath -Encoding utf8NoBOM -N
 $commit = $env:GITHUB_SHA
 if (-not $commit) { throw 'GITHUB_SHA is required.' }
 $title = Get-EvoHimeReleaseTitle -Module $Module -Version $Version
+& (Join-Path $PSScriptRoot 'assert-batch-source-sha.ps1') -ExpectedSha $commit
 & (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $repo -Tag $tag -TagPrefix "module-$Module-v" -Version ([version]::Parse($Version)) -Title $title -NotesPath $generatedNotesPath -Assets @($artifactPath, $manifestPath) -Commit $commit
 # Previous module releases remain available until the compatible manifest is published.
 ./scripts/mark-installer-release-latest.ps1 -Repository $repo

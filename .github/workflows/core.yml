@@ -1,17 +1,33 @@
 name: core module
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:
     inputs:
+      source_sha:
+        type: string
+        required: false
       validation_only:
         type: boolean
         default: false
   workflow_dispatch:
     inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
       validation_only:
         description: 'Validate and measure CI without publishing a module'
         type: boolean
         default: false
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
   pull_request:
     paths:
       - 'crates/evohime-core/**'
@@ -57,6 +73,7 @@ env:
 
 jobs:
   linux-cli-runtime:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Core — Linux headless CLI runtime
     runs-on: ubuntu-latest
     steps:
@@ -101,6 +118,7 @@ jobs:
           test "$(stat -c '%a' "$XDG_RUNTIME_DIR/evohime/session.json")" = 600
 
   core-unit-build:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Core — unit test build
     runs-on: windows-latest
     timeout-minutes: 30
@@ -162,6 +180,7 @@ jobs:
         run: python scripts/core_ci.py clean --profile debug
 
   core-unit:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Core — unit tests (${{ matrix.shard }})
     needs: core-unit-build
     runs-on: windows-latest
@@ -187,6 +206,7 @@ jobs:
         run: python scripts/core_ci.py run --shard ${{ matrix.shard }}
 
   core-integration:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Core — integration tests
     runs-on: windows-latest
     timeout-minutes: 40
@@ -214,6 +234,7 @@ jobs:
         run: cargo test --locked --bins --test '*' --no-fail-fast -p evohime-core -- --show-output
 
   core-support:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Core — support library tests
     runs-on: windows-latest
     timeout-minutes: 40
@@ -258,6 +279,7 @@ jobs:
           -p evohime-listener-contract
 
   core-lint:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Core — lint
     runs-on: windows-latest
     timeout-minutes: 30
@@ -278,10 +300,10 @@ jobs:
         run: cargo clippy --locked -p evohime-core --all-targets -- -D warnings
 
   release:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (github.event_name != 'pull_request') }}
     name: Core — release build
     # The release binary is only consumed by the publish job, so pull requests
     # do not pay for a separate release-profile build of the whole graph.
-    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -351,9 +373,9 @@ jobs:
         run: python scripts/core_ci.py clean --profile release
 
   publish:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (inputs.validation_only != true && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (inputs.source_sha == '' || inputs.source_sha == github.sha)) }}
     name: Core — stable module release
     needs: [core-unit-build, core-unit, core-integration, core-support, core-lint, release, linux-cli-runtime]
-    if: inputs.validation_only != true && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -363,6 +385,12 @@ jobs:
         with:
           name: evohime-core-module
           path: core-output
+      - name: Verify batch source is still main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
+        run: ./scripts/assert-batch-source-sha.ps1 -ExpectedSha $env:EXPECTED_SHA
       - name: Publish Core artifact to module release
         shell: pwsh
         env:
@@ -372,7 +400,7 @@ jobs:
           ./scripts/module-release.ps1 -Module core -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'core-output\evohime-core.exe')
 
   performance:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && (github.event_name == 'workflow_dispatch' || inputs.validation_only == true)) }}
     needs: [core-unit-build, core-unit, core-integration, core-support, core-lint, release, linux-cli-runtime, publish]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || inputs.validation_only == true) }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml

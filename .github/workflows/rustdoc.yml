@@ -1,4 +1,5 @@
 name: Rust documentation
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   pull_request:
@@ -9,23 +10,27 @@ on:
       - 'crates/**/README.md'
       - 'docs/**'
       - '.github/workflows/rustdoc.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'crates/**/*.rs'
-      - 'crates/**/README.md'
-      - 'docs/**'
-      - '.github/workflows/rustdoc.yml'
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: rustdoc-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_INCREMENTAL: '0'
@@ -33,6 +38,7 @@ env:
 
 jobs:
   docs:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Workspace rustdoc and doc-tests
     runs-on: windows-latest
     timeout-minutes: 30

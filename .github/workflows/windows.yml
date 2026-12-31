@@ -1,20 +1,24 @@
 name: native package acceptance
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
-# Полный native package acceptance запускается только вручную. PR и push
-# без повышения версии проверяют затронутый граф без публикации релизов.
+# Полный native package acceptance запускается вручную или из PR; публикация
+# модулей выполняется отдельным release router workflow.
 on:
   pull_request:
-  push:
-    branches: [main]
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'desktop/evohime-electron/**'
-      - 'scripts/**'
-      - '.github/workflows/**'
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -27,7 +31,7 @@ concurrency:
   # Previous groups were held by runner-lost zombie runs. Version the group so
   # a recovery push cannot remain pending behind a stale reservation.
   group: evohime-installer-v3-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   # Что именно затронул коммит.
@@ -35,6 +39,7 @@ jobs:
   # На PR и push без release version bump jobs включаются по затронутым путям.
   # Публикацией на push по-прежнему управляет только module-router.yml.
   changes:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Изменения
     runs-on: windows-latest
     timeout-minutes: 10
@@ -144,9 +149,9 @@ jobs:
           "rust_manifests=$manifestJson" >> $env:GITHUB_OUTPUT
 
   documentation:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (needs.changes.outputs.docs == 'true') }}
     name: Документация
     needs: changes
-    if: needs.changes.outputs.docs == 'true'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -157,13 +162,9 @@ jobs:
 
   # На PR и source-only push проверяется изменённый Rust-граф.
   rust-targeted:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (always() && needs.changes.result == 'success' && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true') && needs.changes.outputs.rust == 'true') }}
     name: Rust — изменённые компоненты
     needs: changes
-    if: >-
-      always()
-      && needs.changes.result == 'success'
-      && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true')
-      && needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -203,13 +204,9 @@ jobs:
           }
 
   rust-unix-security:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (always() && needs.changes.result == 'success' && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true') && needs.changes.outputs.rust == 'true') }}
     name: Rust — Unix security regressions
     needs: changes
-    if: >-
-      always()
-      && needs.changes.result == 'success'
-      && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true')
-      && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -237,9 +234,9 @@ jobs:
           done
 
   automation-gate-validation:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (needs.changes.result == 'success' && needs.changes.outputs.source_validation == 'true' && needs.changes.outputs.automation_gate == 'true') }}
     name: Automation — проверка CI-гейта
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.source_validation == 'true' && needs.changes.outputs.automation_gate == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -261,13 +258,9 @@ jobs:
         run: ./scripts/automation-release-gate.tests.ps1
 
   rust-heavy:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (always() && github.event_name == 'workflow_dispatch' && needs.changes.outputs.native == 'true' && (needs.documentation.result == 'success' || needs.documentation.result == 'skipped')) }}
     name: Rust — тесты и security-гейты
     needs: [changes, documentation]
-    if: >-
-      always()
-      && github.event_name == 'workflow_dispatch'
-      && needs.changes.outputs.native == 'true'
-      && (needs.documentation.result == 'success' || needs.documentation.result == 'skipped')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -363,13 +356,9 @@ jobs:
 
   # На PR и source-only push проверяется и собирается изменённый Electron shell.
   electron-targeted:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (always() && needs.changes.result == 'success' && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true') && needs.changes.outputs.electron == 'true') }}
     name: Electron — изменённый shell
     needs: changes
-    if: >-
-      always()
-      && needs.changes.result == 'success'
-      && (github.event_name == 'pull_request' || needs.changes.outputs.source_validation == 'true')
-      && needs.changes.outputs.electron == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -404,14 +393,9 @@ jobs:
       - name: Проверка production bundle
         run: npm run check:bundle
   electron-heavy:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (always() && github.event_name == 'workflow_dispatch' && needs.changes.outputs.native == 'true' && needs.rust-heavy.result == 'success' && (needs.documentation.result == 'success' || needs.documentation.result == 'skipped')) }}
     name: Electron — E2E и пакет
     needs: [changes, documentation, rust-heavy]
-    if: >-
-      always()
-      && github.event_name == 'workflow_dispatch'
-      && needs.changes.outputs.native == 'true'
-      && needs.rust-heavy.result == 'success'
-      && (needs.documentation.result == 'success' || needs.documentation.result == 'skipped')
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -481,16 +465,12 @@ jobs:
           if-no-files-found: error
 
   build-native:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch' && !contains(needs.*.result, 'failure') && needs.changes.outputs.native == 'true') }}
     name: Сборка — native package и smoke
     # electron-heavy должен успешно собрать проверенный package.
     needs: [changes, documentation, rust-heavy, electron-heavy]
     # Пропущенная зависимость не должна пропускать этот job, а упавшая — должна
     # его остановить: needs.* даёт skipped, поэтому условие пишется явно.
-    if: >-
-      !cancelled()
-      && github.event_name == 'workflow_dispatch'
-      && !contains(needs.*.result, 'failure')
-      && needs.changes.outputs.native == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:

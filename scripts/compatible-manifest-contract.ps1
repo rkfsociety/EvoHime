@@ -63,39 +63,30 @@ function Assert-ExpectedCompatibleSet {
     }
 }
 
-# UI validation-only runs are successful too. Only an independently confirmed
-# successful release job in the exact triggering attempt authorizes regeneration.
-function Test-UiBundleReleaseEvidence {
-    param(
-        [Parameter(Mandatory)] $Event,
-        [Parameter(Mandatory)] $Workflow,
-        [Parameter(Mandatory)] $Attempt,
-        [Parameter(Mandatory)] $Jobs
-    )
-    $name = 'ui-bundle module'
-    $path = '.github/workflows/ui-bundle.yml'
-    if ([string]$Event.id -notmatch '^[1-9][0-9]*$' -or [string]$Event.run_attempt -notmatch '^[1-9][0-9]*$' -or
-        [string]$Event.head_sha -cnotmatch '^[0-9a-f]{40}$' -or [string]$Event.workflow_id -notmatch '^[1-9][0-9]*$' -or
-        $Event.name -cne $name -or $Event.status -cne 'completed' -or $Event.conclusion -cne 'success' -or
-        $Workflow.name -cne $name -or $Workflow.path -cne $path -or [string]$Workflow.id -cne [string]$Event.workflow_id -or
-        [string]$Attempt.id -cne [string]$Event.id -or [string]$Attempt.run_attempt -cne [string]$Event.run_attempt -or
-        [string]$Attempt.workflow_id -cne [string]$Event.workflow_id -or $Attempt.name -cne $name -or $Attempt.path -cne $path -or
-        $Attempt.head_sha -cne $Event.head_sha -or $Attempt.status -cne 'completed' -or $Attempt.conclusion -cne 'success') {
-        throw 'UI release workflow or triggering attempt identity mismatch.'
+# A receipt binds manifest publication to the exact router run and successful child jobs.
+function Test-BatchReceiptShape {
+    param([Parameter(Mandatory)] $Receipt, [string]$SourceSha, [string]$RouterRunId, [string]$RouterRunAttempt)
+    if ($Receipt.schema -cne 'evohime.batch-receipt.v1' -or $Receipt.source_sha -cne $SourceSha -or
+        [string]$Receipt.router_run_id -cne $RouterRunId -or [string]$Receipt.router_run_attempt -cne $RouterRunAttempt -or
+        $Receipt.ref -cne 'main') { throw 'Batch receipt identity or exact source SHA mismatch.' }
+    $requiredGateJobs = @{
+        'native-acceptance' = @('Документация', 'Rust — тесты и security-гейты', 'Electron — E2E и пакет', 'Сборка — native package и smoke')
+        'rustdoc' = @('Workspace rustdoc and doc-tests')
+        'core-validation' = @('validate / Core — Linux headless CLI runtime', 'validate / Core — unit test build', 'validate / Core — unit tests (heavy)', 'validate / Core — unit tests (rest)', 'validate / Core — integration tests', 'validate / Core — support library tests', 'validate / Core — lint', 'validate / Core — release build')
+        'appcontainer-boundary' = @('windows-appcontainer-boundary')
+        'eval-gate' = @('Redacted trace and benchmark reports')
+        'android-validation' = @('build', 'native-tests')
     }
-    $allJobs = @($Jobs.jobs)
-    if ([string]$Jobs.total_count -notmatch '^[1-9][0-9]*$' -or $Jobs.total_count -gt 100 -or
-        $allJobs.Count -ne $Jobs.total_count) {
-        throw 'Incomplete UI release attempt job evidence.'
+    foreach ($gate in $requiredGateJobs.Keys) {
+        $matches = @($Receipt.gate_runs | Where-Object { $_.module -ceq $gate })
+        if ($matches.Count -ne 1 -or (@($matches[0].required_jobs | Sort-Object) -join '|') -cne (@($requiredGateJobs[$gate] | Sort-Object) -join '|')) {
+            throw "Missing gate or successful required-job receipt: $gate"
+        }
     }
-    $releases = @($allJobs | Where-Object { $_.name -ceq 'UI bundle — release' })
-    if ($releases.Count -ne 1) { throw 'Expected exactly one UI release job in the triggering attempt.' }
-    $release = $releases[0]
-    if ([string]$release.run_id -cne [string]$Event.id -or [string]$release.run_attempt -cne [string]$Event.run_attempt -or
-        $release.head_sha -cne $Event.head_sha -or $release.status -cne 'completed') {
-        throw 'UI release job belongs to another attempt or commit.'
+    foreach ($child in (@($Receipt.gate_runs) + @($Receipt.module_runs))) {
+        if ([string]$child.run_id -notmatch '^[1-9][0-9]*$' -or [string]$child.run_attempt -notmatch '^[1-9][0-9]*$' -or @($child.required_jobs).Count -lt 1) {
+            throw "Batch child $($child.module) has no exact run/job proof."
+        }
     }
-    if ($release.conclusion -ceq 'success') { return $true }
-    if ($release.conclusion -ceq 'skipped') { return $false }
-    throw 'UI release job has an unexpected terminal result.'
+    return $true
 }

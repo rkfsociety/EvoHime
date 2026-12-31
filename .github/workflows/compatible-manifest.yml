@@ -1,35 +1,21 @@
 name: compatible release manifest
+run-name: compatible-router-${{ inputs.router_run_id || 'manual' }}-${{ inputs.router_run_attempt || '0' }}
 
 on:
-  workflow_run:
-    workflows:
-      - shell-host module
-      - ui-bundle module
-      - core module
-      - supervisor module
-      - cli module
-      - analysis-worker module
-      - listener module
-      - listener-runtime module
-      - transaction module
-      - verifier module
-      - updater module
-      - hive module
-      - core-assets module
-      - evals module
-      - media-voice module
-      - research module
-      - remote-a2a module
-      - ambient module
-      - computer-use module
-      - workflow-engine module
-      - rag-memory module
-      - tools-workspace module
-      - tools-exec module
-      - model-adapters module
-      - model-router module
-    types: [completed]
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "Exact source SHA from a completed batch router"
+        required: true
+        type: string
+      router_run_id:
+        description: "Successful batch router run ID"
+        required: true
+        type: string
+      router_run_attempt:
+        description: "Batch router attempt owning the receipt"
+        required: true
+        type: string
 
 concurrency:
   group: evohime-compatible-manifest
@@ -42,42 +28,84 @@ permissions:
 jobs:
   publish:
     name: Publish compatible set manifest
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Verify UI release job for automatic manifest publication
-        id: ui_release
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.name == 'ui-bundle module'
+      - name: Verify router receipt and every exact child run
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          ROUTER_RUN_ID: ${{ inputs.router_run_id }}
+          ROUTER_RUN_ATTEMPT: ${{ inputs.router_run_attempt }}
         run: |
+          if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:ROUTER_RUN_ID -notmatch '^[1-9][0-9]*$' -or $env:ROUTER_RUN_ATTEMPT -notmatch '^[1-9][0-9]*$') { throw 'Invalid batch receipt identity inputs.' }
+          $routerJson = gh api "repos/$env:REPOSITORY/actions/runs/$env:ROUTER_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read the batch router run.' }
+          $router = $routerJson | ConvertFrom-Json
+          if ($env:SOURCE_SHA -cne '${{ github.sha }}') { throw 'Manifest workflow ref does not equal the pinned batch source SHA.' }
+          $routerActive = $router.status -ceq 'in_progress'
+          $routerFinishedSuccessfully = $router.status -ceq 'completed' -and $router.conclusion -ceq 'success'
+          if ($router.event -cne 'workflow_dispatch' -or $router.head_branch -cne 'main' -or $router.head_sha -cne $env:SOURCE_SHA -or [string]$router.run_attempt -cne $env:ROUTER_RUN_ATTEMPT -or (-not $routerActive -and -not $routerFinishedSuccessfully) -or $router.path -notmatch 'module-router\.yml') { throw 'Router run is not the exact active/successful batch router attempt.' }
+          $routerJobsJson = gh api "repos/$env:REPOSITORY/actions/runs/$env:ROUTER_RUN_ID/attempts/$env:ROUTER_RUN_ATTEMPT/jobs?per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify the router dispatch job.' }
+          $routerJobs = $routerJobsJson | ConvertFrom-Json
+          $dispatchJobs = @($routerJobs.jobs | Where-Object { $_.name -ceq 'Запустить отдельные workflow модулей' -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' })
+          if ($dispatchJobs.Count -ne 1) { throw 'Exact router dispatch job has not completed successfully.' }
+          $name = "evohime-batch-receipt-$env:ROUTER_RUN_ATTEMPT"
+          $receiptDir = Join-Path $env:RUNNER_TEMP 'batch-receipt'
+          New-Item -ItemType Directory -Path $receiptDir | Out-Null
+          gh run download $env:ROUTER_RUN_ID --repo $env:REPOSITORY --name $name --dir $receiptDir
+          if ($LASTEXITCODE -ne 0) { throw 'The exact router run has no verified batch receipt artifact.' }
+          $receiptPath = Join-Path $receiptDir 'evohime-batch-receipt.json'
+          if (-not (Test-Path -LiteralPath $receiptPath)) { throw 'Batch receipt artifact is incomplete.' }
+          $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
           . ./scripts/compatible-manifest-contract.ps1
-          $event = (Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json).workflow_run
-          if ([string]$event.id -notmatch '^[1-9][0-9]*$' -or [string]$event.run_attempt -notmatch '^[1-9][0-9]*$') {
-            throw 'Invalid triggering UI run identity.'
+          Test-BatchReceiptShape $receipt $env:SOURCE_SHA $env:ROUTER_RUN_ID $env:ROUTER_RUN_ATTEMPT | Out-Null
+          if ($receipt.schema -cne 'evohime.batch-receipt.v1' -or [string]$receipt.router_run_id -cne $env:ROUTER_RUN_ID -or [string]$receipt.router_run_attempt -cne $env:ROUTER_RUN_ATTEMPT -or $receipt.source_sha -cne $env:SOURCE_SHA -or $receipt.ref -cne 'main') { throw 'Batch receipt identity or source SHA mismatch.' }
+          $expectedGateJobs = @{
+            'native-acceptance' = @('Документация', 'Rust — тесты и security-гейты', 'Electron — E2E и пакет', 'Сборка — native package и smoke')
+            'rustdoc' = @('Workspace rustdoc and doc-tests')
+            'core-validation' = @('validate / Core — Linux headless CLI runtime', 'validate / Core — unit test build', 'validate / Core — unit tests (heavy)', 'validate / Core — unit tests (rest)', 'validate / Core — integration tests', 'validate / Core — support library tests', 'validate / Core — lint', 'validate / Core — release build')
+            'appcontainer-boundary' = @('windows-appcontainer-boundary')
+            'eval-gate' = @('Redacted trace and benchmark reports')
+            'android-validation' = @('build', 'native-tests')
           }
-          function Read-GitHubJson([string]$Endpoint) {
-            $raw = gh api $Endpoint
-            if ($LASTEXITCODE -ne 0) { throw 'Unable to verify exact triggering UI release job.' }
-            return ($raw | Out-String | ConvertFrom-Json)
+          $expectedGates = @($expectedGateJobs.Keys)
+          foreach ($gate in $expectedGates) {
+            $matches = @($receipt.gate_runs | Where-Object module -CEQ $gate)
+            if ($matches.Count -ne 1 -or (@($matches[0].required_jobs | Sort-Object) -join '|') -cne (@($expectedGateJobs[$gate] | Sort-Object) -join '|')) { throw "Receipt does not contain the exact required jobs for gate: $gate" }
           }
-          $repo = $env:GITHUB_REPOSITORY
-          $workflow = Read-GitHubJson "repos/$repo/actions/workflows/ui-bundle.yml"
-          $attemptPath = "repos/$repo/actions/runs/$($event.id)/attempts/$($event.run_attempt)"
-          $attempt = Read-GitHubJson $attemptPath
-          $jobs = Read-GitHubJson "$attemptPath/jobs?per_page=100"
-          $allowed = Test-UiBundleReleaseEvidence -Event $event -Workflow $workflow -Attempt $attempt -Jobs $jobs
-          "allowed=$($allowed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          if (-not $allowed) { Write-Host 'UI release skipped; compatible manifest remains unchanged.' }
+          $children = @($receipt.gate_runs) + @($receipt.module_runs)
+          if ($children.Count -lt $expectedGates.Count) { throw 'Batch receipt has no required child run evidence.' }
+          foreach ($child in $children) {
+            if ([string]$child.run_id -notmatch '^[1-9][0-9]*$' -or [string]$child.run_attempt -notmatch '^[1-9][0-9]*$' -or @($child.required_jobs).Count -lt 1) { throw "Invalid run/job receipt for $($child.module)." }
+            $runJson = gh api "repos/$env:REPOSITORY/actions/runs/$($child.run_id)"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot verify child run $($child.run_id)." }
+            $run = $runJson | ConvertFrom-Json
+            $expectedTitle = "batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"
+            if ($run.path -notmatch ('^\.github/workflows/' + [regex]::Escape([string]$child.workflow) + '(?:@.*)?$') -or $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'main' -or $run.head_sha -cne $env:SOURCE_SHA -or $run.display_title -cne $expectedTitle -or [string]$run.run_attempt -cne [string]$child.run_attempt -or $run.conclusion -cne 'success') { throw "Child run $($child.run_id) is not the exact successful batch child." }
+            $jobsJson = gh api "repos/$env:REPOSITORY/actions/runs/$($child.run_id)/attempts/$($child.run_attempt)/jobs?per_page=100"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot verify jobs for child run $($child.run_id)." }
+            $jobs = $jobsJson | ConvertFrom-Json
+            if ([int]$jobs.total_count -lt 1 -or @($jobs.jobs).Count -ne [int]$jobs.total_count) { throw "Incomplete jobs evidence for child run $($child.run_id)." }
+            foreach ($jobName in @($child.required_jobs)) {
+              $matches = @($jobs.jobs | Where-Object { $_.name -ceq $jobName -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' })
+              if ($matches.Count -ne 1) { throw "Required job '$jobName' did not complete successfully in child run $($child.run_id)." }
+            }
+          }
       - name: Generate compatible manifest
         id: generate
-        if: github.event_name != 'workflow_run' || github.event.workflow_run.name != 'ui-bundle module' || steps.ui_release.outputs.allowed == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/publish-compatible-manifest.ps1 -GenerateOnly -AllowIncomplete:($env:GITHUB_EVENT_NAME -eq 'workflow_run')
+        run: ./scripts/publish-compatible-manifest.ps1 -GenerateOnly
+      - name: Require complete compatible set
+        if: steps.generate.outputs.ready != 'true'
+        shell: pwsh
+        run: throw 'Complete compatible release set was not generated; previous pointer remains active.'
       - name: Validate manifest integrity
         if: steps.generate.outputs.ready == 'true'
         shell: pwsh
@@ -88,6 +116,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/validate-manifest-bootstrap.ps1 -ManifestPath "$env:RUNNER_TEMP/evohime.compatible.json"
+      - name: Verify batch source is still main
+        if: steps.generate.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
+        run: ./scripts/assert-batch-source-sha.ps1 -ExpectedSha $env:EXPECTED_SHA
       - name: Publish fixed compatible manifest
         if: steps.generate.outputs.ready == 'true'
         shell: pwsh

@@ -1,8 +1,22 @@
 name: listener-runtime module
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
   pull_request:
     paths:
       - 'crates/evohime-listener/**'
@@ -20,6 +34,7 @@ concurrency:
 
 jobs:
   listener-runtime:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Listener runtime — build and artifact
     runs-on: windows-latest
     steps:
@@ -45,9 +60,9 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && (inputs.source_sha == '' || inputs.source_sha == github.sha)) }}
     name: Listener runtime — stable release
     needs: listener-runtime
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -57,10 +72,17 @@ jobs:
         with:
           name: evohime-listener-module
           path: listener-runtime-output
+      - name: Verify batch source is still main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
+        run: ./scripts/assert-batch-source-sha.ps1 -ExpectedSha $env:EXPECTED_SHA
       - name: Publish listener-runtime assets to module Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.source_sha || github.sha }}
         run: |
           $bundle = Join-Path $env:GITHUB_WORKSPACE 'listener-runtime-output'
           if (-not (Test-Path (Join-Path $bundle 'listener-runtime.json'))) { throw 'Listener manifest missing.' }
@@ -76,11 +98,12 @@ jobs:
           ) | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
           $tag = "module-listener-runtime-v$version"
           $assets = @(Get-ChildItem -LiteralPath $bundle -File | ForEach-Object FullName)
+          ./scripts/assert-batch-source-sha.ps1 -ExpectedSha ($env:EXPECTED_SHA)
           ./scripts/publish-versioned-release.ps1 -Repository $env:GITHUB_REPOSITORY -Tag $tag -TagPrefix 'module-listener-runtime-v' -Version ([version]::Parse($version)) -Title (Get-EvoHimeReleaseTitle -Module 'listener-runtime' -Version $version) -NotesPath $notesPath -Assets $assets -Commit $env:GITHUB_SHA
           ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
 
   performance:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch') }}
     needs: publish
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml

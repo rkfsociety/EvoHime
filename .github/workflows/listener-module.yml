@@ -1,8 +1,22 @@
 name: listener module
+run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      batch_run_id:
+        description: "Batch router run ID"
+        required: false
+        type: string
+      batch_run_attempt:
+        description: "Batch router run attempt"
+        required: false
+        type: string
+      source_sha:
+        description: "Batch source SHA; set by module router"
+        required: false
+        type: string
   pull_request:
     paths:
       - 'crates/evohime-listener/**'
@@ -19,6 +33,7 @@ permissions:
 
 jobs:
   listener:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) }}
     name: Listener — tests, build and release
     uses: ./.github/workflows/module-native.yml
     permissions: { contents: write }
@@ -26,11 +41,12 @@ jobs:
       module: listener
       package: evohime-listener
       version_file: release-versions/listener.txt
+      source_sha: ${{ inputs.source_sha || github.sha }}
       artifact: evohime-listener.exe
     secrets: inherit
 
   performance:
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch') }}
     needs: listener
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/ci-performance.yml
