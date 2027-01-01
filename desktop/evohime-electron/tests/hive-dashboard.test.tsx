@@ -3248,6 +3248,10 @@ describe('hive dashboard', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
 
+    const interval = within(dialog).getByLabelText('Минимальный интервал запросов Улья, мс (0 = авто)') as HTMLInputElement
+    expect(interval.value).toBe('0')
+    await userEvent.clear(interval)
+    await userEvent.type(interval, '6500')
     const primary = within(dialog).getByRole('group', { name: 'Лимиты основного маршрута Улья' })
     const rpm = within(primary).getByLabelText('Лимиты основного маршрута Улья RPM') as HTMLInputElement
     await userEvent.clear(rpm)
@@ -3276,6 +3280,7 @@ describe('hive dashboard', () => {
         fallback_model: null,
         fallback_model_provided: true,
         primary_limits: { rpm: 12, rph: 720, rp4h: 2880, rpd: 17280 },
+        hive_request_interval_ms: 6500,
         fallback_limits: { rpm: 0, rph: 0, rp4h: 0, rpd: 0 },
         primary_token_quota: 500_000,
         fallback_token_quota: 0,
