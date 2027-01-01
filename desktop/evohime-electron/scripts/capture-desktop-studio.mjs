@@ -110,6 +110,7 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
       buttonCount: buttons.length, labelFits, listWidth: list.clientWidth, listScrollWidth: list.scrollWidth,
       documentWidth: document.documentElement.scrollWidth, viewportWidth: document.documentElement.clientWidth,
       stageWidth: element.clientWidth, stageScrollWidth: element.scrollWidth,
+      stageHeight: element.clientHeight, stageScrollHeight: element.scrollHeight,
       toolbarWidth: toolbar.clientWidth, toolbarScrollWidth: toolbar.scrollWidth,
       toolbarHeight: toolbar.getBoundingClientRect().height,
       toolbarCompactRow: getComputedStyle(toolbar).flexWrap === 'nowrap' &&
@@ -149,7 +150,7 @@ async function verifyHiveOverviewLayout(page, width, height, expectedAgents = 16
   // At short/narrow sizes a vertical workspace scroll is preferable to a
   // clipped canvas or text. Prove the existing Fit control is reachable,
   // and restore the original scroll without changing the map selection.
-  if (width <= 980) {
+  if (width <= 980 || layout.stageScrollHeight > layout.stageHeight + 1) {
     const workspace = page.locator('.hive-stage--dashboard')
     const originalScroll = await workspace.evaluate(element => element.scrollTop)
     const fit = page.getByRole('button', { name: 'Вписать карту' })

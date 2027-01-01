@@ -13011,6 +13011,24 @@ body {
   }
 }
 
+/* Keep the map canvas readable in the actual side-by-side dashboard. Its
+   intrinsic map rows can grow the stage, which owns vertical scrolling. */
+@container hive-dashboard (min-width: 981px) {
+  @media (min-height: 601px) {
+    .hive-stage--dashboard:not(.hive-stage--cinema) {
+      grid-template-rows: auto auto auto auto minmax(min-content, 1fr) auto auto;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+    }
+    .hive-stage--dashboard:not(.hive-stage--cinema) .hive-stage__departments {
+      grid-template-rows: auto auto minmax(min-content, 1fr);
+    }
+    .hive-stage--dashboard:not(.hive-stage--cinema) .hive-city-scene {
+      grid-template-rows: minmax(410px, 1fr) auto;
+    }
+  }
+}
+
 @container hive-dashboard (min-width: 761px) {
   @media (max-height: 600px) {
     .hive-stage--dashboard:not(.hive-stage--cinema) {
