@@ -23,6 +23,10 @@ public final class AndroidUpdateTest {
         assertEquals("https://example.test/x?evohime_refresh=1",AndroidUpdate.freshUrl("https://example.test/x",1));
         assertEquals("https://example.test/x?v=1&evohime_refresh=2",AndroidUpdate.freshUrl("https://example.test/x?v=1",2));
     }
+    @Test public void fullMetadataConstructorPreservesBothReleaseAssetIds() throws Exception {
+        AndroidUpdate update=new AndroidUpdate("0.0.256",2000,"sha256:"+HASH,31,32);
+        assertEquals(31,update.assetId);assertEquals(32,update.manifestAssetId);
+    }
     @Test public void rejectsWrongDownloadAndUntrustedHosts() throws Exception {
         AndroidUpdate update=new AndroidUpdate("0.0.147",2000,"sha256:"+HASH);
         VerifiedAndroidUpdate.verifyDigest(update,2000,HASH);

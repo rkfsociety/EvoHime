@@ -34,8 +34,15 @@ final class AndroidUpdateChecks {
         boolean successful(){return payload!=null;}
     }
 
-    private Snapshot last;
+    private volatile Snapshot last;
     private int failures;
+
+    /** Returns only a still-fresh successful snapshot, preserving its full asset metadata. */
+    Snapshot cachedAutomaticSnapshot(long elapsedNow){
+        Snapshot snapshot=last;
+        if(snapshot==null||!snapshot.successful()||elapsedNow<snapshot.completedElapsed||elapsedNow>=snapshot.nextAutomaticAt)return null;
+        return snapshot;
+    }
 
     // Holding this lock during the bounded network operation is deliberate:
     // neither the main thread nor installation/provenance checks use it.

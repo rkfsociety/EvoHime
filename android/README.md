@@ -24,12 +24,13 @@ The existing permission/settings action remains available.
 
 From 0.0.148, Settings → Diagnostics can share or save a single Markdown system log for the last hour, day, week, or all retained events. The export includes UI and Core events, HTTP failure codes, model usage and timing, agent and tool activity, and recorded Java exception types and stack frames. Credentials, exception messages, prompts, tool arguments and results are excluded. Logs are bounded and older events may have been discarded. Native crashes cannot be reconstructed from these logs.
 
-From 0.0.147, update checks download and verify the official GitHub APK
-on request, then offer Android's system document picker to save it.
-Open the saved file in Files to initiate system installation. The app does
-not request package-install permission. GitHub API access is required for
-discovery. CI verifies build attestations before publication. See the
-[update architecture](../docs/android-update-architecture.md) and
+Android checks for compatible signed APK releases while the app is in the
+foreground. When one is available, a single banner appears below navigation on
+all main tabs; tapping it explicitly starts the download. The app verifies the
+APK and passes it through Android's PackageInstaller, which requires the normal
+system confirmation and may require allowing installs from this source. There
+is no automatic download. CI verifies build attestations before publication.
+See the [update architecture](../docs/android-update-architecture.md) and
 [Play Protect audit](../docs/audit-android-play-protect-2026-12-21.md).
 
 Independent Android shell. Signed CI releases use android-latest with EvoHime-Android.apk and latest.json. The app reads release metadata through the GitHub API. CI compares the signing certificate with the previous published APK and verifies uploaded files before removing old Android releases and tags. Windows releases are untouched. Keep signing secrets unchanged. Increment versionCode and versionName together. Versions before 0.0.5 require manual migration to the stable release.
