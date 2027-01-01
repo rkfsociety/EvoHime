@@ -49,15 +49,29 @@ export function rendererHasUnsafeWork(snapshot: RendererWorkSnapshot): boolean {
   return snapshot.pendingApprovals > 0 || snapshot.settingsOpen || snapshot.reportRequestOpen
 }
 
+/** Fixed reason codes. No task, project, draft or user content enters diagnostics. */
+export type AutoApplyIdleBlocker = 'core_state_unknown' | 'core_active_tasks'
+  | 'renderer_state_unknown' | 'renderer_busy' | 'window_focused_or_unknown'
+  | 'repair_state_not_safe' | 'hive_state_not_idle' | 'hive_state_stale'
+  | 'eva_recent_activity' | 'core_recent_activity' | 'voice_recent_activity'
+
+/** The first failing admission condition, with exactly the same fail-closed policy. */
+export function autoApplyIdleBlocker(snapshot: AutoApplyIdleSnapshot): AutoApplyIdleBlocker | null {
+  if (!snapshot.connected || !Array.isArray(snapshot.activeTaskIds)) return 'core_state_unknown'
+  if (snapshot.activeTaskIds.length > 0) return 'core_active_tasks'
+  if (snapshot.rendererWorkBusy === null) return 'renderer_state_unknown'
+  if (snapshot.rendererWorkBusy !== false) return 'renderer_busy'
+  if (snapshot.windowFocused !== false) return 'window_focused_or_unknown'
+  if (!repairAllowsAutoApply(snapshot.repairStatusKnown, snapshot.repairPhase)) return 'repair_state_not_safe'
+  if (snapshot.hiveSnapshotHasNoActiveWork !== true || snapshot.hiveSnapshotObservedAtMs === null) return 'hive_state_not_idle'
+  if (snapshot.nowMs < snapshot.hiveSnapshotObservedAtMs || snapshot.nowMs - snapshot.hiveSnapshotObservedAtMs > snapshot.hiveSnapshotMaxAgeMs) return 'hive_state_stale'
+  if (snapshot.nowMs - snapshot.lastEvaActivityAtMs < snapshot.quietMs) return 'eva_recent_activity'
+  if (snapshot.lastCoreEventAtMs > 0 && snapshot.nowMs - snapshot.lastCoreEventAtMs < snapshot.quietMs) return 'core_recent_activity'
+  if (snapshot.lastVoiceCommandAtMs > 0 && snapshot.nowMs - snapshot.lastVoiceCommandAtMs < snapshot.quietMs) return 'voice_recent_activity'
+  return null
+}
+
 /** Returns true only when Eva's own UI and authoritative Core state are idle. */
 export function isEvaIdleForAutoApply(snapshot: AutoApplyIdleSnapshot): boolean {
-  if (!snapshot.connected || !Array.isArray(snapshot.activeTaskIds) || snapshot.activeTaskIds.length > 0) return false
-  if (snapshot.rendererWorkBusy !== false || snapshot.windowFocused !== false) return false
-  if (!repairAllowsAutoApply(snapshot.repairStatusKnown, snapshot.repairPhase)) return false
-  if (snapshot.hiveSnapshotHasNoActiveWork !== true || snapshot.hiveSnapshotObservedAtMs === null) return false
-  if (snapshot.nowMs < snapshot.hiveSnapshotObservedAtMs || snapshot.nowMs - snapshot.hiveSnapshotObservedAtMs > snapshot.hiveSnapshotMaxAgeMs) return false
-  if (snapshot.nowMs - snapshot.lastEvaActivityAtMs < snapshot.quietMs) return false
-  if (snapshot.lastCoreEventAtMs > 0 && snapshot.nowMs - snapshot.lastCoreEventAtMs < snapshot.quietMs) return false
-  if (snapshot.lastVoiceCommandAtMs > 0 && snapshot.nowMs - snapshot.lastVoiceCommandAtMs < snapshot.quietMs) return false
-  return true
+  return autoApplyIdleBlocker(snapshot) === null
 }

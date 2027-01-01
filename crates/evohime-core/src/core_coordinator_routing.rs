@@ -66,6 +66,51 @@ fn dispatch_scope_for_start(
     })
 }
 
+// Manual system chat uses the same registered project as the dashboard.
+// Legacy unscoped Hive calls retain the single-project compatibility path.
+fn resolve_hive_project<'a>(
+    settings: &'a evohime_hive_contract::settings::HiveSettings,
+    project_id: Option<&str>,
+    project_root: Option<&std::path::Path>,
+    workspace_root: Option<&std::path::Path>,
+    manual_system_chat: bool,
+) -> Option<&'a evohime_hive_contract::settings::HiveProject> {
+    let roots_match = |project: &evohime_hive_contract::settings::HiveProject| {
+        project_root.into_iter().chain(workspace_root).all(|path| {
+            settings
+                .project_by_path(&path.to_string_lossy())
+                .is_some_and(|observed| observed.project_id == project.project_id)
+        })
+    };
+    if let Some(id) = project_id {
+        return settings.project_by_id(id).filter(|project| {
+            project.project_id == id && (!manual_system_chat || roots_match(project))
+        });
+    }
+    if manual_system_chat
+        && project_root.is_none()
+        && workspace_root.is_none()
+        && settings.projects().len() > 1
+    {
+        return None;
+    }
+    project_root
+        .and_then(|path| settings.project_by_path(&path.to_string_lossy()))
+        .or_else(|| {
+            workspace_root.and_then(|path| settings.project_by_path(&path.to_string_lossy()))
+        })
+        .or_else(|| {
+            if project_root.is_none() && workspace_root.is_none() {
+                settings
+                    .projects()
+                    .iter()
+                    .find(|project| !settings.is_project_paused(&project.project_id))
+            } else {
+                settings.projects().first()
+            }
+        })
+}
+
 pub(super) async fn handle(
     state: Arc<Mutex<CoordinatorState>>,
     command: CoreCommand,
@@ -191,34 +236,42 @@ pub(super) async fn handle(
             } else {
                 None
             };
+            let manual_system_chat = !trusted_daemon_dispatch
+                && conversation.as_ref().is_some_and(|context| {
+                    context.conversation_id == crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID
+                });
             let resolved_hive_project = loaded_hive_settings.as_ref().and_then(|settings| {
-                hive_project_id
-                    .as_deref()
-                    .and_then(|id| settings.project_by_id(id))
-                    .or_else(|| {
-                        hive_project_root
-                            .as_deref()
-                            .and_then(|p| settings.project_by_path(&p.to_string_lossy()))
-                    })
-                    .or_else(|| {
-                        workspace_root
-                            .as_deref()
-                            .and_then(|p| settings.project_by_path(&p.to_string_lossy()))
-                    })
-                    .or_else(|| {
-                        if hive_project_id.is_none()
-                            && hive_project_root.is_none()
-                            && workspace_root.is_none()
-                        {
-                            settings
-                                .projects()
-                                .iter()
-                                .find(|project| !settings.is_project_paused(&project.project_id))
-                        } else {
-                            settings.projects().first()
-                        }
-                    })
+                resolve_hive_project(
+                    settings,
+                    hive_project_id.as_deref(),
+                    hive_project_root.as_deref(),
+                    workspace_root.as_deref(),
+                    manual_system_chat,
+                )
             });
+            // An explicit selection is an identity, not a suggestion. Never substitute
+            // another registered world if it vanished between the UI and execution.
+            if hive_route
+                && resolved_hive_project.is_none()
+                && (hive_project_id.is_some()
+                    || (manual_system_chat
+                        && hive_project_root.is_none()
+                        && workspace_root.is_none()
+                        && loaded_hive_settings
+                            .as_ref()
+                            .is_some_and(|settings| settings.projects().len() > 1)))
+            {
+                state_guard.tasks.remove(&task_id);
+                drop(state_guard);
+                emit_task_failed(
+                    &events,
+                    task_id,
+                    "hive_project_not_available".into(),
+                    queen_task,
+                )
+                .await;
+                return;
+            }
             // A paused explicitly-targeted world cannot be replaced with another project.
             // Revalidate at the Core acceptance boundary even for a queued daemon signal.
             if hive_route
@@ -2331,6 +2384,45 @@ fn format_task_continuation_prompt(
 #[cfg(test)]
 mod timeout_tests {
     use super::*;
+
+    #[test]
+    fn manual_hive_project_never_substitutes_an_explicit_target() {
+        use evohime_hive_contract::settings::{HiveProject, HiveSettings};
+        let project = |id: &str| HiveProject {
+            project_id: id.into(),
+            path: format!("C:/repos/{id}"),
+            name: id.into(),
+            permissions: Default::default(),
+            max_parallel_subagents: None,
+        };
+        let mut settings = HiveSettings {
+            projects: vec![project("first"), project("second")],
+            proactive_evolution_enabled: false,
+            ..Default::default()
+        };
+        let selected = resolve_hive_project(&settings, Some("second"), None, None, true)
+            .expect("manual project exists even with autonomy disabled");
+        assert_eq!(selected.project_id, "second");
+        assert!(resolve_hive_project(&settings, Some("missing"), None, None, true).is_none());
+        assert!(resolve_hive_project(&settings, Some("missing"), None, None, false).is_none());
+        let wrong_root = std::path::Path::new("C:/unregistered");
+        assert!(
+            resolve_hive_project(&settings, Some("second"), None, Some(wrong_root), true).is_none()
+        );
+        assert!(resolve_hive_project(&settings, None, None, None, true).is_none());
+        settings.set_project_paused("second", true).unwrap();
+        let paused = resolve_hive_project(&settings, Some("second"), None, None, true)
+            .expect("the caller still checks the exact paused project");
+        assert!(settings.is_project_paused(&paused.project_id));
+        settings.projects.pop();
+        assert!(resolve_hive_project(&settings, Some("second"), None, None, true).is_none());
+        assert_eq!(
+            resolve_hive_project(&settings, None, None, None, true)
+                .unwrap()
+                .project_id,
+            "first"
+        );
+    }
 
     #[tokio::test]
     async fn selected_route_removed_before_start_releases_witness_without_executor_call() {

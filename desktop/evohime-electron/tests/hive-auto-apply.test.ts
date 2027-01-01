@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { hiveSnapshotHasNoActiveWork } from '../src/main/hive-auto-apply'
+import { hiveAutoApplyBlocker, hiveSnapshotHasNoActiveWork } from '../src/main/hive-auto-apply'
 
 function idleDaemonSnapshot(): Record<string, unknown> {
   return {
@@ -53,6 +53,26 @@ describe('fresh Hive daemon update gate', () => {
     snapshot.projects = null
     expect(hiveSnapshotHasNoActiveWork(snapshot)).toBe(false)
     expect(hiveSnapshotHasNoActiveWork(null)).toBe(false)
+  })
+
+  it('identifies the exact Hive blocker without exposing private projection data', () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ schema_version: 8 }, 'hive_schema_mismatch'],
+      [{ projects: null }, 'hive_snapshot_invalid'],
+      [{ queen: { status: 'active', name: 'PRIVATE-PROJECT' } }, 'hive_queen_not_idle'],
+      [{ metrics: { active_tasks: 1 } }, 'hive_task_or_agent_active'],
+      [{ proactive_evolution_enabled: null }, 'hive_autonomy_unknown'],
+      [{ proactive_evolution_enabled: true }, 'hive_autonomy_enabled'],
+      [{ autonomous_admission_paused: true }, 'hive_admission_paused'],
+      [{ projects: [{ name: 'PRIVATE-PROJECT' }] }, 'hive_project_activity_unknown'],
+      [{ projects: [{ active_agents_count: 2, name: 'PRIVATE-PROJECT' }] }, 'hive_project_agent_active']
+    ]
+    for (const [overrides, expected] of cases) {
+      const snapshot = { ...idleDaemonSnapshot(), ...overrides }
+      expect(hiveAutoApplyBlocker(snapshot)).toBe(expected)
+      expect(hiveSnapshotHasNoActiveWork(snapshot)).toBe(false)
+    }
+    expect(hiveAutoApplyBlocker(idleDaemonSnapshot())).toBeNull()
   })
 
   it('does not mistake accumulated terminal attention history for an in-flight delivery', () => {

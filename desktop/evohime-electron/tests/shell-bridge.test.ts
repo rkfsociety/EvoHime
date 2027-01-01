@@ -661,6 +661,23 @@ describe('renderer command surface', () => {
     ])
   })
 
+  it('forwards the exact Hive project only for the reserved manual Hive conversation', () => {
+    const intent = {
+      taskId: 'hive-manual-test', prompt: 'Обзор проекта', workspacePath: '',
+      conversationId: 'hive-system-chat', clientMessageId: 'manual-msg', preferredRouteHint: 'hive',
+      executionKind: 'dialogue', hiveProjectId: 'project-second'
+    }
+    expect(invoke('core.startTask', intent)).toMatchObject({ ok: true })
+    expect(sent.at(-1)?.['startTask']).toMatchObject({
+      conversationId: 'hive-system-chat', preferredRouteHint: 'hive', hiveProjectId: 'project-second', workspacePath: ''
+    })
+    const count = sent.length
+    expect(invoke('core.startTask', { ...intent, conversationId: 'ordinary-chat' })).toMatchObject({ ok: false })
+    expect(invoke('core.startTask', { ...intent, workspacePath: 'C:/wrong' })).toMatchObject({ ok: false })
+    expect(invoke('core.startTask', { ...intent, hiveProjectId: '' })).toMatchObject({ ok: false })
+    expect(sent.length).toBe(count)
+  })
+
   it('allows a dialogue task without a project workspace', () => {
     workspacePermissionMode = 'full'
     const outcome = invoke('core.startTask', {

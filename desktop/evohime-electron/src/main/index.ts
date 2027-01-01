@@ -24,8 +24,8 @@ import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from
 import { confirmCoreRestart, missingSupervisorContext, SupervisorRecovery } from './ipc/supervisor-recovery'
 import { CorePipeClient } from './ipc/pipe-client'
 import { CoreTaskActivity } from './task-activity'
-import { coreEventCountsAsEvaActivity, isEvaIdleForAutoApply } from '@shared/auto-apply-idle'
-import { hiveSnapshotHasNoActiveWork } from './hive-auto-apply'
+import { autoApplyIdleBlocker, coreEventCountsAsEvaActivity, type AutoApplyIdleBlocker } from '@shared/auto-apply-idle'
+import { hiveAutoApplyBlocker, type HiveAutoApplyBlocker } from './hive-auto-apply'
 import { TaskNoticeTracker, notificationDelivery, type TaskNoticeKind } from './task-notice'
 import { createHiveDaemonClient } from './hive-daemon-client'
 import { scheduleHiveAutonomyRestore } from './hive-autonomy-session'
@@ -44,7 +44,7 @@ import { loadUpdateConfig } from './update/config'
 import { resolveGithubToken } from './update/github-token'
 import { ListenerRuntimeService } from './update/listener-runtime'
 import { OllamaRuntimeService } from './ollama-runtime'
-import { ModuleUpdateService, resolveInstalledUpdaterPath } from './update/module-update-service'
+import { ModuleUpdateService, resolveInstalledUpdaterPath, type AutoApplyWorkerBlocker } from './update/module-update-service'
 import { isLocalAssistantUpdateReply, startLocalAssistantUpdateControl } from './update/local-assistant-update'
 import { UpdateService, type UpdateController } from './update/update-service'
 import { reportSupportBundle, reportTaskTraceIssue } from './update/update-issue-reporter'
@@ -134,7 +134,8 @@ let lastCoreEventAtMs = 0
 let lastVoiceCommandAtMs = 0
 let lastEvaActivityAtMs = Date.now()
 let rendererWorkBusy: boolean | null = null
-let hiveIdleObservation: { readonly hasNoActiveWork: boolean; readonly observedAtMs: number } | null = null
+let hiveIdleObservation: { readonly hasNoActiveWork: boolean; readonly observedAtMs: number; readonly blocker: HiveAutoApplyBlocker | null } | null = null
+let lastAutoApplyBlocker: AutoApplyIdleBlocker | HiveAutoApplyBlocker | AutoApplyWorkerBlocker | 'window_unavailable' | null | undefined
 let hiveIdlePollTimer: NodeJS.Timeout | null = null
 let hiveIdlePollInFlight = false
 let relaunchHiddenOnStart = false
@@ -891,12 +892,11 @@ function startHiveIdlePolling(hiveDaemon: ReturnType<typeof createHiveDaemonClie
     hiveIdlePollInFlight = true
     try {
       const result = await hiveDaemon.getHiveState?.()
-      hiveIdleObservation = {
-        hasNoActiveWork: result?.available === true && hiveSnapshotHasNoActiveWork(result.snapshot),
-        observedAtMs: Date.now()
-      }
+      const blocker: HiveAutoApplyBlocker | null = result?.available === true
+        ? hiveAutoApplyBlocker(result.snapshot) : 'hive_daemon_unavailable'
+      hiveIdleObservation = { hasNoActiveWork: blocker === null, observedAtMs: Date.now(), blocker }
     } catch {
-      hiveIdleObservation = { hasNoActiveWork: false, observedAtMs: Date.now() }
+      hiveIdleObservation = { hasNoActiveWork: false, observedAtMs: Date.now(), blocker: 'hive_daemon_unavailable' }
     } finally {
       hiveIdlePollInFlight = false
     }
@@ -915,11 +915,25 @@ function isShellBusy(requireAuthoritativeState = false): boolean {
   return lastRepairStatus !== null && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(lastRepairStatus.phase)
 }
 
+// Only emit at state transitions, and only a fixed reason code. The check stays read-only.
+function recordAutoApplyDecision(blocker: AutoApplyIdleBlocker | HiveAutoApplyBlocker | AutoApplyWorkerBlocker | 'window_unavailable' | null): boolean {
+  if (lastAutoApplyBlocker !== blocker) {
+    log('info', 'updater.auto_apply_decision', { reason: blocker ?? 'eligible', eligible: blocker === null })
+    lastAutoApplyBlocker = blocker
+  }
+  return blocker === null
+}
+
 function isIdleForAutoApply(): boolean {
-  if (isShellBusy(true)) return false
+  if (isShellBusy(true)) {
+    const state = client?.state
+    if (!state || state.connection !== 'connected' || !Array.isArray(state.activeTaskIds)) return recordAutoApplyDecision('core_state_unknown')
+    if (state.activeTaskIds.length > 0) return recordAutoApplyDecision('core_active_tasks')
+    return recordAutoApplyDecision('repair_state_not_safe')
+  }
   const now = Date.now()
-  if (!mainWindow || mainWindow.isDestroyed()) return false
-  return isEvaIdleForAutoApply({
+  if (!mainWindow || mainWindow.isDestroyed()) return recordAutoApplyDecision('window_unavailable')
+  const blocker = autoApplyIdleBlocker({
     connected: lastShellState?.connection === 'connected',
     activeTaskIds: lastShellState?.activeTaskIds,
     rendererWorkBusy,
@@ -935,6 +949,9 @@ function isIdleForAutoApply(): boolean {
     lastVoiceCommandAtMs,
     quietMs: IDLE_APPLY_QUIET_MS
   })
+  return recordAutoApplyDecision(blocker === 'hive_state_not_idle'
+    ? hiveIdleObservation?.blocker ?? blocker
+    : blocker)
 }
 
 function createUpdateService(hiveDaemon: ReturnType<typeof createHiveDaemonClient>): UpdateController {
@@ -957,6 +974,7 @@ function createUpdateService(hiveDaemon: ReturnType<typeof createHiveDaemonClien
       autoStage: true,
       autoApplyOnIdle: true,
       canAutoApplyOnIdle: isIdleForAutoApply,
+      onAutoApplyWorkerBlocked: (reason) => { recordAutoApplyDecision(reason) },
       onBeforeAutoApply: markRelaunchHiddenIfNeeded,
       skipLaunchGate: postUpdateLaunch || updaterCheckedLaunch,
       launchUpdaterOnApply: (automatic) => launchStandaloneUpdaterForApply(
@@ -965,6 +983,10 @@ function createUpdateService(hiveDaemon: ReturnType<typeof createHiveDaemonClien
         automatic ? markRelaunchHiddenIfNeeded : undefined
       ),
       emit: (status) => {
+        if (lastUpdateStatus?.phase !== status.phase) {
+          log('info', 'updater.background_phase', { phase: status.phase, availableCount: status.availableModules?.length ?? 0 })
+          if (status.phase !== 'ready') lastAutoApplyBlocker = undefined
+        }
         lastUpdateStatus = status
         broadcast({ kind: 'update', status })
       },

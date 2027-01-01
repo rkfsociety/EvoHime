@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { coreEventCountsAsEvaActivity, isEvaIdleForAutoApply, repairAllowsAutoApply, rendererHasUnsafeWork, type AutoApplyIdleSnapshot } from '../src/shared/auto-apply-idle'
+import { autoApplyIdleBlocker, coreEventCountsAsEvaActivity, isEvaIdleForAutoApply, repairAllowsAutoApply, rendererHasUnsafeWork, type AutoApplyIdleSnapshot } from '../src/shared/auto-apply-idle'
 
 const quietSnapshot = (overrides: Partial<AutoApplyIdleSnapshot> = {}): AutoApplyIdleSnapshot => ({
   connected: true,
@@ -46,6 +46,29 @@ describe('Eva-local staged update idle gate', () => {
     ['repair state is unknown', { repairStatusKnown: false }]
   ])('blocks when %s', (_label, overrides) => {
     expect(isEvaIdleForAutoApply(quietSnapshot(overrides))).toBe(false)
+  })
+
+  it('reports only a stable admission reason and never task or draft content', () => {
+    const cases: Array<[Partial<AutoApplyIdleSnapshot>, string]> = [
+      [{ connected: false }, 'core_state_unknown'],
+      [{ activeTaskIds: ['PRIVATE-TASK'] }, 'core_active_tasks'],
+      [{ rendererWorkBusy: null }, 'renderer_state_unknown'],
+      [{ rendererWorkBusy: true }, 'renderer_busy'],
+      [{ windowFocused: true }, 'window_focused_or_unknown'],
+      [{ repairStatusKnown: false }, 'repair_state_not_safe'],
+      [{ hiveSnapshotHasNoActiveWork: false }, 'hive_state_not_idle'],
+      [{ hiveSnapshotObservedAtMs: 190_000 }, 'hive_state_stale'],
+      [{ lastEvaActivityAtMs: 150_001 }, 'eva_recent_activity'],
+      [{ lastCoreEventAtMs: 150_001 }, 'core_recent_activity'],
+      [{ lastVoiceCommandAtMs: 150_001 }, 'voice_recent_activity']
+    ]
+    for (const [overrides, expected] of cases) {
+      const snapshot = quietSnapshot(overrides)
+      expect(autoApplyIdleBlocker(snapshot)).toBe(expected)
+      expect(isEvaIdleForAutoApply(snapshot)).toBe(false)
+    }
+    expect(autoApplyIdleBlocker(quietSnapshot())).toBeNull()
+    expect(isEvaIdleForAutoApply(quietSnapshot())).toBe(true)
   })
 
   it('blocks if Core task status is disconnected or unknown', () => {

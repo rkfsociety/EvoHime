@@ -714,6 +714,7 @@ function dispatch(
       const conversationId = value['conversationId'] === undefined ? '' : asGoalToken(value['conversationId'])
       const clientMessageId = value['clientMessageId'] === undefined ? '' : asGoalToken(value['clientMessageId'])
       const goalId = value['goalId'] === undefined ? '' : asGoalToken(value['goalId'])
+      const hiveProjectId = value['hiveProjectId'] === undefined ? undefined : asGoalToken(value['hiveProjectId'])
       const preferredRouteHint = value['preferredRouteHint'] === undefined || value['preferredRouteHint'] === null
         ? null
         : value['preferredRouteHint'] === 'local' || value['preferredRouteHint'] === 'cloud' || value['preferredRouteHint'] === 'codex_cli' || value['preferredRouteHint'] === 'hive' || value['preferredRouteHint'] === 'antigravity_native' ? value['preferredRouteHint'] : undefined
@@ -753,6 +754,8 @@ function dispatch(
         conversationId === null ||
         clientMessageId === null ||
         goalId === null ||
+        hiveProjectId === null ||
+        (hiveProjectId !== undefined && (conversationId !== HIVE_SYSTEM_CHAT_ID || workspacePath !== '')) ||
         (conversationId.length === 0) !== (clientMessageId.length === 0) ||
         preferredRouteHint === undefined ||
         executionKind === undefined ||
@@ -805,6 +808,7 @@ function dispatch(
           workspacePath,
           preferredRouteHint: effectiveRouteHint,
           executionKind,
+          ...(hiveProjectId ? { hiveProjectId } : {}),
           ...(workspaceSelection ? { workspaceSelection } : {}),
           ...(goalId.length > 0 ? { goalId } : {}),
           ...(provider ? { provider } : {}),

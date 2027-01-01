@@ -3059,6 +3059,11 @@ export function HiveDashboard({
   const hiveEventSource = directHiveStateEvent ?? coreHiveStateEvent
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
+  const hiveProjects = hive?.projects ?? []
+  const selectedHiveProject = useMemo(() => {
+    if (hiveProjects.length === 0) return null
+    return selectedHiveProjectId === null ? hiveProjects[0] ?? null : hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? null
+  }, [hiveProjects, selectedHiveProjectId])
   // Only Core can confirm the explicit admission control. Older snapshots
   // intentionally leave the secondary action unavailable.
   const autonomyOwner = coreHiveState ?? hive
@@ -4733,6 +4738,7 @@ export function HiveDashboard({
   const sendHiveMessage = useCallback(async (): Promise<void> => {
     const text = chatDraft.trim()
     if (!api || !connected || sendingMessage || text.length === 0) return
+    if (!selectedHiveProject) { setCommandError(translate('Выберите проект')); return }
     const nextTaskId = typeof globalThis.crypto?.randomUUID === 'function'
       ? `hive-${globalThis.crypto.randomUUID()}`
       : `hive-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
@@ -4755,6 +4761,7 @@ export function HiveDashboard({
         workspacePath: '',
         conversationId: HIVE_SYSTEM_CHAT_ID,
         clientMessageId,
+        hiveProjectId: selectedHiveProject.projectId,
         preferredRouteHint: 'hive',
         executionKind: 'dialogue'
       })
@@ -4795,7 +4802,7 @@ export function HiveDashboard({
     } finally {
       setSendingMessage(false)
     }
-  }, [api, chatDraft, connected, onChatTouched, sendingMessage])
+  }, [api, chatDraft, connected, onChatTouched, sendingMessage, selectedHiveProject])
 
   const budget = hive?.budget ?? EMPTY_BUDGET
   const activeTasks = connected ? hive?.metrics.activeTasks ?? '—' : '—'
@@ -5100,7 +5107,6 @@ export function HiveDashboard({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [hiveChatOpen, hiveSettingsOpen])
-  const hiveProjects = hive?.projects ?? []
   // Верхний бейдж показывает наличие Self-Tools хотя бы у одного проекта.
   // Глобальная автономность отображается отдельно.
   const hiveSelfToolsEnabled = hiveProjects.some((item) => item.permissions.allow_self_tools)
@@ -5111,10 +5117,6 @@ export function HiveDashboard({
         ? 'Автономность Королевы: новые циклы приостановлены'
         : 'Автономность Королевы: включена'
       : 'Автономность Королевы: выключена'
-  const selectedHiveProject = useMemo(() => {
-    if (hiveProjects.length === 0) return null
-    return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
-  }, [hiveProjects, selectedHiveProjectId])
   // These are projected running agents, not reservations or a count of available slots.
   const projectOnlineLabel = connected ? selectedHiveProject?.activeAgentsCount ?? '—' : '—'
   const totalOnlineLabel = connected ? hive?.metrics.totalAgentsOnline ?? '—' : '—'
@@ -5340,6 +5342,7 @@ export function HiveDashboard({
                   setActivityAgentId('')
                 }}
               >
+                {selectedHiveProject === null ? <option value="" disabled>{translate('Выберите проект')}</option> : null}
                 {hiveProjects.map((project) => (
                   <option key={project.projectId} value={project.projectId}>
                     {project.name}
@@ -6200,7 +6203,7 @@ export function HiveDashboard({
                   type="text"
                   className="hive-chat__input"
                   aria-label={translate('Сообщение Королеве Еве')}
-                  placeholder={translate('Напиши задачу или вопрос Королеве Еве...')}
+                  placeholder={translate(selectedHiveProject ? 'Напиши задачу или вопрос Королеве Еве...' : 'Выберите проект')}
                   value={chatDraft}
                   onChange={(changeEvent) => setChatDraft(changeEvent.target.value)}
                   disabled={!connected || sendingMessage}
@@ -6208,7 +6211,7 @@ export function HiveDashboard({
                 <button
                   type="submit"
                   className="hive-chat__send"
-                  disabled={!connected || sendingMessage || chatDraft.trim().length === 0}
+                  disabled={!connected || sendingMessage || !selectedHiveProject || chatDraft.trim().length === 0}
                 >
                   <span className="hive-chat__send-icon" aria-hidden="true">➤</span>{translate('Отправить')}
                 </button>

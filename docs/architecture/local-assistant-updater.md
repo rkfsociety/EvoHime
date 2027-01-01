@@ -169,3 +169,14 @@ the app's older/nonparticipating runtime must fail capability negotiation.
 Native apply cannot begin before verified graceful exit and a transaction that
 includes the exact installed manifest and mandatory generation-bound health
 receipt. The ordinary updater and startup Hive autonomy settings are unchanged.
+
+## Диагностика фоновой установки
+
+Фаза native staged означает, что компоненты подготовлены, но ещё не установлены.
+Shell пишет updater.background_phase только при смене фазы, а
+updater.auto_apply_decision — только при изменении причины ожидания или
+подтверждении готовности. Это фиксированные коды проверки Core, renderer,
+фокуса Евы, ремонта, свежего состояния Улья, периода тишины и worker/backoff;
+содержимое чатов, черновиков, идентификаторы задач и пути в них не передаются.
+Логи помогают различить подготовку от фактического применения, не запускают
+проверку или установку и не меняют существующие условия безопасного перезапуска.

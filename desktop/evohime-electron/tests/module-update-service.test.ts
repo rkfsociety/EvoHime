@@ -931,6 +931,7 @@ describe('ModuleUpdateService', () => {
       mkdirSync(state)
       let idleReady = false
       let beforeAutoApplyCalls = 0
+      const blocked = vi.fn()
       const closes: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
       spawnMock.mockImplementation(() => ({
         once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
@@ -947,6 +948,7 @@ describe('ModuleUpdateService', () => {
         autoApplyOnIdle: true,
         idleCheckIntervalMs: 1_000,
         canAutoApplyOnIdle: () => idleReady,
+        onAutoApplyWorkerBlocked: blocked,
         onBeforeAutoApply: () => { beforeAutoApplyCalls += 1 },
         updaterPath: 'C:\\EvoHime\\evohime-updater.exe',
         installDirectory: join(root, 'install'),
@@ -969,6 +971,7 @@ describe('ModuleUpdateService', () => {
       await vi.advanceTimersByTimeAsync(2_500)
       expect(spawnMock).toHaveBeenCalledTimes(1)
       expect(beforeAutoApplyCalls).toBe(0)
+      expect(blocked).not.toHaveBeenCalled()
 
       // Once idle, next tick invokes onBeforeAutoApply and --apply
       idleReady = true
@@ -990,6 +993,8 @@ describe('ModuleUpdateService', () => {
       // Subsequent idle ticks within backoff must not re-spawn --apply
       await vi.advanceTimersByTimeAsync(5_000)
       expect(spawnMock).toHaveBeenCalledTimes(2)
+      expect(blocked).toHaveBeenCalled()
+      expect(blocked.mock.calls.some(([reason]) => ['updater_retry_backoff', 'updater_not_ready'].includes(reason))).toBe(true)
       service.stop()
     } finally {
       vi.useRealTimers()

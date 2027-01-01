@@ -225,6 +225,11 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
   }
 }
 
+const manualHiveProjects = [
+  { project_id: 'project-first', path: 'C:/Repos/First', name: 'First', permissions: { read: true }, queen: { status: 'idle' } },
+  { project_id: 'project-second', path: 'D:/Repos/Second', name: 'Second', permissions: { read: true }, queen: { status: 'idle' } }
+]
+
 function providerProfile(model: string, configured: boolean): Record<string, unknown> {
   return { model, baseUrl: '', tier: configured ? 'free' : 'paid', configured }
 }
@@ -1870,10 +1875,11 @@ describe('hive dashboard', () => {
     render(
       <HiveDashboard
         connection="connected"
-        events={[event('hive_state.snapshot', snapshot())]}
+        events={[event('hive_state.snapshot', snapshot({ projects: manualHiveProjects }))]}
       />
     )
 
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-second')
     await openQueenChatDrawer()
     const input = await screen.findByLabelText('Сообщение Королеве Еве')
     await user.type(input, 'Исправь баг в коде{enter}')
@@ -1885,6 +1891,7 @@ describe('hive dashboard', () => {
         prompt: 'Исправь баг в коде',
         workspacePath: '',
         conversationId: 'hive-system-chat',
+        hiveProjectId: 'project-second',
         preferredRouteHint: 'hive',
         executionKind: 'dialogue'
       })
@@ -1900,6 +1907,20 @@ describe('hive dashboard', () => {
     })
 
     expect(screen.getByText('Исправь баг в коде')).toBeTruthy()
+    expect(calls.some(call => call.command === 'core.setHiveSetting' || call.command === 'core.hiveProjectLifecycle')).toBe(false)
+  })
+
+  it('manual Hive chat never sends an unscoped prompt after project removal', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ projects: manualHiveProjects }))]} />
+    )
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-second')
+    rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ projects: [manualHiveProjects[0]] }))]} />)
+    await openQueenChatDrawer()
+    await user.type(await screen.findByLabelText('Сообщение Королеве Еве'), 'Не переносить задачу{enter}')
+    expect((screen.getByRole('button', { name: 'Отправить' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(calls.some(call => call.command === 'core.startTask')).toBe(false)
   })
 
   it('ui_shows_queen_typing_indicator', async () => {
@@ -2128,7 +2149,7 @@ describe('hive dashboard', () => {
     const { rerender } = render(
       <HiveDashboard
         connection="connected"
-        events={[event('hive_state.snapshot', snapshot())]}
+        events={[event('hive_state.snapshot', snapshot({ projects: manualHiveProjects }))]}
       />
     )
     await openQueenChatDrawer()
@@ -2142,7 +2163,7 @@ describe('hive dashboard', () => {
         connection="connected"
         events={[
           hiveConversationAcceptError('idempotency_conflict'),
-          event('hive_state.snapshot', snapshot())
+          event('hive_state.snapshot', snapshot({ projects: manualHiveProjects }))
         ]}
       />
     )
@@ -2158,7 +2179,7 @@ describe('hive dashboard', () => {
       <HiveDashboard
         connection="connected"
         events={[
-          event('hive_state.snapshot', snapshot()),
+          event('hive_state.snapshot', snapshot({ projects: manualHiveProjects })),
           event('task.started', { prompt: 'Чужая задача' }, 'another-chat-task')
         ]}
       />
@@ -2588,7 +2609,7 @@ describe('hive dashboard', () => {
     render(
       <HiveDashboard
         connection="connected"
-        events={[event('hive_state.snapshot', snapshot())]}
+        events={[event('hive_state.snapshot', snapshot({ projects: manualHiveProjects }))]}
       />
     )
 
@@ -2603,6 +2624,7 @@ describe('hive dashboard', () => {
         payload: expect.objectContaining({
           prompt: 'Статус роя',
           conversationId: 'hive-system-chat',
+          hiveProjectId: 'project-first',
           workspacePath: ''
         })
       })
@@ -3650,7 +3672,7 @@ describe('hive dashboard', () => {
 
   it('ui_clears_hive_logs_and_chat_visually_without_deleting_backend_state', async () => {
     const events = [
-      event('hive_state.snapshot', snapshot()),
+      event('hive_state.snapshot', snapshot({ projects: manualHiveProjects })),
       event('hive.evolution_dispatched', { task_id: 'eva-pulse-1', items_count: 2 })
     ]
 

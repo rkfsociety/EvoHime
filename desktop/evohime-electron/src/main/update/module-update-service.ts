@@ -37,6 +37,9 @@ export interface ModuleUpdaterStatus {
   readonly completed_modules?: readonly string[]
 }
 
+/** Fixed reasons for a staged update not reaching the application-idle predicate. */
+export type AutoApplyWorkerBlocker = 'updater_worker_busy' | 'updater_not_ready' | 'updater_no_modules' | 'updater_retry_backoff'
+
 export interface ModuleUpdateServiceOptions {
   readonly dataDirectory: string
   readonly branch: string
@@ -55,6 +58,7 @@ export interface ModuleUpdateServiceOptions {
   readonly idleCheckIntervalMs?: number
   /** Predicate returning true only when Core, voice, and user are idle enough for restart. */
   readonly canAutoApplyOnIdle?: () => boolean
+  readonly onAutoApplyWorkerBlocked?: (reason: AutoApplyWorkerBlocker) => void
   /** Called right before an idle-triggered `--apply` starts. */
   readonly onBeforeAutoApply?: () => void
   /** Skip only the first launch check when a transaction has just relaunched the shell. */
@@ -356,10 +360,19 @@ export class ModuleUpdateService {
 
   private tryAutoApplyOnIdle(): void {
     if (!this.options.enabled || !this.options.autoApplyOnIdle) return
-    if (this.checkInFlight || this.stageInFlight || this.applyInFlight) return
-    if (this.current.phase !== 'ready') return
+    if (this.checkInFlight || this.stageInFlight || this.applyInFlight) {
+      this.options.onAutoApplyWorkerBlocked?.('updater_worker_busy')
+      return
+    }
+    if (this.current.phase !== 'ready') {
+      this.options.onAutoApplyWorkerBlocked?.('updater_not_ready')
+      return
+    }
     const modules = this.current.availableModules ?? []
-    if (modules.length === 0) return
+    if (modules.length === 0) {
+      this.options.onAutoApplyWorkerBlocked?.('updater_no_modules')
+      return
+    }
 
     const versions = this.current.availableModuleVersions ?? {}
     const fingerprint = modules.map((module) => `${module}:${versions[module] ?? ''}`).join(',')
@@ -368,7 +381,10 @@ export class ModuleUpdateService {
       this.applyBackoffUntilMs = 0
       this.lastApplyFingerprint = fingerprint
     }
-    if (Date.now() < this.applyBackoffUntilMs) return
+    if (Date.now() < this.applyBackoffUntilMs) {
+      this.options.onAutoApplyWorkerBlocked?.('updater_retry_backoff')
+      return
+    }
     if (this.options.canAutoApplyOnIdle?.() !== true) return
 
     void this.prepareComponents(modules, true)
