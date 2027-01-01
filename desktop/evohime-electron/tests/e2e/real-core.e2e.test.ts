@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import {
   closeSync,
   existsSync,
@@ -7,8 +7,10 @@ import {
   openSync,
   readdirSync,
   readSync,
-  rmSync
+  rmSync,
+  writeFileSync
 } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -16,7 +18,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { CoreEvent, ShellState } from '../../src/shared/api'
-import type { LaunchContext } from '../../src/main/ipc/launch-context'
+import { readLaunchContext, type LaunchContext } from '../../src/main/ipc/launch-context'
 import { CorePipeClient } from '../../src/main/ipc/pipe-client'
 
 /**
@@ -124,24 +126,46 @@ function retainStreamBytes(run: CoreRun, stream: 'stdout' | 'stderr', chunk: Buf
   run[capturedKey] += retained.byteLength
 }
 
+/** SID of the account running the tests, as Core will observe it. */
+function currentUserSid(): string {
+  const whoami = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'whoami.exe')
+  const output = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+  return output.split(',').pop()?.trim().replace(/"/g, '') ?? ''
+}
+
 /** Each Core has private capture state and a private data directory. */
-function startCore(pipeName: string): CoreRun {
+function startCore(pipeName: string): CoreRun & { launchContextPath: string } {
   const dataDir = mkdtempSync(join(tmpdir(), 'evohime-e2e-'))
   dataDirs.push(dataDir)
+  const secret = randomBytes(32).toString('hex')
+  const launchContextPath = join(dataDir, 'session.json')
+  writeFileSync(
+    launchContextPath,
+    JSON.stringify({
+      pipe_name: pipeName,
+      secret,
+      expected_user_sid: currentUserSid(),
+      expected_logon_session: '',
+      issued_at_ms: Date.now()
+    }),
+    'utf8'
+  )
+  const coreEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    EVOHIME_LAUNCH_CONTEXT: launchContextPath,
+    EVOHIME_DATA_DIR: dataDir
+  }
+  delete coreEnv.EVOHIME_DEV_MODE
+  delete coreEnv.EVOHIME_CORE_PIPE
+  delete coreEnv.EVOHIME_SUPERVISOR_LIVENESS_EVENT
   const child = spawn(coreExecutable as string, {
-    env: {
-      ...process.env,
-      EVOHIME_DEV_MODE: '1',
-      EVOHIME_LAUNCH_CONTEXT: undefined,
-      EVOHIME_CORE_PIPE: pipeName,
-      EVOHIME_DATA_DIR: dataDir
-    },
+    env: coreEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
   })
   let resolveClosed: () => void = () => {}
-  const run: CoreRun = {
-    child, dataDir, stdoutBytes: 0, stderrBytes: 0, stdoutSample: [], stderrSample: [],
+  const run: CoreRun & { launchContextPath: string } = {
+    child, dataDir, launchContextPath, stdoutBytes: 0, stderrBytes: 0, stdoutSample: [], stderrSample: [],
     stdoutCapturedBytes: 0, stderrCapturedBytes: 0, intentionalStop: false,
     closedOut: false, exitCode: null, signalCode: null, processErrorCategory: null,
     closed: new Promise<void>((resolvePromise) => { resolveClosed = resolvePromise })
@@ -404,7 +428,19 @@ function safeCoreDiagnostics(run: CoreRun, target: ObservedClient): string {
   ].join(';')
 }
 
-function createClient(pipeName: string): ObservedClient {
+function createClient(pipeName: string, launchContextPath: () => string): ObservedClient {
+  const refreshLaunch = (): LaunchContext => {
+    const context = readLaunchContext({
+      ...process.env,
+      EVOHIME_LAUNCH_CONTEXT: launchContextPath(),
+      EVOHIME_CLIENT_ID: 'e2e-shell',
+      EVOHIME_SESSION_ID: 'e2e-session'
+    })
+    if (context.developerLaunch || context.secret.length !== 64 || context.pipeName !== pipeName) {
+      throw new Error('Authenticated Core launch context is invalid or does not match the requested pipe')
+    }
+    return context
+  }
   const created: ObservedClient = new ObservedClient({
     log: (_level, event, fields) => created.progress.record(event, fields),
     createSocket: (path) => {
@@ -414,15 +450,8 @@ function createClient(pipeName: string): ObservedClient {
       socket.once('connect', () => { progress.phase = 'challenge' })
       return socket
     },
-    launch: {
-      pipeName,
-      clientId: 'e2e-shell',
-      sessionId: 'e2e-session',
-      clientRole: 'shell',
-      secret: '',
-      livenessEvent: '',
-      developerLaunch: true
-    } satisfies LaunchContext,
+    launch: refreshLaunch(),
+    refreshLaunch,
     connectTimeoutMs: 2_000,
     handshakeTimeoutMs: 5_000,
     backoff: { baseMs: 100, maxMs: 500, jitterRatio: 0 }
@@ -485,7 +514,7 @@ describe.runIf(coreExecutable !== null && process.platform === 'win32')('real Co
     const pipeName = `\\\\.\\pipe\\evohime-e2e-${process.pid}-handshake`
     const run = startCore(pipeName)
 
-    const target = createClient(pipeName)
+    const target = createClient(pipeName, () => run.launchContextPath)
     const connected = waitForState(target, run, 'connected', (state) => state.connection === 'connected')
     target.start()
     const state = await connected
@@ -498,7 +527,8 @@ describe.runIf(coreExecutable !== null && process.platform === 'win32')('real Co
     const pipeName = `\\\\.\\pipe\\evohime-e2e-${process.pid}-restart`
     const firstRun = startCore(pipeName)
 
-    const target = createClient(pipeName)
+    let launchContextPath = firstRun.launchContextPath
+    const target = createClient(pipeName, () => launchContextPath)
     target.start()
     await waitForState(target, firstRun, 'first connect', (state) => state.connection === 'connected')
 
@@ -507,6 +537,7 @@ describe.runIf(coreExecutable !== null && process.platform === 'win32')('real Co
 
     target.progress = new PipeProgress()
     const restartedRun = startCore(pipeName)
+    launchContextPath = restartedRun.launchContextPath
     const recovered = await waitForState(target, restartedRun, 'reconnected', (state) => state.connection === 'connected')
     expect(recovered.protocol).toEqual({ major: 1, minor: 0 })
   }, 90_000)
@@ -522,7 +553,7 @@ describe.runIf(coreExecutable !== null && process.platform === 'win32')('real Co
     const pipeName = `\\\\.\\pipe\\evohime-e2e-${process.pid}-workflow`
     const run = startCore(pipeName)
 
-    const target = createClient(pipeName)
+    const target = createClient(pipeName, () => run.launchContextPath)
     const events: CoreEvent[] = []
     target.on('core-event', (event) => events.push(event))
     target.start()
