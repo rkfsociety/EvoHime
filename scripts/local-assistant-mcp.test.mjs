@@ -1015,6 +1015,8 @@ test('expired or revoked grants return exact bounded status and grant-store fail
     notifyInitialized()
     assert.equal((await tool('request_pairing')).value.state,'active')
     assert.equal(await restart(),0)
+    assert.equal((await rpc('initialize',{protocolVersion:'2025-03-26'})).result.protocolVersion,'2025-03-26')
+    notifyInitialized()
     await writeFile(join(root,'eva.store-failure'),'read')
     assert.equal(await stop(),0)
     assert.equal(await restart(),0)

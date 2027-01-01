@@ -257,7 +257,7 @@ export class LocalAssistantChatLifecycle {
         async path=>{
           const target=seedTarget(lease,path)
           const inspect=async(state:OrdinaryChatLifecycleState):Promise<boolean>=>{
-            if(!sameTaskIds(state.taskIds,lease.task_ids)||!this.fresh(lease,epoch)||!this.inactive(lease,state.task_ids)){
+            if(!sameTaskIds(state.taskIds,lease.task_ids)||!this.fresh(lease,epoch)||!this.inactive(lease,state.taskIds)){
               await respond('blocked');return true
             }
             const window=this.getWindow()
