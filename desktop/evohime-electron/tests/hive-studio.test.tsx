@@ -705,7 +705,7 @@ describe('Hive Studio app (2D)', () => {
     await user.click(screen.getByRole('button', { name: 'Настройки улья' }))
     const dialog = screen.getByRole('dialog', { name: 'Настройки улья' })
     expect(within(dialog).getByTestId('watched-repositories-section').querySelectorAll('.hive-watched-repos__item')).toHaveLength(2)
-    expect(within(dialog).getByText('На паузе')).toBeTruthy()
+    expect(within(dialog).getByText('Не запущен')).toBeTruthy()
     await user.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     expect(within(dialog).getByRole('combobox', { name: 'Провайдер Улья' })).toHaveProperty('value', 'literouter')
     expect(within(dialog).getByRole('combobox', { name: 'Резервный провайдер Улья' })).toHaveProperty('value', 'rout')

@@ -876,12 +876,7 @@ mod tests {
         assert!(admission_fenced(&db, Some("local-assistant-chat-a"), "later-task").unwrap());
         assert!(admission_fenced(&db, None, "local-assistant-task-a").unwrap());
         assert!(admission_fenced(&db, Some(&ordinary_chat), "later-task").unwrap());
-        assert!(!admission_fenced(
-            &db,
-            Some(&unrelated_ordinary_chat),
-            "later-task"
-        )
-        .unwrap());
+        assert!(!admission_fenced(&db, Some(&unrelated_ordinary_chat), "later-task").unwrap());
         assert!(!admission_fenced(
             &db,
             Some("local-assistant-chat-b"),
