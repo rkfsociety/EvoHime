@@ -89,6 +89,129 @@ fn git_head(workspace_root: &std::path::Path) -> Option<String> {
     (!head.is_empty()).then(|| head.to_owned())
 }
 
+fn specialist_terminal_for_child(
+    runtime_returned: bool,
+    cancelled: bool,
+    terminal_status: Option<&str>,
+    result_persisted: bool,
+) -> Option<specialist_storage::AssignmentTerminal> {
+    use specialist_storage::AssignmentTerminal;
+
+    if runtime_returned && !result_persisted {
+        return None;
+    }
+    if runtime_returned && terminal_status.is_none_or(|status| status == "completed") {
+        Some(AssignmentTerminal::Completed)
+    } else if cancelled {
+        Some(AssignmentTerminal::Cancelled)
+    } else {
+        Some(AssignmentTerminal::Failed)
+    }
+}
+
+async fn finish_specialist_assignment(
+    journal: &crate::EventJournal,
+    parent_task_id: &str,
+    assignment: &evohime_hive_contract::project_specialists::SpecialistAssignmentPin,
+    ledger: &specialist_storage::AssignmentReservation,
+    terminal: specialist_storage::AssignmentTerminal,
+    runtime_returned: bool,
+    terminal_status: Option<&str>,
+) -> Result<(), ToolError> {
+    {
+        let mut database = journal.database().lock().await;
+        if specialist_storage::finish_assignment(
+            database.connection_mut(),
+            ledger,
+            terminal,
+            crate::task_memory::now_millis() as i64,
+        )
+        .is_err()
+        {
+            // A failed terminal write must not make this specialist reusable.
+            let _ = specialist_storage::mark_assignment_unknown(
+                database.connection_mut(),
+                ledger,
+                crate::task_memory::now_millis() as i64,
+            );
+            return Err(ToolError::Execution(
+                "hive_specialist_receipt_unavailable".into(),
+            ));
+        }
+    }
+    let payload = serde_json::json!({
+        "assignment_id": assignment.assignment_id,
+        "specialist_id": assignment.specialist_id,
+        "child_id": assignment.child_id,
+        "project_id": assignment.project_id,
+        "runtime_returned": runtime_returned,
+        "terminal_status": terminal_status,
+    });
+    if let Err(error) = journal
+        .record_audit(
+            parent_task_id,
+            "hive.specialist.terminal",
+            payload.to_string().as_bytes(),
+        )
+        .await
+    {
+        // The assignment transition and (for successful children) the saved
+        // result are already durable. A secondary audit write must not turn
+        // that confirmed result into a retry-shaped tool failure.
+        tracing::warn!(
+            assignment_id = %assignment.assignment_id,
+            error = %error,
+            "Hive specialist terminal audit could not be stored"
+        );
+    }
+    Ok(())
+}
+
+async fn mark_specialist_result_unverified(
+    journal: &crate::EventJournal,
+    parent_task_id: &str,
+    assignment: &evohime_hive_contract::project_specialists::SpecialistAssignmentPin,
+    ledger: &specialist_storage::AssignmentReservation,
+) {
+    let marked_unknown = {
+        let mut database = journal.database().lock().await;
+        specialist_storage::mark_assignment_unknown(
+            database.connection_mut(),
+            ledger,
+            crate::task_memory::now_millis() as i64,
+        )
+        .is_ok()
+    };
+    if !marked_unknown {
+        tracing::warn!(
+            assignment_id = %assignment.assignment_id,
+            "Hive specialist result persistence failed and assignment could not be marked unknown"
+        );
+        return;
+    }
+    let payload = serde_json::json!({
+        "assignment_id": assignment.assignment_id,
+        "specialist_id": assignment.specialist_id,
+        "child_id": assignment.child_id,
+        "project_id": assignment.project_id,
+        "reason_code": "hive_child_result_persist_failed",
+    });
+    if let Err(error) = journal
+        .record_audit(
+            parent_task_id,
+            "hive.specialist.unknown_outcome",
+            payload.to_string().as_bytes(),
+        )
+        .await
+    {
+        tracing::warn!(
+            assignment_id = %assignment.assignment_id,
+            error = %error,
+            "Hive specialist unknown outcome audit could not be stored"
+        );
+    }
+}
+
 fn effective_hive_child_max_steps(role: &str, requested: Option<usize>) -> usize {
     let requested = requested.unwrap_or(HIVE_CHILD_DEFAULT_STEPS).max(1);
     match role {
@@ -2384,57 +2507,34 @@ impl ToolAgent {
             let ledger = specialist_ledger.as_ref().ok_or_else(|| {
                 ToolError::Execution("hive_specialist_receipt_unavailable".into())
             })?;
-            let terminal = match &result {
-                Ok(_)
-                    if completion_status
-                        .get()
-                        .copied()
-                        .flatten()
-                        .is_none_or(|status| status == "completed") =>
-                {
-                    specialist_storage::AssignmentTerminal::Completed
-                }
-                Err(AgentRunError::Cancelled) => specialist_storage::AssignmentTerminal::Cancelled,
-                _ => specialist_storage::AssignmentTerminal::Failed,
-            };
+            let terminal_status = completion_status.get().copied().flatten();
+            let terminal = specialist_terminal_for_child(
+                result.is_ok(),
+                matches!(&result, Err(AgentRunError::Cancelled)),
+                terminal_status,
+                false,
+            );
             {
-                let mut database = journal.database().lock().await;
                 // The actual child future has returned or drained. Release
-                // process capacity even if the durable transition fails;
-                // storage remains sticky and prevents specialist reuse.
+                // process capacity now. Successful assignments remain durably
+                // running until their returned result is saved below.
                 if let Some(manual) = specialist.as_mut() {
                     manual.release_confirmed();
                 }
                 reservation.release_confirmed();
-                if specialist_storage::finish_assignment(
-                    database.connection_mut(),
+            }
+            if let Some(terminal) = terminal {
+                finish_specialist_assignment(
+                    journal,
+                    parent_task_id,
+                    assignment,
                     ledger,
                     terminal,
-                    crate::task_memory::now_millis() as i64,
+                    result.is_ok(),
+                    terminal_status,
                 )
-                .is_err()
-                {
-                    return Err(ToolError::Execution(
-                        "hive_specialist_receipt_unavailable".into(),
-                    ));
-                }
+                .await?;
             }
-            let payload = serde_json::json!({
-                "assignment_id": assignment.assignment_id,
-                "specialist_id": assignment.specialist_id,
-                "child_id": assignment.child_id,
-                "project_id": assignment.project_id,
-                "runtime_returned": result.is_ok(),
-                "terminal_status": completion_status.get().copied().flatten(),
-            });
-            journal
-                .record_audit(
-                    parent_task_id,
-                    "hive.specialist.terminal",
-                    payload.to_string().as_bytes(),
-                )
-                .await
-                .map_err(|_| ToolError::Execution("hive_specialist_receipt_unavailable".into()))?;
         }
 
         match result {
@@ -2502,6 +2602,19 @@ impl ToolAgent {
                         }
                     };
                     if !persisted {
+                        if let (Some(assignment), Some(ledger), Some(journal)) = (
+                            specialist_assignment.as_ref(),
+                            specialist_ledger.as_ref(),
+                            self.journal.as_ref(),
+                        ) {
+                            mark_specialist_result_unverified(
+                                journal,
+                                parent_task_id,
+                                assignment,
+                                ledger,
+                            )
+                            .await;
+                        }
                         self.record_child_workflow_projection(
                             parent_task_id,
                             &child_task_id,
@@ -2520,6 +2633,32 @@ impl ToolAgent {
                             "hive_child_result_persist_failed: child execution finished but its result was not saved; verify existing workspace changes before any new delegation, do not replay automatically"
                                 .into(),
                         ));
+                    }
+                    if let (Some(assignment), Some(ledger), Some(journal)) = (
+                        specialist_assignment.as_ref(),
+                        specialist_ledger.as_ref(),
+                        self.journal.as_ref(),
+                    ) {
+                        let terminal_status = completion_status.get().copied().flatten();
+                        let terminal = specialist_terminal_for_child(
+                            true,
+                            false,
+                            terminal_status,
+                            true,
+                        )
+                        .ok_or_else(|| {
+                            ToolError::Execution("hive_specialist_receipt_unavailable".into())
+                        })?;
+                        finish_specialist_assignment(
+                            journal,
+                            parent_task_id,
+                            assignment,
+                            ledger,
+                            terminal,
+                            true,
+                            terminal_status,
+                        )
+                        .await?;
                     }
                 }
                 // An execution may return a useful summary without completing
@@ -2865,6 +3004,36 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn specialist_success_is_not_terminal_until_its_result_is_persisted() {
+        use specialist_storage::AssignmentTerminal;
+
+        assert_eq!(
+            specialist_terminal_for_child(true, false, Some("completed"), false),
+            None
+        );
+        assert_eq!(
+            specialist_terminal_for_child(true, false, Some("completed"), true),
+            Some(AssignmentTerminal::Completed)
+        );
+        assert_eq!(
+            specialist_terminal_for_child(true, false, Some("partial"), true),
+            Some(AssignmentTerminal::Failed)
+        );
+        assert_eq!(
+            specialist_terminal_for_child(true, false, Some("failed"), true),
+            Some(AssignmentTerminal::Failed)
+        );
+        assert_eq!(
+            specialist_terminal_for_child(false, true, None, false),
+            Some(AssignmentTerminal::Cancelled)
+        );
+        assert_eq!(
+            specialist_terminal_for_child(false, false, None, false),
+            Some(AssignmentTerminal::Failed)
+        );
+    }
 
     #[test]
     fn targeted_research_requires_content_and_a_locator() {

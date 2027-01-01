@@ -816,6 +816,9 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     const chatArgs={operation_id:proposal,project_id:ordinaryId,chat_id:viewChatId}
     assert.equal((await tool('chat_lifecycle_request',{...chatArgs,action:'purge'})).rpcError,-32602)
     assert.equal((await tool('chat_lifecycle_request',{...chatArgs,chat_id:'foreign',action:'archive'})).rpcError,-32602)
+    const rawChatArgs={...chatArgs,chat_id:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'}
+    assert.equal((await tool('chat_lifecycle_request',{...rawChatArgs,action:'archive'})).value.outcome,'unconfirmed')
+    assert.equal((await tool('chat_lifecycle_request',{...rawChatArgs,action:'delete'})).rpcError,-32602)
     assert.equal((await tool('chat_lifecycle_request',{...chatArgs,action:'archive'})).value.outcome,'unconfirmed')
     await writeFile(join(root,'owner-chat-management'),'explicit fixture opt-in')
     const archivePending=(await tool('chat_lifecycle_request',{...chatArgs,action:'archive'})).value

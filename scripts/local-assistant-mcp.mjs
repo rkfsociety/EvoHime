@@ -285,6 +285,8 @@ const globalViews=['scheduled','operations','listening','hive','settings']
 const chatViews=['chat','chat_context','chat_summary']
 const viewChatIdPattern=/^local-assistant-chat-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const validViewChatId=value=>typeof value==='string'&&value.length===57&&viewChatIdPattern.test(value)
+const lifecycleChatIdPattern=/^(?:local-assistant-chat-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const validLifecycleChatId=value=>typeof value==='string'&&lifecycleChatIdPattern.test(value)
 const uiViewRequestSchema={type:'object',properties:{operation_id:proposalIdSchema,
   view:{type:'string',enum:[...globalViews,...chatViews]},chat_id:{type:'string',pattern:viewChatIdPattern.source,
     description:'Exact previously admitted ordinary chat ID belonging to this grant and currently selected project. Required for chat views only.'}},
@@ -298,7 +300,7 @@ const snapshotRequestSchema={type:'object',properties:{operation_id:proposalIdSc
     {required:['navigation_operation_id','view_generation'],properties:{region:{const:'appearance_theme_cards'}}}
   ]}
 const chatLifecycleActions=['inspect','archive','unarchive','delete']
-const chatLifecycleProperties={operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:viewChatIdPattern.source}}
+const chatLifecycleProperties={operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:lifecycleChatIdPattern.source}}
 const chatLifecycleRequestSchema={type:'object',properties:{...chatLifecycleProperties,action:{type:'string',enum:chatLifecycleActions}},required:['operation_id','project_id','chat_id','action'],additionalProperties:false}
 const chatLifecycleReceiptSchema={type:'object',properties:chatLifecycleProperties,required:['operation_id','project_id','chat_id'],additionalProperties:false}
 const followupStatusSchema={type:'object',properties:{operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:viewChatIdPattern.source}},required:['operation_id','project_id','chat_id'],additionalProperties:false}
@@ -326,7 +328,7 @@ const toolList = [
   {name:'ui_view_receipt',description:'Inspect the safe receipt for an own UI navigation operation by exact ID. Applied means the owner renderer confirmed the selected view and generation; other states are not proof of navigation. Does not start or retry work.',inputSchema:uiViewReceiptSchema},
   {name:'ui_snapshot_request',description:'Request a separately authorized application-only image of an audited, stable Eva interface; sensitive/user-controlled regions may be masked or capture blocked. For app_window explicitly choose region app_window without navigation fields. For appearance_theme_cards pass the exact applied settings navigation operation and generation. Never desktop or other apps. Poll ui_snapshot_receipt for the same operation_id; never retry automatically.',inputSchema:snapshotRequestSchema},
   {name:'ui_snapshot_receipt',description:'Read the exact own snapshot receipt; captured returns one validated PNG image of the Eva window (or legacy appearance theme cards). Unknown is not success; no automatic retry.',inputSchema:uiViewReceiptSchema},
-  {name:'chat_lifecycle_request',description:'Inspect, archive, unarchive or delete one new disposable terminal ordinary chat belonging to this grant, with explicit chat management opt-in. Delete permanently removes that exact chat only with an additional explicit owner deletion grant; never use it for an ordinary user chat. No history access, task launch or project change. Query the same chat_lifecycle_receipt after uncertainty; never retry automatically.',inputSchema:chatLifecycleRequestSchema},
+  {name:'chat_lifecycle_request',description:'Inspect, archive or unarchive one exact ordinary chat in the explicitly granted registered project with owner chat-management opt-in. Existing chats are eligible only when Core confirms their recorded tasks are durably terminal; the owner Shell rechecks exact project/chat identity and active task state before the archive effect. Delete remains limited to this grant’s disposable chat and requires the separate owner deletion grant. No history access, task launch or project change. Query the same chat_lifecycle_receipt after uncertainty; never retry automatically.',inputSchema:chatLifecycleRequestSchema},
   {name:'chat_lifecycle_receipt',description:'Read the exact own chat lifecycle receipt only. No chat content or automatic retry.',inputSchema:chatLifecycleReceiptSchema},
   {name:'cancel_proposal',description:'Cancel one own pending proposal, only with the owner-approved proposal scope. Does not stop running jobs or cancel other grants. For full control provide the exact project_id.',inputSchema:proposalArgsSchema},
 ]
@@ -485,8 +487,9 @@ function uiViewProjection(value,args) {
 function chatLifecycleProjection(value,args) {
   if(!objectValue(value)||value.schema_version!==1||value.operation_id!==args.operation_id
     ||value.project_id!==args.project_id||value.chat_id!==args.chat_id
-    ||!validShellProject(value.project_id)||!validViewChatId(value.chat_id)
+    ||!validShellProject(value.project_id)||!validLifecycleChatId(value.chat_id)
     ||!chatLifecycleActions.includes(value.action)||(Object.hasOwn(args,'action')&&value.action!==args.action)
+    ||(value.action==='delete'&&!value.chat_id.startsWith('local-assistant-chat-'))
     ||!['pending','leased','authorized','applied','blocked','stale','expired','unknown'].includes(value.state)
     ||!safeCount(value.created_at_ms)||!safeCount(value.updated_at_ms)||value.updated_at_ms<value.created_at_ms
     ||(value.state==='applied'?(value.action==='delete'?value.archived!==null||value.deleted!==true:typeof value.archived!=='boolean'||value.deleted!==false):value.archived!==null||value.deleted!==null)
@@ -1029,7 +1032,8 @@ async function handle(request) {
       (uiViewRequest&&!(globalViews.includes(args.view)?!Object.hasOwn(args,'chat_id'):chatViews.includes(args.view)&&validViewChatId(args.chat_id))) ||
       (followupControl&&(!validShellProject(args.project_id)||!validViewChatId(args.chat_id))) ||
       (followupEnqueue&&!validGoal(args.goal)) ||
-      (chatLifecycleControl&&(!validShellProject(args.project_id)||!validViewChatId(args.chat_id))) ||
+      (chatLifecycleControl&&(!validShellProject(args.project_id)||!validLifecycleChatId(args.chat_id))) ||
+      (chatLifecycleRequest&&args.action==='delete'&&!args.chat_id.startsWith('local-assistant-chat-')) ||
       (chatLifecycleRequest&&!chatLifecycleActions.includes(args.action)) ||
       (scheduleSet&&(!validScheduleId(args.schedule_id)||!validDigest(args.expected_revision)||typeof args.enabled!=='boolean')) ||
       (isProposal && (typeof args.proposal_id!=='string' || args.proposal_id.length!==36 || !proposalIdPattern.test(args.proposal_id))) ||

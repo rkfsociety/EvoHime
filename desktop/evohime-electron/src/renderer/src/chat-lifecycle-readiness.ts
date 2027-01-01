@@ -3,7 +3,7 @@ import type { ChatLifecycleReadinessAck, ChatLifecycleReadinessRequest, EvoHimeA
 import type { UiViewSnapshot } from './ui-view-navigation'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-const CHAT_ID = /^local-assistant-chat-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const CHAT_ID = /^(?:local-assistant-chat-)?[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 type ShellApi = Pick<EvoHimeApiV1, 'invoke' | 'subscribe'>
 type Fence = { request: ChatLifecycleReadinessRequest; epoch: number; invalid: boolean; committed: boolean; timer?: ReturnType<typeof setTimeout> }
 
@@ -16,6 +16,7 @@ export function parseChatLifecycleReadiness(raw: unknown): ChatLifecycleReadines
     || typeof value.chatId !== 'string' || !CHAT_ID.test(value.chatId)
     || typeof value.expiresAtMs !== 'number' || !Number.isSafeInteger(value.expiresAtMs) || value.expiresAtMs <= 0
     || (value.action !== 'inspect' && value.action !== 'archive' && value.action !== 'unarchive' && value.action !== 'delete')
+    || (value.action === 'delete' && !value.chatId.startsWith('local-assistant-chat-'))
     || (value.phase !== 'reserve' && value.phase !== 'commit' && value.phase !== 'release')) return null
   return { operationId: value.operationId, generation: value.generation, expiresAtMs: value.expiresAtMs, chatId: value.chatId, phase: value.phase, action: value.action }
 }

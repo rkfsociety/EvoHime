@@ -25,6 +25,8 @@ afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks()})
 describe('private chat lifecycle readiness',()=>{
   it('only accepts exact finite requests and a clean, inactive target',()=>{
     expect(parseChatLifecycleReadiness(request('reserve'))).not.toBeNull()
+    expect(parseChatLifecycleReadiness({...request('reserve'),chatId:'12345678-1234-4234-8234-123456789abc'})).not.toBeNull()
+    expect(parseChatLifecycleReadiness({...request('reserve'),chatId:'12345678-1234-4234-8234-123456789abc',action:'delete'})).toBeNull()
     expect(parseChatLifecycleReadiness({...request('reserve'),chatId:'other-chat'})).toBeNull()
     expect(parseChatLifecycleReadiness({...request('reserve'),phase:'delete'})).toBeNull()
     expect(parseChatLifecycleReadiness({...request('reserve'),action:'delete'})).not.toBeNull()

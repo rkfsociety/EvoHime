@@ -15,7 +15,9 @@ use std::{
 };
 
 use ring::digest::{digest, SHA256};
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
+use rusqlite::{
+    params, params_from_iter, Connection, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
@@ -1238,6 +1240,7 @@ pub use evidence::{
     build_evidence_context, finalize_citations, rag_ledger_projection, verify_document_provenance,
 };
 pub(super) use index::active_generation;
+use index::IndexProcessLock;
 pub use index::{get_index_status, index_workspace};
 pub use retrieval::SearchWorkspaceInput;
 pub(super) use retrieval::{

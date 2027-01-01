@@ -3,7 +3,7 @@ import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { CoreEvent, ShellEvent, ShellState } from '../src/shared/api'
 import { EVENT_CHANNEL } from '../src/shared/channels'
-import type { ChatStore, DisposableOrdinaryLifecycleState, DisposableOrdinarySeedTarget } from '../src/main/chat-store'
+import type { ChatStore, OrdinaryChatLifecycleState, DisposableOrdinarySeedTarget } from '../src/main/chat-store'
 import type { CorePipeClient } from '../src/main/ipc/pipe-client'
 import type { WorkspaceService } from '../src/main/workspace-service'
 import { LocalAssistantChatLifecycle, OWNER_CHAT_LIFECYCLE_REPLY, parseOwnerChatLifecycleLease } from '../src/main/local-assistant-chat-lifecycle'
@@ -19,7 +19,7 @@ const PATH=String.raw`C:\work\repo`
 type Action='inspect'|'archive'|'unarchive'|'delete'
 function lease(now:number,action:Action='archive'){
   return {connection_id:CONNECTION,grant_revision:3,operation_id:OP,project_id:PROJECT,project_version:7,
-    identity_digest:DIGEST,chat_id:CHAT,task_id:TASK,client_message_id:MSG,goal_digest:GOAL,action,generation:GEN,lease:TOKEN,
+    identity_digest:DIGEST,chat_id:CHAT,task_id:TASK,client_message_id:MSG,goal_digest:GOAL,task_ids:[TASK],action,generation:GEN,lease:TOKEN,
     lease_expires_at_ms:now+14_000}
 }
 type ReadinessEvent=Extract<ShellEvent,{kind:'chat-lifecycle-readiness'}>
@@ -27,7 +27,7 @@ type Outcome='ready'|'blocked'|'stale'
 
 function fixture(action:Action='archive'){
   const broker=new EventEmitter()
-  let deleted=false,archived=action==='unarchive',visible=true,marker=true,lock=false,workspaceLock=false
+  let deleted=false,archived=action==='unarchive',visible=true,marker=true,existing=false,existingTasks:string[]=[],lock=false,workspaceLock=false
   let reserve:Outcome='ready',commit:Outcome='ready'
   let failWrite=false,loseAck=false,loseAuthorization=false
   let pollMode:'lease'|'reconcile'|'empty'='lease'
@@ -85,17 +85,27 @@ function fixture(action:Action='archive'){
   const window={webContents:contents,isDestroyed:()=>false,isVisible:()=>visible,isMinimized:()=>false,isEnabled:()=>true,getChildWindows:()=>[]} as unknown as BrowserWindow
   const ipcEvent={sender:contents,senderFrame:frame} as unknown as IpcMainInvokeEvent
   const chats={
-    withDisposableOrdinarySeed:vi.fn(async(target:DisposableOrdinarySeedTarget,callback:(value:DisposableOrdinaryLifecycleState)=>Promise<unknown>,readOnly=false)=>{
+    withDisposableOrdinarySeed:vi.fn(async(target:DisposableOrdinarySeedTarget,callback:(value:OrdinaryChatLifecycleState)=>Promise<unknown>,readOnly=false)=>{
       expect(target).toEqual({connectionId:CONNECTION,grantRevision:3,projectId:PROJECT,projectVersion:7,identityDigest:DIGEST,
         chatId:CHAT,taskId:TASK,clientMessageId:MSG,promptDigest:GOAL,workspacePath:PATH})
       if(!marker||deleted)return null
       lock=true
-      try{return await callback({archived,setArchived:async(value:boolean)=>{
+      try{return await callback({archived,taskIds:[TASK],setArchived:async(value:boolean)=>{
         expect(lock&&workspaceLock).toBe(true);expect(readOnly).toBe(false)
         writes.push(value);archived=value
         if(failWrite)throw new Error('possible write')
         return archived
       },deleteFromList:async()=>{deleted=true}})}finally{lock=false}
+    }),
+    withExistingOrdinaryChat:vi.fn(async(_target:DisposableOrdinarySeedTarget,callback:(value:OrdinaryChatLifecycleState)=>Promise<unknown>,readOnly=false)=>{
+      if(!existing||deleted)return null
+      lock=true
+      try{return await callback({archived,taskIds:existingTasks,setArchived:async(value:boolean)=>{
+        expect(lock&&workspaceLock).toBe(true);expect(readOnly).toBe(false)
+        writes.push(value);archived=value
+        if(failWrite)throw new Error('possible write')
+        return archived
+      },deleteFromList:async()=>{throw new Error('existing delete not supported by this slice')}})}finally{lock=false}
     }),
     withDisposableDeletionObservation:vi.fn(async(_target:unknown,_op:string,cb:()=>Promise<unknown>)=>{if(!deleted)return null;lock=true;try{return await cb()}finally{lock=false}}),
     withOrdinaryMutationDrain:vi.fn(async(callback:()=>Promise<unknown>)=>{lock=true;try{return await callback()}finally{lock=false}})
@@ -109,6 +119,7 @@ function fixture(action:Action='archive'){
   return {owner,client,broker,events,messages,writes,chats,workspaces,ipcEvent,
     setReserve:(value:Outcome)=>{reserve=value},setCommit:(value:Outcome)=>{commit=value},
     setVisible:(value:boolean)=>{visible=value},setMarker:(value:boolean)=>{marker=value},
+    setExisting:(value:boolean)=>{existing=value},setExistingTasks:(value:string[])=>{existingTasks=value},
     setActive:(value:string[]|null)=>{(state as {activeTaskIds?:readonly string[]|null}).activeTaskIds=value},
     setFailWrite:()=>{failWrite=true},setLoseAck:()=>{loseAck=true},setLoseAuthorization:()=>{loseAuthorization=true},
     reconcile:()=>{pollMode='reconcile'},empty:()=>{pollMode='empty'}}
@@ -119,9 +130,16 @@ describe('private owner reversible chat lifecycle',()=>{
     const now=1000,x=lease(now)
     expect(parseOwnerChatLifecycleLease(x,now)).toEqual(x)
     for(const invalid of [{...x,lease_expires_at_ms:now},{...x,lease_expires_at_ms:now+15_001},{...x,action:'purge'},
-      {...x,task_id:MSG},{...x,client_message_id:TASK},{...x,goal_digest:'raw prompt'},{...x,generation:'bad'},{...x,arbitrary:true}]){
+      {...x,task_id:MSG},{...x,client_message_id:TASK},{...x,goal_digest:'raw prompt'},{...x,task_ids:[TASK,TASK]},
+      {...x,generation:'bad'},{...x,arbitrary:true}]){
       expect(parseOwnerChatLifecycleLease(invalid,now)).toBeNull()
     }
+  })
+  it('accepts a raw UI UUID for reversible actions and keeps raw UUID deletion fenced',()=>{
+    const now=1000, raw='32345678-1234-4234-8234-123456789abc'
+    const target={...lease(now),chat_id:raw,task_id:`local-assistant-task-${raw}`,client_message_id:`local-assistant-message-${raw}`}
+    expect(parseOwnerChatLifecycleLease(target,now)).toEqual(target)
+    expect(parseOwnerChatLifecycleLease({...target,action:'delete'},now)).toBeNull()
   })
   it.each(['archive','unarchive','inspect'] as const)('uses both exact renderer phases before %s and observes only the archive bit',async action=>{
     const f=fixture(action)
@@ -147,6 +165,28 @@ describe('private owner reversible chat lifecycle',()=>{
     expect(f.messages.at(-1)?.body?.outcome).toBe('blocked')
     expect(f.messages.some(x=>x.operation.endsWith('_authorize'))).toBe(condition==='commit-stale')
     if(condition==='reserve-blocked'||condition==='commit-stale')expect(f.events.at(-1)?.request.phase).toBe('release')
+  })
+  it('archives an exact pre-existing chat through the owner effect after checking every recorded task',async()=>{
+    const f=fixture('archive')
+    f.setMarker(false);f.setExisting(true);f.setExistingTasks([TASK])
+    await f.owner.pollOnce()
+    expect(f.chats.withExistingOrdinaryChat).toHaveBeenCalledOnce()
+    expect(f.writes).toEqual([true])
+    expect(f.messages.at(-1)?.body?.outcome).toBe('archived')
+  })
+  it('blocks an existing chat while any task recorded in that chat is active',async()=>{
+    const f=fixture('archive')
+    f.setMarker(false);f.setExisting(true);f.setExistingTasks([TASK]);f.setActive([TASK])
+    await f.owner.pollOnce()
+    expect(f.writes).toEqual([])
+    expect(f.messages.at(-1)?.body?.outcome).toBe('blocked')
+  })
+  it('blocks an existing chat when Main and Core task identities differ',async()=>{
+    const f=fixture('archive')
+    f.setMarker(false);f.setExisting(true);f.setExistingTasks([])
+    await f.owner.pollOnce()
+    expect(f.writes).toEqual([])
+    expect(f.messages.at(-1)?.body?.outcome).toBe('blocked')
   })
   it('deletes only after both readiness phases and reconciles exact deleted state',async()=>{
     const f=fixture('delete')

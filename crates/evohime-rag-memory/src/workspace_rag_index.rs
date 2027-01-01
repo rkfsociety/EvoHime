@@ -35,14 +35,22 @@ pub fn index_workspace(
         ));
     }
     let key = workspace_key(&canonical_root)?;
+    // Hold a SQLite process lock on the database file that owns the workspace
+    // index for this entire call. The OS releases this file lock on process
+    // exit, so a later owner can distinguish an orphaned `running` row from a
+    // live indexer without guessing from timestamps.
+    let _process_lock =
+        IndexProcessLock::try_acquire(connection)?.ok_or(RagError::IndexUnavailable)?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = now_ms();
-    connection.execute(
+    // The lock proves that any previous running row has no live owner.
+    transaction.execute(
         "UPDATE workspace_index_runs
          SET status = 'failed', finished_at = ?2, error_summary = '[\"core_restarted\"]'
          WHERE workspace_key = ?1 AND status = 'running'",
         params![key, now],
     )?;
-    let generation: i64 = connection.query_row(
+    let generation: i64 = transaction.query_row(
         "SELECT COALESCE(MAX(generation), 0) + 1 FROM workspace_index_runs WHERE workspace_key = ?1",
         [&key],
         |row| row.get(0),
@@ -52,7 +60,7 @@ pub fn index_workspace(
         generation,
         &sha256_hex(format!("{key}:{now}").as_bytes())[..16]
     );
-    connection.execute(
+    transaction.execute(
         "INSERT INTO workspace_index_runs
          (run_id, workspace_key, generation, status, started_at, scanner_version,
           chunker_version, tokenizer_version, dirty)
@@ -67,6 +75,7 @@ pub fn index_workspace(
             TOKENIZER_VERSION
         ],
     )?;
+    transaction.commit()?;
 
     let outcome = (|| -> Result<IndexSummary, RagError> {
         let (files, initial_excluded) = collect_files(&canonical_root, config)?;
@@ -305,6 +314,78 @@ pub fn index_workspace(
         });
     }
     outcome
+}
+
+/// Holds an OS-backed SQLite write lock on a stable sidecar database for the
+/// duration of one workspace index run. The sidecar is never removed; SQLite
+/// releases its file lock when the connection or owning process exits.
+pub(super) struct IndexProcessLock {
+    connection: Connection,
+}
+
+impl IndexProcessLock {
+    pub(super) fn try_acquire(connection: &Connection) -> Result<Option<Self>, RagError> {
+        let database_path = workspace_index_database_path(connection)?;
+        let mut lock_path = database_path.as_os_str().to_os_string();
+        lock_path.push(".workspace-rag-index-lock");
+        let lock_connection = Connection::open(PathBuf::from(lock_path))?;
+        lock_connection.busy_timeout(Duration::ZERO)?;
+        match lock_connection.execute_batch("BEGIN IMMEDIATE") {
+            Ok(()) => Ok(Some(Self {
+                connection: lock_connection,
+            })),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for IndexProcessLock {
+    fn drop(&mut self) {
+        // The transaction is read-free and has no data to commit. Explicitly
+        // rolling it back releases the SQLite lock; the shared sidecar stays.
+        let _ = self.connection.execute_batch("ROLLBACK");
+    }
+}
+
+fn workspace_index_database_path(connection: &Connection) -> Result<PathBuf, RagError> {
+    let databases = {
+        let mut statement = connection.prepare("PRAGMA database_list")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut index_paths = Vec::new();
+    for (schema, file) in databases {
+        if file.is_empty() {
+            continue;
+        }
+        let quoted_schema = format!("\"{}\"", schema.replace('"', "\"\""));
+        let sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM {quoted_schema}.sqlite_master
+             WHERE type = 'table' AND name = 'workspace_index_runs')"
+        );
+        let owns_index: bool = connection.query_row(&sql, [], |row| row.get(0))?;
+        if owns_index {
+            index_paths.push(PathBuf::from(file));
+        }
+    }
+    if index_paths.len() != 1 {
+        return Err(RagError::IndexUnavailable);
+    }
+    index_paths
+        .pop()
+        .ok_or(RagError::IndexUnavailable)?
+        .canonicalize()
+        .map_err(RagError::Io)
 }
 
 pub fn active_generation(

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { BrowserWindow, IpcMainInvokeEvent, WebFrameMain } from 'electron'
 import type { CoreEvent, ShellEvent, ShellState } from '@shared/api'
 import { EVENT_CHANNEL } from '@shared/channels'
-import type { ChatStore, DisposableOrdinarySeedTarget } from './chat-store'
+import type { ChatStore, OrdinaryChatLifecycleState, DisposableOrdinarySeedTarget } from './chat-store'
 import type { CorePipeClient } from './ipc/pipe-client'
 import type { WorkspaceService } from './workspace-service'
 
@@ -26,6 +26,7 @@ interface Target {
   task_id: string
   client_message_id: string
   goal_digest: string
+  task_ids: string[]
   action: Action
   generation: string
   lease_expires_at_ms: number
@@ -53,15 +54,19 @@ function uuid(x:unknown):x is string {return typeof x==='string'&&UUID.test(x)}
 function idWithPrefix(x:unknown,prefix:string):x is string {return typeof x==='string'&&x.startsWith(prefix)&&uuid(x.slice(prefix.length))}
 function positive(x:unknown):x is number {return typeof x==='number'&&Number.isSafeInteger(x)&&x>0}
 const TARGET_KEYS=['connection_id','grant_revision','operation_id','project_id','project_version','identity_digest',
-  'chat_id','task_id','client_message_id','goal_digest','action','generation','lease_expires_at_ms']
+  'chat_id','task_id','client_message_id','goal_digest','task_ids','action','generation','lease_expires_at_ms']
 function parseTarget(value:unknown,now:number,withLease:boolean):Target|null {
   const x=record(value)
   if(!x||!onlyKeys(x,withLease?[...TARGET_KEYS,'lease']:TARGET_KEYS)
     ||!idWithPrefix(x.connection_id,'local-assistant-')||!uuid(x.operation_id)||!uuid(x.generation)
     ||!positive(x.grant_revision)||!positive(x.project_version)||typeof x.project_id!=='string'||!PROJECT.test(x.project_id)
     ||typeof x.identity_digest!=='string'||!DIGEST.test(x.identity_digest)||typeof x.goal_digest!=='string'||!DIGEST.test(x.goal_digest)
-    ||!idWithPrefix(x.chat_id,'local-assistant-chat-')||x.task_id!==x.chat_id.replace('local-assistant-chat-','local-assistant-task-')
-    ||x.client_message_id!==x.chat_id.replace('local-assistant-chat-','local-assistant-message-')
+    ||!(idWithPrefix(x.chat_id,'local-assistant-chat-')||uuid(x.chat_id))
+    ||(x.action==='delete'&&!idWithPrefix(x.chat_id,'local-assistant-chat-'))
+    ||x.task_id!==`local-assistant-task-${idWithPrefix(x.chat_id,'local-assistant-chat-')?x.chat_id.slice('local-assistant-chat-'.length):x.chat_id}`
+    ||x.client_message_id!==`local-assistant-message-${idWithPrefix(x.chat_id,'local-assistant-chat-')?x.chat_id.slice('local-assistant-chat-'.length):x.chat_id}`
+    ||!Array.isArray(x.task_ids)||x.task_ids.length>160||x.task_ids.some(id=>!idWithPrefix(id,'local-assistant-task-'))
+    ||new Set(x.task_ids).size!==x.task_ids.length
     ||(x.action!=='inspect'&&x.action!=='archive'&&x.action!=='unarchive'&&x.action!=='delete')
     ||!positive(x.lease_expires_at_ms)||x.lease_expires_at_ms<=now||x.lease_expires_at_ms>now+15_000
     ||(withLease&&!uuid(x.lease)))return null
@@ -74,6 +79,9 @@ function seedTarget(t:Target,path:string):DisposableOrdinarySeedTarget {
   return {connectionId:t.connection_id,grantRevision:t.grant_revision,projectId:t.project_id,projectVersion:t.project_version,
     identityDigest:t.identity_digest,chatId:t.chat_id,taskId:t.task_id,clientMessageId:t.client_message_id,
     promptDigest:t.goal_digest,workspacePath:path}
+}
+function sameTaskIds(actual:readonly string[],expected:readonly string[]):boolean{
+  return actual.length===expected.length&&actual.every((id,index)=>id===expected[index])
 }
 function observed(archived:boolean):'archived'|'unarchived' {return archived?'archived':'unarchived'}
 
@@ -121,9 +129,9 @@ export class LocalAssistantChatLifecycle {
     return !this.stopped&&epoch===this.epoch&&this.client.state.connection==='connected'&&this.client.state.capabilities.includes(CAPABILITY)
   }
   private fresh(t:Target,epoch:number):boolean{return this.live(epoch)&&Date.now()<t.lease_expires_at_ms}
-  private inactive(t:Target):boolean{
+  private inactive(t:Target,taskIds:readonly string[]=[]):boolean{
     const active=this.client.state.activeTaskIds
-    return Array.isArray(active)&&!active.includes(t.task_id)
+    return Array.isArray(active)&&![t.task_id,...taskIds].some(taskId=>active.includes(taskId))
   }
   private readyWindow(window:BrowserWindow|null):window is BrowserWindow{
     try{return window!==null&&window===this.getWindow()&&!window.isDestroyed()&&window.isVisible()&&!window.isMinimized()&&window.isEnabled()
@@ -246,49 +254,57 @@ export class LocalAssistantChatLifecycle {
     }
     try{
       const result=await this.workspaces.withRegisteredMembership(lease.project_id,lease.project_version,lease.identity_digest,
-        async path=>await this.chats.withDisposableOrdinarySeed(seedTarget(lease,path),async state=>{
-          if(!this.fresh(lease,epoch)||!this.inactive(lease)){await respond('blocked');return true}
-          const window=this.getWindow()
-          if(!this.readyWindow(window)){await respond('blocked');return true}
-          const p:Pending={target:lease,window,frame:window.webContents.mainFrame,epoch,phase:'reserve',
-            expiresAtMs:lease.lease_expires_at_ms,invalidated:false,finish:null}
-          this.pending=p
-          try{
-            if(!await this.readiness(p,'reserve',lease.lease_expires_at_ms)||!this.frameLive(p)||!this.inactive(lease)){
+        async path=>{
+          const target=seedTarget(lease,path)
+          const inspect=async(state:OrdinaryChatLifecycleState):Promise<boolean>=>{
+            if(!sameTaskIds(state.taskIds,lease.task_ids)||!this.fresh(lease,epoch)||!this.inactive(lease,state.task_ids)){
               await respond('blocked');return true
             }
-            const authorized=await this.authorize(lease,epoch)
-            if(!authorized){
-              // Authorization may have committed; never claim blocked or
-              // retry on an uncertain owner reply.
+            const window=this.getWindow()
+            if(!this.readyWindow(window)){await respond('blocked');return true}
+            const p:Pending={target:lease,window,frame:window.webContents.mainFrame,epoch,phase:'reserve',
+              expiresAtMs:lease.lease_expires_at_ms,invalidated:false,finish:null}
+            this.pending=p
+            try{
+              if(!await this.readiness(p,'reserve',lease.lease_expires_at_ms)||!this.frameLive(p)||!this.inactive(lease,lease.task_ids)){
+                await respond('blocked');return true
+              }
+              const authorized=await this.authorize(lease,epoch)
+              if(!authorized){
+                // Authorization may have committed; never claim blocked or
+                // retry on an uncertain owner reply.
+                return true
+              }
+              auth=authorized
+              if(!await this.readiness(p,'commit',auth.lease_expires_at_ms)||!this.frameLive(p)||!this.inactive(lease,lease.task_ids)){
+                await respond('blocked');return true
+              }
+              if(lease.action==='inspect'){
+                await respond(observed(state.archived));return true
+              }
+              const desired=lease.action==='archive'
+              // No new local mutation can begin once readiness/socket/deadline
+              // was invalidated. An in-flight atomic write may finish late;
+              // durable Core fencing survives it and reconciliation observes it.
+              if(!this.fresh(auth,epoch)||!this.frameLive(p)){await respond('blocked');return true}
+              attempted=true
+              if(lease.action==='delete'){
+                await state.deleteFromList(lease.operation_id,lease.generation)
+                await respond('deleted')
+              }else{
+                const current=await state.setArchived(desired)
+                await respond(observed(current))
+              }
               return true
-            }
-            auth=authorized
-            if(!await this.readiness(p,'commit',auth.lease_expires_at_ms)||!this.frameLive(p)||!this.inactive(lease)){
-              await respond('blocked');return true
-            }
-            if(lease.action==='inspect'){
-              await respond(observed(state.archived));return true
-            }
-            const desired=lease.action==='archive'
-            // No new local mutation can begin once readiness/socket/deadline
-            // was invalidated. An in-flight atomic write may finish late;
-            // durable Core fencing survives it and reconciliation observes it.
-            if(!this.fresh(auth,epoch)||!this.frameLive(p)){await respond('blocked');return true}
-            attempted=true
-            if(lease.action==='delete'){
-              await state.deleteFromList(lease.operation_id,lease.generation)
-              await respond('deleted')
-            }else{
-              const current=await state.setArchived(desired)
-              await respond(observed(current))
-            }
-            return true
-          }catch{
-            await respond(attempted?'unknown':'blocked')
-            return true
-          }finally{this.release(p)}
-        }))
+            }catch{
+              await respond(attempted?'unknown':'blocked')
+              return true
+            }finally{this.release(p)}
+          }
+          const disposable=await this.chats.withDisposableOrdinarySeed(target,inspect)
+          if(disposable!==null||lease.action==='delete')return disposable
+          return this.chats.withExistingOrdinaryChat(target,inspect)
+        })
       if(result===null&&!acked)await respond('blocked')
     }catch{
       // Once write may have begun, never allow a definite non-effect receipt.
@@ -309,15 +325,21 @@ export class LocalAssistantChatLifecycle {
     let sent=false
     try{
       await this.workspaces.withRegisteredMembership(t.project_id,t.project_version,t.identity_digest,async path=>{
+        const target=seedTarget(t,path)
         if(t.action==='delete'){
-          await this.chats.withDisposableDeletionObservation(seedTarget(t,path),t.operation_id,async()=>{sent=true;await send('deleted');return true})
+          await this.chats.withDisposableDeletionObservation(target,t.operation_id,async()=>{sent=true;await send('deleted');return true})
           if(sent)return true
         }
-        return this.chats.withDisposableOrdinarySeed(seedTarget(t,path),async state=>{
+        const observe=async(state:OrdinaryChatLifecycleState):Promise<boolean>=>{
+          if(!sameTaskIds(state.taskIds,t.task_ids))return false
           sent=true
           await send(observed(state.archived))
           return true
-        },true)})
+        }
+        const disposable=await this.chats.withDisposableOrdinarySeed(target,observe,true)
+        if(disposable!==null||t.action==='delete')return disposable
+        return this.chats.withExistingOrdinaryChat(target,observe,true)
+      })
     }catch{/* could not establish exact observed state */}
     if(!sent)await this.chats.withOrdinaryMutationDrain(async()=>{await send('unavailable')})
   }

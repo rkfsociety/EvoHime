@@ -1043,9 +1043,10 @@ fn ui_view_target_digest(view: &str, chat_id: Option<&str>) -> Result<String, St
 
 fn valid_chat_lifecycle_target(project_id: &str, chat_id: &str) -> bool {
     valid_shell_project(project_id)
-        && chat_id
+        && (chat_id
             .strip_prefix("local-assistant-chat-")
             .is_some_and(valid_uuid)
+            || valid_uuid(chat_id))
 }
 
 fn valid_chat_lifecycle_action(action: &str) -> bool {
@@ -1066,6 +1067,7 @@ fn chat_lifecycle_digest(
 ) -> Result<String, String> {
     if !valid_chat_lifecycle_target(project_id, chat_id)
         || action.is_some_and(|action| !valid_chat_lifecycle_action(action))
+        || action == Some("delete") && chat_id.strip_prefix("local-assistant-chat-").is_none()
     {
         return Err("invalid_local_bridge_chat_lifecycle".into());
     }
@@ -1116,6 +1118,7 @@ fn safe_chat_lifecycle_receipt(
         || value["chat_id"].as_str() != Some(chat_id)
         || !valid_chat_lifecycle_target(project_id, chat_id)
         || !valid_chat_lifecycle_action(action)
+        || action == "delete" && chat_id.strip_prefix("local-assistant-chat-").is_none()
         || expected_action.is_some_and(|expected| expected != action)
         || !matches!(
             state,
@@ -4401,6 +4404,11 @@ mod projection_tests {
             hash(delete_canonical.as_bytes())
         );
         assert!(chat_lifecycle_digest(&project, chat, Some("purge")).is_err());
+        let ordinary_chat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+        assert!(chat_lifecycle_digest(&project, ordinary_chat, Some("archive")).is_ok());
+        assert!(chat_lifecycle_digest(&project, ordinary_chat, Some("inspect")).is_ok());
+        assert!(chat_lifecycle_digest(&project, ordinary_chat, Some("delete")).is_err());
+        assert!(chat_lifecycle_digest(&project, ordinary_chat, None).is_ok());
         let mut receipt = json!({
             "schema_version":1,"operation_id":id,"project_id":project,"chat_id":chat,
             "action":"archive","state":"pending","archived":null,"deleted":null,"created_at_ms":10,

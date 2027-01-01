@@ -385,6 +385,126 @@ fn cancelled_run_keeps_old_published_generation() {
 }
 
 #[test]
+fn process_lock_fences_other_client_and_releases_for_orphan_recovery() {
+    let mut fixture = Fixture::new("cross-client-index-owner");
+    fixture.write("README.md", "published evidence\n");
+    let fallback = fixture.index();
+    fixture.write("README.md", "newer published evidence\n");
+    let published = fixture.index();
+    let mut peer = LocalDatabase::open(&fixture.database_path).unwrap();
+    let peer_connection = peer.connection_mut();
+    let owner = IndexProcessLock::try_acquire(peer_connection)
+        .unwrap()
+        .unwrap();
+    peer_connection
+        .execute(
+            "INSERT INTO workspace_index_runs
+             SELECT 'peer-active-run', workspace_key, 3, 'running', started_at, NULL, NULL,
+                    scanner_version, chunker_version, tokenizer_version, 0, 0, 0, 0, '[]', 1
+             FROM workspace_index_runs WHERE run_id = ?1",
+            [&published.run_id],
+        )
+        .unwrap();
+    peer_connection
+        .execute(
+            "INSERT INTO workspace_documents
+             SELECT 'peer-staging-document', workspace_key, path, 3, language, mime, file_hash,
+                    size_bytes, encoding, decode_status, last_modified, indexed_at, status,
+                    redaction_status, is_secret_path
+             FROM workspace_documents WHERE workspace_key = ?1 AND generation = ?2 LIMIT 1",
+            params![published.workspace_key, published.generation],
+        )
+        .unwrap();
+
+    let rejected = index_workspace(
+        fixture.database.connection_mut(),
+        &fixture.root,
+        &IndexConfig::default(),
+        false,
+        || false,
+        |_| {},
+    );
+    assert!(matches!(rejected, Err(RagError::IndexUnavailable)));
+    let peer_status: String = fixture
+        .database
+        .connection()
+        .query_row(
+            "SELECT status FROM workspace_index_runs WHERE run_id = 'peer-active-run'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let staging_rows: i64 = fixture
+        .database
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM workspace_documents
+             WHERE workspace_key = ?1 AND generation = 3",
+            [&published.workspace_key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(peer_status, "running");
+    assert_eq!(staging_rows, 1);
+    assert_eq!(
+        active_generation(fixture.database.connection(), &published.workspace_key).unwrap(),
+        Some(published.generation)
+    );
+    let fallback_rows: i64 = fixture
+        .database
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM document_chunks WHERE workspace_key = ?1 AND generation = ?2",
+            params![published.workspace_key, fallback.generation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fallback_rows, fallback.chunks as i64);
+
+    // Dropping the process-lifetime SQLite lock models owner termination: the
+    // next independent client can now prove the old running row is orphaned.
+    drop(owner);
+    let recovered = fixture.index();
+    assert_eq!(recovered.status, "published");
+    assert_eq!(recovered.generation, 4);
+    assert_eq!(
+        active_generation(fixture.database.connection(), &published.workspace_key).unwrap(),
+        Some(recovered.generation)
+    );
+    let retained_fallback_rows: i64 = fixture
+        .database
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM document_chunks WHERE workspace_key = ?1 AND generation = ?2",
+            params![published.workspace_key, published.generation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained_fallback_rows, published.chunks as i64);
+    let orphan_status: String = fixture
+        .database
+        .connection()
+        .query_row(
+            "SELECT status FROM workspace_index_runs WHERE run_id = 'peer-active-run'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let orphan_rows: i64 = fixture
+        .database
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM workspace_documents
+             WHERE workspace_key = ?1 AND generation = 3",
+            [&published.workspace_key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphan_status, "failed");
+    assert_eq!(orphan_rows, 0);
+}
+
+#[test]
 fn secret_binary_and_ragignore_paths_never_enter_index() {
     let mut fixture = Fixture::new("secrets");
     fixture.write("README.md", "public needle");

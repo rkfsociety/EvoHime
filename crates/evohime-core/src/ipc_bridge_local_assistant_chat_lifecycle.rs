@@ -1,6 +1,6 @@
-//! Signed archive and separately consented list removal for the same grant's marked ordinary chat.
-//! Owner Main proves live disposable marker and renderer readiness. Core fences
-//! exact admissions; an unknown outcome is never replayed or released by expiry.
+//! Signed archive for exact ordinary chats and separately consented removal of
+//! the same grant's marked disposable chat. Owner Main proves exact chat identity
+//! and renderer readiness. Core fences exact admissions; unknown effects remain fenced.
 use super::{
     active_scope, load_active_connection, public_fingerprint, valid_hex, valid_proposal_id,
 };
@@ -47,14 +47,17 @@ pub(super) struct Target {
 }
 impl Target {
     fn validate(&self) -> Result<(), &'static str> {
+        let disposable_chat = self
+            .chat_id
+            .strip_prefix("local-assistant-chat-")
+            .is_some_and(valid_proposal_id);
+        let existing_ui_chat = self.action != Action::Delete
+            && crate::ordinary_chat_turn_queue::ordinary_chat_id(&self.chat_id);
         if !self
             .project_id
             .strip_prefix("shell-project-")
             .is_some_and(|id| valid_hex(id, 32))
-            || !self
-                .chat_id
-                .strip_prefix("local-assistant-chat-")
-                .is_some_and(valid_proposal_id)
+            || !(disposable_chat || existing_ui_chat)
         {
             return Err("invalid_request");
         }
@@ -183,15 +186,26 @@ fn same_grant(row: &Row, grant: &ChannelConnection, current: i64) -> bool {
         && public_fingerprint(&grant.external_identity).is_ok_and(|fp| fp == row.fingerprint)
 }
 fn binding_matches(db: &LocalDatabase, row: &Row, current: i64) -> bool {
-    load_active_connection(db.connection(), &row.seed.connection_id, current)
-        .is_ok_and(|grant| same_grant(row, &grant, current))
-        && fence::sole_terminal_seed(
+    let seed_matches = if row.action == "delete" {
+        fence::sole_terminal_seed(
             db,
             &row.seed.connection_id,
             row.seed.grant_revision,
             &row.seed.project_id,
             &row.seed.chat_id,
         )
+    } else {
+        fence::existing_ordinary_chat_seed(
+            db,
+            &row.seed.connection_id,
+            row.seed.grant_revision,
+            &row.seed.project_id,
+            &row.seed.chat_id,
+        )
+    };
+    load_active_connection(db.connection(), &row.seed.connection_id, current)
+        .is_ok_and(|grant| same_grant(row, &grant, current))
+        && seed_matches
         .is_ok_and(|seed| seed.as_ref() == Some(&row.seed))
 }
 fn projection(row: &Row) -> Value {
@@ -269,9 +283,10 @@ pub(super) fn submit_or_receipt(
         || !project
             .strip_prefix("shell-project-")
             .is_some_and(|id| valid_hex(id, 32))
-        || !chat
+        || !(chat
             .strip_prefix("local-assistant-chat-")
             .is_some_and(valid_proposal_id)
+            || crate::ordinary_chat_turn_queue::ordinary_chat_id(chat))
     {
         return Err("invalid_request");
     }
@@ -310,10 +325,14 @@ pub(super) fn submit_or_receipt(
         }
     } else {
         let target = target.ok_or("operation_not_available")?;
-        let seed =
+        let seed_result = if target.action == Action::Delete {
             fence::sole_terminal_seed(db, &grant.connection_id, grant.revision, project, chat)
-                .map_err(|_| "storage_failed")?
-                .ok_or("chat_not_available")?;
+        } else {
+            fence::existing_ordinary_chat_seed(db, &grant.connection_id, grant.revision, project, chat)
+        };
+        let seed = seed_result
+            .map_err(|_| "storage_failed")?
+            .ok_or("chat_not_available")?;
         if fence::admission_fenced(&tx, Some(chat), &seed.task_id).map_err(|_| "storage_failed")? {
             return Err("chat_lifecycle_busy");
         }
@@ -340,11 +359,25 @@ pub(super) fn submit_or_receipt(
     tx.commit().map_err(|_| "storage_failed")?;
     Ok(result)
 }
-fn owner_fields(row: &Row, generation: &str, deadline: i64) -> Value {
-    json!({"connection_id":row.seed.connection_id,"grant_revision":row.seed.grant_revision,"operation_id":row.operation,
+fn owner_fields(db: &Connection, row: &Row, generation: &str, deadline: i64) -> Result<Value, &'static str> {
+    let mut statement = db
+        .prepare(
+            "SELECT task_id FROM conversation_log_events WHERE conversation_id=?1 AND task_id IS NOT NULL GROUP BY task_id ORDER BY MIN(sequence)",
+        )
+        .map_err(|_| "storage_failed")?;
+    let task_ids = statement
+        .query_map([&row.seed.chat_id], |record| record.get::<_, String>(0))
+        .map_err(|_| "storage_failed")?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "storage_failed")?;
+    drop(statement);
+    if task_ids.len() > 160 {
+        return Err("chat_not_available");
+    }
+    Ok(json!({"connection_id":row.seed.connection_id,"grant_revision":row.seed.grant_revision,"operation_id":row.operation,
         "project_id":row.seed.project_id,"project_version":row.seed.project_version,"identity_digest":row.seed.identity_digest,
         "chat_id":row.seed.chat_id,"task_id":row.seed.task_id,"client_message_id":row.seed.message_id,"goal_digest":row.seed.goal_digest,
-        "action":row.action,"generation":generation,"lease_expires_at_ms":deadline})
+        "task_ids":task_ids,"action":row.action,"generation":generation,"lease_expires_at_ms":deadline}))
 }
 pub(super) fn owner_poll(db: &LocalDatabase, session: &str) -> Result<Value, &'static str> {
     if session.is_empty() {
@@ -365,7 +398,7 @@ pub(super) fn owner_poll(db: &LocalDatabase, session: &str) -> Result<Value, &'s
             let generation = uuid::Uuid::new_v4().to_string();
             let deadline = current.saturating_add(LEASE_MS);
             if tx.execute("UPDATE local_assistant_chat_lifecycle_operations SET reconcile_generation=?3,reconcile_owner=?4,reconcile_expires=?5 WHERE connection_id=?1 AND operation_id=?2 AND state='unknown' AND fenced=1 AND reconcile_generation IS NULL",params![connection,operation,generation,session,deadline]).map_err(|_|"storage_failed")?!=1{return Err("chat_lifecycle_stale");}
-            reconciliation = owner_fields(&row, &generation, deadline);
+            reconciliation = owner_fields(db.connection(), &row, &generation, deadline)?;
         } else {
             let pending:Option<(String,String)>=tx.query_row("SELECT connection_id,operation_id FROM local_assistant_chat_lifecycle_operations WHERE state='pending' ORDER BY created_at,operation_id LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|"storage_failed")?;
             if let Some((connection, operation)) = pending {
@@ -380,7 +413,7 @@ pub(super) fn owner_poll(db: &LocalDatabase, session: &str) -> Result<Value, &'s
                         return Err("chat_lifecycle_stale");
                     }
                     if tx.execute("UPDATE local_assistant_chat_lifecycle_operations SET state='leased',generation=?3,lease=?4,owner_session=?5,lease_expires=?6,updated_at=?7 WHERE connection_id=?1 AND operation_id=?2 AND state='pending'",params![connection,operation,generation,lease,session,deadline,current]).map_err(|_|"storage_failed")?!=1{return Err("chat_lifecycle_stale");}
-                    request = owner_fields(&row, &generation, deadline);
+                    request = owner_fields(db.connection(), &row, &generation, deadline)?;
                     request["lease"] = json!(lease);
                 }
             }
@@ -667,6 +700,16 @@ mod tests {
             target.digest().unwrap(),
             crate::sha256_hex(canonical.as_bytes())
         );
+        let ordinary: Target = serde_json::from_value(
+            json!({"project_id":project,"chat_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","action":"archive"}),
+        )
+        .unwrap();
+        assert!(ordinary.digest().is_ok());
+        let ordinary_delete: Target = serde_json::from_value(
+            json!({"project_id":project,"chat_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","action":"delete"}),
+        )
+        .unwrap();
+        assert!(ordinary_delete.digest().is_err());
         let delete: Target =
             serde_json::from_value(json!({"project_id":project,"chat_id":chat,"action":"delete"}))
                 .unwrap();

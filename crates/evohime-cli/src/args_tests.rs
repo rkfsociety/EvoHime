@@ -623,6 +623,14 @@ fn chat_lifecycle_parser_rejects_noncanonical_targets_and_generic_purge() {
     );
     args[6] = "purge".into();
     assert!(parse_args(&args).is_err());
+    args[5] = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee".into();
+    args[6] = "archive".into();
+    assert!(matches!(
+        parse_args(&args),
+        Ok(Command::BridgeChatLifecycle { action: Some(action), .. }) if action == "archive"
+    ));
+    args[6] = "delete".into();
+    assert!(parse_args(&args).is_err());
     args.pop();
     args[1] = "chat-lifecycle-receipt".into();
     assert!(matches!(

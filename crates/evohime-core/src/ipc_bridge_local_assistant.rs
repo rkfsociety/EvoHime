@@ -1401,6 +1401,13 @@ fn valid_proposal_id(value: &str) -> bool {
     })
 }
 
+fn valid_chat_lifecycle_id(value: &str) -> bool {
+    value
+        .strip_prefix("local-assistant-chat-")
+        .is_some_and(valid_proposal_id)
+        || crate::ordinary_chat_turn_queue::ordinary_chat_id(value)
+}
+
 fn valid_goal(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= store::MAX_LOCAL_PROPOSAL_GOAL_BYTES
@@ -3774,9 +3781,7 @@ impl IpcBridge {
                 };
                 if !valid_proposal_id(&operation_id)
                     || !valid_project_id(&project_id)
-                    || !chat_id
-                        .strip_prefix("local-assistant-chat-")
-                        .is_some_and(valid_proposal_id)
+                    || !valid_chat_lifecycle_id(&chat_id)
                 {
                     return Err("invalid_request");
                 }
@@ -4575,6 +4580,16 @@ mod signed_followup_scope_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_ipc_accepts_only_canonical_prefixed_or_ordinary_chat_ids() {
+        assert!(valid_chat_lifecycle_id(
+            "local-assistant-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ));
+        assert!(valid_chat_lifecycle_id("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"));
+        assert!(!valid_chat_lifecycle_id("selected-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"));
+        assert!(!valid_chat_lifecycle_id("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee-extra"));
+    }
 
     #[test]
     fn specialist_outer_payload_limit_requires_exact_authenticated_cli_capability() {

@@ -21,6 +21,13 @@ fn valid_bridge_connection(value: &str) -> bool {
         .is_some_and(valid_bridge_uuid)
 }
 
+fn valid_bridge_lifecycle_chat(value: &str) -> bool {
+    value
+        .strip_prefix("local-assistant-chat-")
+        .is_some_and(valid_bridge_uuid)
+        || valid_bridge_uuid(value)
+}
+
 fn bridge_project_arg(args: &[String], start: usize) -> Result<Option<String>, ParseError> {
     match args.get(start..) {
         Some([]) => Ok(None),
@@ -425,17 +432,17 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                         id.strip_prefix("shell-project-")
                             .is_some_and(valid_bridge_digest)
                     })
-                    && args.get(5).is_some_and(|id| {
-                        id.strip_prefix("local-assistant-chat-")
-                            .is_some_and(valid_bridge_uuid)
-                    }) =>
+                    && args.get(5).is_some_and(|id| valid_bridge_lifecycle_chat(id)) =>
             {
                 let action = match (args[1].as_str(), args.get(6..)) {
                     ("chat-lifecycle-request", Some([action]))
                         if matches!(
                             action.as_str(),
                             "inspect" | "archive" | "unarchive" | "delete"
-                        ) =>
+                        ) && (action != "delete"
+                            || args[5]
+                                .strip_prefix("local-assistant-chat-")
+                                .is_some_and(valid_bridge_uuid)) =>
                     {
                         Some(action.clone())
                     }

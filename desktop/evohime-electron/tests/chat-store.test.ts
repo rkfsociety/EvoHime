@@ -170,6 +170,24 @@ describe('chat store', () => {
     expect(await newStore(f.path).withDisposableOrdinarySeed(f.target,async state=>state.archived,true)).toBe(false)
   })
 
+  it('archives an exact pre-existing ordinary chat without manufacturing a disposable seed',async()=>{
+    const path=storePath(),workspacePath='C:\\work\\project'
+    const suffix='62345678-1234-4234-8234-123456789abc'
+    const chatId=suffix
+    const store=new ChatStore(path,()=>1,()=>chatId)
+    await store.create(workspacePath)
+    const target={connectionId:'local-assistant-22345678-1234-4234-8234-123456789abc',grantRevision:4,
+      projectId:shellProjectId(workspacePath),projectVersion:2,identityDigest:'a'.repeat(64),
+      promptDigest:'b'.repeat(64),chatId,taskId:`local-assistant-task-${suffix}`,
+      clientMessageId:`local-assistant-message-${suffix}`,workspacePath}
+    expect(await store.withDisposableOrdinarySeed(target,async()=>true)).toBeNull()
+    expect(await store.withExistingOrdinaryChat(target,async state=>state.setArchived(true))).toBe(true)
+    expect((await store.open(chatId))?.archived).toBe(true)
+    expect(JSON.parse(readFileSync(path,'utf8')).disposableOrdinarySeeds).toBeUndefined()
+    expect(await newStore(path).withExistingOrdinaryChat(target,async state=>state.setArchived(false))).toBe(false)
+    expect((await newStore(path).open(chatId))?.archived).toBeUndefined()
+  })
+
   it('stores a non-content deletion tombstone atomically and reconciles only the exact operation after restart',async()=>{
     const f=disposableFixture(),op='12345678-1234-4234-8234-123456789abe'
     await f.store.withOrdinaryReservation(f.seed,async()=> 'admitted',f.authority)

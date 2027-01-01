@@ -1,4 +1,4 @@
-//! Durable admission fence for an assistant's own disposable test chat.
+//! Durable admission fence for signed ordinary-chat lifecycle effects.
 //! No authority to erase journal contents; removal from the sidebar keeps an exact tombstone.
 //! A caller must separately authenticate the current exact grant, prove the
 //! installed Shell's disposable marker and renderer readiness, and check the
@@ -38,7 +38,12 @@ pub(crate) fn admission_fenced(
     conversation: Option<&str>,
     task: &str,
 ) -> rusqlite::Result<bool> {
-    let conversation = conversation.filter(|value| value.starts_with("local-assistant-chat-"));
+    let conversation = conversation.filter(|value| {
+        value
+            .strip_prefix("local-assistant-chat-")
+            .is_some_and(uuid)
+            || crate::ordinary_chat_turn_queue::ordinary_chat_id(value)
+    });
     let task = task.starts_with("local-assistant-task-").then_some(task);
     if conversation.is_none() && task.is_none() {
         return Ok(false);
@@ -233,6 +238,134 @@ pub(crate) fn sole_terminal_seed(
     }))
 }
 
+/// Bind an already registered ordinary chat to the same exact lifecycle
+/// fence when its tasks are all durably terminal. This path does not create
+/// or admit a task; the owner Shell still verifies the exact chat record.
+pub(crate) fn existing_ordinary_chat_seed(
+    db: &LocalDatabase,
+    connection_id: &str,
+    grant_revision: u64,
+    project_id: &str,
+    chat_id: &str,
+) -> Result<Option<DisposableSeed>, StorageError> {
+    if let Some(seed) = sole_terminal_seed(db, connection_id, grant_revision, project_id, chat_id)? {
+        return Ok(Some(seed));
+    }
+    let chat_suffix = chat_id
+        .strip_prefix("local-assistant-chat-")
+        .filter(|id| uuid(id))
+        .or_else(|| uuid(chat_id).then_some(chat_id));
+    let Some(chat_suffix) = chat_suffix else {
+        return Ok(None);
+    };
+    if !connection_id
+        .strip_prefix("local-assistant-")
+        .is_some_and(uuid)
+        || !project_id
+            .strip_prefix("shell-project-")
+            .is_some_and(digest)
+        || grant_revision == 0
+    {
+        return Ok(None);
+    }
+    let Some(project) = db.get_project(project_id)? else {
+        return Ok(None);
+    };
+    if !crate::ipc_bridge::ipc_bridge_ambient_workflow::local_assistant_project_admitted(
+        db.connection(),
+        project_id,
+    )
+    .map_err(|error| StorageError::InvalidInput(error.into()))?
+    {
+        return Ok(None);
+    }
+    let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&project)
+        .map_err(|_| StorageError::InvalidInput("project identity unavailable".into()))?;
+    if identity.project_id != project_id
+        || project_id
+            != format!(
+                "shell-project-{}",
+                crate::task_memory::project_scope_id(&project.workspace_path)
+            )
+    {
+        return Ok(None);
+    }
+    let conn = db.connection();
+    if !table_exists(conn, "conversation_log_metadata")?
+        || !table_exists(conn, "conversation_log_events")?
+    {
+        return Ok(None);
+    }
+    if crate::local_assistant_selected_seed::selected_origin(conn, chat_id)? {
+        return Ok(None);
+    }
+    let workspace_id = crate::task_memory::project_scope_id(&project.workspace_path);
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_log_metadata WHERE conversation_id=?1 AND workspace_id=?2)",
+        params![chat_id, workspace_id],
+        |row| row.get(0),
+    )?;
+    if !exists || crate::ordinary_chat_turn_queue::has_unsettled(conn, chat_id)? {
+        return Ok(None);
+    }
+    let mut statement = conn.prepare(
+        "SELECT task_id FROM conversation_log_events WHERE conversation_id=?1 AND task_id IS NOT NULL GROUP BY task_id ORDER BY MIN(sequence)",
+    )?;
+    let tasks = statement
+        .query_map([chat_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if tasks.len() > 160 {
+        return Ok(None);
+    }
+    for task_id in &tasks {
+        if db.task_has_unresolved_effect(task_id, "")?
+            || evohime_local_storage::workflow_store::has_active_run_for_task(conn, task_id)
+                .unwrap_or(true)
+        {
+            return Ok(None);
+        }
+        let terminal: Option<(String, Vec<u8>)> = conn
+            .query_row(
+                "SELECT kind,renderer_payload FROM conversation_log_events WHERE conversation_id=?1 AND task_id=?2
+                 AND kind IN ('task_started','task_completed','task_failed','task_stopped') ORDER BY sequence DESC LIMIT 1",
+                params![chat_id, task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let terminal = terminal.is_some_and(|(kind, payload)| match kind.as_str() {
+            "task_failed" | "task_stopped" => true,
+            "task_completed" => serde_json::from_slice::<serde_json::Value>(&payload)
+                .ok()
+                .is_some_and(|value| {
+                    value.is_object()
+                        && match value.get("terminal_status") {
+                            None | Some(serde_json::Value::Null) => true,
+                            Some(status) => status.as_str() == Some("success"),
+                        }
+                }),
+            _ => false,
+        });
+        if !terminal {
+            return Ok(None);
+        }
+    }
+    let goal_digest = crate::sha256_hex(
+        format!("existing-ordinary-chat-v1|{project_id}|{chat_id}|{}", identity.identity_digest)
+            .as_bytes(),
+    );
+    Ok(Some(DisposableSeed {
+        connection_id: connection_id.to_owned(),
+        grant_revision,
+        project_id: project_id.to_owned(),
+        project_version: identity.project_version,
+        identity_digest: identity.identity_digest,
+        chat_id: chat_id.to_owned(),
+        task_id: format!("local-assistant-task-{chat_suffix}"),
+        message_id: format!("local-assistant-message-{chat_suffix}"),
+        goal_digest,
+    }))
+}
+
 pub(crate) fn schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS local_assistant_chat_lifecycle_fences (
@@ -300,7 +433,7 @@ pub(crate) fn acquire_fence_in_transaction(
     {
         return Ok(false);
     }
-    if sole_terminal_seed(
+    if existing_ordinary_chat_seed(
         db,
         &seed.connection_id,
         seed.grant_revision,
@@ -417,6 +550,102 @@ pub(crate) fn retain_deleted_tombstone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preexisting_chat_can_be_bound_only_when_its_core_tasks_are_terminal() {
+        use evohime_local_storage::domains::audit;
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.to_str().unwrap();
+        let journal = crate::EventJournal::open(temp.path().join("journal.db")).unwrap();
+        let db = journal.database().lock().await;
+        let project_id = format!(
+            "shell-project-{}",
+            crate::task_memory::project_scope_id(folder)
+        );
+        crate::typed_agent_handoff_contract::register_shell_project(
+            &db,
+            &project_id,
+            0,
+            serde_json::from_value(serde_json::json!({"title":"Test","workspace_path":folder}))
+                .unwrap(),
+        )
+        .unwrap();
+        let connection = format!("local-assistant-{}", uuid::Uuid::new_v4());
+        let suffix = uuid::Uuid::new_v4().to_string();
+        let chat = suffix.clone();
+        let task = format!("local-assistant-task-{suffix}");
+        let scope = crate::task_memory::project_scope_id(folder);
+        let payload = b"{}";
+        audit::append_event(
+            db.connection(),
+            audit::NewConversationEvent {
+                conversation_id: &chat,
+                workspace_id: &scope,
+                kind: "chat_created",
+                category: "chat",
+                authoritative_payload: payload,
+                renderer_payload: payload,
+                correlation_id: None,
+                causation_id: None,
+                task_id: None,
+                run_id: None,
+                turn_id: None,
+                client_message_id: None,
+                persistence_class: "durable",
+                sensitivity: "internal",
+                timestamp_ms: 1,
+            },
+        )
+        .unwrap();
+        let seed = existing_ordinary_chat_seed(&db, &connection, 2, &project_id, &chat)
+            .unwrap()
+            .unwrap();
+        assert!(sole_terminal_seed(&db, &connection, 2, &project_id, &chat)
+            .unwrap()
+            .is_none());
+        assert_eq!(seed.task_id, format!("local-assistant-task-{suffix}"));
+        assert!(acquire_fence(
+            &db,
+            &seed,
+            &uuid::Uuid::new_v4().to_string(),
+            &uuid::Uuid::new_v4().to_string(),
+            "owner",
+            2
+        )
+        .unwrap());
+        assert!(admission_fenced(
+            db.connection(),
+            Some(&chat),
+            &seed.task_id
+        )
+        .unwrap());
+        audit::append_event(
+            db.connection(),
+            audit::NewConversationEvent {
+                conversation_id: &chat,
+                workspace_id: &scope,
+                kind: "task_started",
+                category: "task",
+                authoritative_payload: payload,
+                renderer_payload: payload,
+                correlation_id: Some(&task),
+                causation_id: None,
+                task_id: Some(&task),
+                run_id: None,
+                turn_id: None,
+                client_message_id: None,
+                persistence_class: "durable",
+                sensitivity: "internal",
+                timestamp_ms: 3,
+            },
+        )
+        .unwrap();
+        assert!(existing_ordinary_chat_seed(&db, &connection, 2, &project_id, &chat)
+            .unwrap()
+            .is_none());
+    }
 
     #[tokio::test]
     async fn sole_bound_terminal_seed_excludes_owner_turns_and_ambiguous_tasks() {
