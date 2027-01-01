@@ -4,7 +4,7 @@ import type { PermissionMode } from '@shared/api'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-function validSelectedModel(model: unknown): model is string {
+export function validSelectedModel(model: unknown): model is string {
   return typeof model === 'string' && model.length <= 256 && !/[\r\n]/.test(model)
     && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$/.test(model)
     && !['cheapest','stable','fastest'].includes((model.split('@')[1] ?? '').toLowerCase())

@@ -1730,6 +1730,33 @@ mod tests {
             let authority = selected::admitted_authority(&db, task, chat, workspace).unwrap();
             assert_eq!(authority.settings_digest, settings_digest);
             assert_eq!(authority.goal_digest, crate::sha256_hex(goal.as_bytes()));
+            let record = db.get_project(&project_id).unwrap().unwrap();
+            let project =
+                crate::typed_agent_handoff_contract::resolve_project_identity(&record).unwrap();
+            let workspace_id = crate::task_memory::project_scope_id(workspace);
+            crate::local_assistant_followup::schema(db.connection()).unwrap();
+            crate::ordinary_chat_turn_queue::schema(db.connection()).unwrap();
+            assert!(crate::local_assistant_followup::lineage(
+                db.connection(),
+                &authority.route,
+                chat,
+                &project_id,
+                &project.identity_digest,
+                project.project_version,
+                &workspace_id,
+            ));
+            let mut forged = authority.route.clone();
+            forged.model = "fixture/other-model".into();
+            assert!(!crate::local_assistant_followup::lineage(
+                db.connection(),
+                &forged,
+                chat,
+                &project_id,
+                &project.identity_digest,
+                project.project_version,
+                &workspace_id,
+            ));
+
             assert!(crate::local_assistant_chat_lifecycle::sole_terminal_seed(
                 &db,
                 &grant.connection_id,
@@ -1750,6 +1777,83 @@ mod tests {
             submit_selected(&bridge, &grant, &project_id, &op, goal, changed).await,
             Err("operation_conflict")
         );
+        let followup_operation = uuid::Uuid::new_v4().to_string();
+        let followup_goal = "Continue the same read-only synthetic project";
+        crate::local_assistant_followup::selected_owner_seen(&bridge.core_instance_id);
+        assert!(super::super::followup_control::submit(
+            &bridge,
+            &grant,
+            &project_id,
+            chat,
+            &followup_operation,
+            followup_goal,
+            None
+        )
+        .await
+        .is_err());
+        assert!(super::super::followup_control::submit(
+            &bridge,
+            &grant,
+            &project_id,
+            chat,
+            &followup_operation,
+            followup_goal,
+            Some("fixture/other-model")
+        )
+        .await
+        .is_err());
+        let next = super::super::followup_control::submit(
+            &bridge,
+            &grant,
+            &project_id,
+            chat,
+            &followup_operation,
+            followup_goal,
+            Some("qwen/qwen4-35b"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(next["state"], "queued");
+        assert_eq!(next["effective_settings"]["model"], "qwen/qwen4-35b");
+        assert!(super::super::followup_control::status(
+            &bridge,
+            &grant,
+            &project_id,
+            chat,
+            &followup_operation,
+            None
+        )
+        .await
+        .is_err());
+        assert!(super::super::followup_control::status(
+            &bridge,
+            &grant,
+            &project_id,
+            chat,
+            &followup_operation,
+            Some("fixture/other-model")
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            super::super::followup_control::status(
+                &bridge,
+                &grant,
+                &project_id,
+                chat,
+                &followup_operation,
+                Some("qwen/qwen4-35b")
+            )
+            .await
+            .unwrap()["state"],
+            "queued"
+        );
+        let next_task: String = {
+            let db = journal.database().lock().await;
+            db.connection().query_row("SELECT task_id FROM local_assistant_followup_requests WHERE connection_id=?1 AND operation_id=?2",
+                params![grant.connection_id,followup_operation],|row|row.get(0)).unwrap()
+        };
+        crate::local_assistant_followup::forget_gateway(&next_task);
         // Loss of the exact route/gateway cannot change a historical receipt or
         // silently pick an alternative route.
         *shared.write().unwrap() = Arc::new(evohime_model_gateway::mock_gateway(vec![]));

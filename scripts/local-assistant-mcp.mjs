@@ -35,6 +35,8 @@ export async function runMcpAdapter({ executable, profileId, credentialStore, in
   let grantId = typeof storedGrantId === 'string' && grantIdPattern.test(storedGrantId) ? storedGrantId : null
   let followupEnqueueAvailable = false
   let followupStatusAvailable = false
+  let selectedFollowupEnqueueAvailable = false
+  let selectedFollowupStatusAvailable = false
   let selectedSeedAvailable = false
   let ordinaryProjectCreateAvailable = false
   let ordinaryCreateStatusAvailable = false
@@ -310,9 +312,14 @@ const chatLifecycleRequestSchema={type:'object',properties:{...chatLifecycleProp
 const chatLifecycleReceiptSchema={type:'object',properties:chatLifecycleProperties,required:['operation_id','project_id','chat_id'],additionalProperties:false}
 const followupStatusSchema={type:'object',properties:{operation_id:proposalIdSchema,project_id:ordinaryProjectSchema,chat_id:{type:'string',pattern:viewChatIdPattern.source}},required:['operation_id','project_id','chat_id'],additionalProperties:false}
 const followupEnqueueSchema={type:'object',properties:{...followupStatusSchema.properties,goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES}},required:['operation_id','project_id','chat_id','goal'],additionalProperties:false}
+const selectedFollowupSchema=base=>({...base,properties:{...base.properties,
+  expected_model:{type:'string',minLength:1,maxLength:256,pattern:selectedModelPattern.source,description:'Exact original selected model from the admitted chat receipt. Not an override.'}},
+  required:[...base.required,'expected_model']})
 const followupTools=[
   {name:'control_task_enqueue',description:'Enqueue a read-only follow-up on an exact own existing API chat. Uses only verified-free Rout Qwen route; no override or fallback. Queued/paused is not dispatch. Keep the same operation_id and query control_task_queue_status after uncertainty.',inputSchema:followupEnqueueSchema},
-  {name:'control_task_queue_status',description:'Read the exact own follow-up receipt by project/chat/operation ID. No prompt, history, private route identity or automatic retry.',inputSchema:followupStatusSchema}
+  {name:'control_task_queue_status',description:'Read the exact own legacy follow-up receipt by project/chat/operation ID. No prompt, history, private route identity or automatic retry.',inputSchema:followupStatusSchema},
+  {name:'control_task_enqueue_selected',description:'Continue an exact own previously admitted selected read-only Rout chat on its original verified-free model. Model must match the initial receipt. No model switching or fallback; keep operation_id and query control_task_queue_status_selected on uncertainty.',inputSchema:selectedFollowupSchema(followupEnqueueSchema)},
+  {name:'control_task_queue_status_selected',description:'Read an exact selected follow-up receipt with the same original model, project, chat and operation ID. No new inference.',inputSchema:selectedFollowupSchema(followupStatusSchema)}
 ]
 const toolList = [
   {name:'request_pairing',description:'Request local access. Compare the returned public fingerprint in Eva and let the owner explicitly choose one project, inventory, or the explicitly selected full-control scope. No automatic consent.',inputSchema:noArgsSchema},
@@ -346,7 +353,8 @@ const ordinaryChatReadbackTools=[
   {name:'ordinary_chat_inventory',description:'List exact Core-observed ordinary chat IDs and timestamps in one registered project. This tool appears only after authenticated project_inventory confirms the compatible Core/CLI capability and the separate owner readback grant. Returns no chat messages, event payloads, files or secrets.',inputSchema:ordinaryChatInventorySchema},
   {name:'ordinary_chat_snapshot',description:'Read the state of one exact project/chat/task and bounded Goals, criteria and progress. Readback is explicitly truncated at per-field limits and reports truncation flags. Task states include partial and budget_exhausted; unknown is not success and unbound means Core has no binding. Returns no chat messages, event payloads or files.',inputSchema:ordinaryChatSnapshotSchema},
 ]
-const exposedTools=()=>[...toolList,...(ordinaryChatReadbackAvailable?ordinaryChatReadbackTools:[]),...(projectSpecialistsAvailable?[projectSpecialistsTool]:[]),...(ordinaryProjectCreateAvailable?[ordinaryProjectCreateTool]:[]),...(ordinaryCreateStatusAvailable?[ordinaryCreateStatusTool]:[]),...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>tool.name==='control_task_enqueue'?followupEnqueueAvailable:followupStatusAvailable)]
+const exposedTools=()=>[...toolList,...(ordinaryChatReadbackAvailable?ordinaryChatReadbackTools:[]),...(projectSpecialistsAvailable?[projectSpecialistsTool]:[]),...(ordinaryProjectCreateAvailable?[ordinaryProjectCreateTool]:[]),...(ordinaryCreateStatusAvailable?[ordinaryCreateStatusTool]:[]),...(selectedSeedAvailable?[selectedSeedTool]:[]),...followupTools.filter(tool=>({control_task_enqueue:followupEnqueueAvailable,control_task_queue_status:followupStatusAvailable,
+  control_task_enqueue_selected:selectedFollowupEnqueueAvailable,control_task_queue_status_selected:selectedFollowupStatusAvailable})[tool.name])]
 function setProjectSpecialistsAvailable(available) {
   if(projectSpecialistsAvailable===available)return
   projectSpecialistsAvailable=available
@@ -370,10 +378,13 @@ function setSelectedSeedAvailable(available) {
   selectedSeedAvailable=available
   write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
 }
-function setFollowupAvailable(enqueue,status) {
-  if(followupEnqueueAvailable===enqueue&&followupStatusAvailable===status)return
+function setFollowupAvailable(enqueue,status,selectedEnqueue=false,selectedStatus=false) {
+  if(followupEnqueueAvailable===enqueue&&followupStatusAvailable===status
+    &&selectedFollowupEnqueueAvailable===selectedEnqueue&&selectedFollowupStatusAvailable===selectedStatus)return
   followupEnqueueAvailable=enqueue
   followupStatusAvailable=status
+  selectedFollowupEnqueueAvailable=selectedEnqueue
+  selectedFollowupStatusAvailable=selectedStatus
   write({jsonrpc:'2.0',method:'notifications/tools/list_changed'})
 }
 const error = (id,code,message) => write({jsonrpc:'2.0',id,error:{code,message}})
@@ -692,7 +703,8 @@ function followupProjection(result,args) {
   const settings=result.effective_settings
   const expected={permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',
     model:settings?.model,reasoning_selection:'core_default',route_policy:'verified_free_only'}
-  if(!exactKeys(settings,Object.keys(expected))||!validFollowupModel(expected.model)||Object.entries(expected).some(([k,v])=>settings[k]!==v))
+  const modelMatches=Object.hasOwn(args,'expected_model') ? validSelectedModel(args.expected_model)&&expected.model===args.expected_model : validFollowupModel(expected.model)
+  if(!exactKeys(settings,Object.keys(expected))||!modelMatches||Object.entries(expected).some(([k,v])=>settings[k]!==v))
     throw new Error('local_bridge_invalid_response')
   const projected={schema_version:1,project_id:result.project_id,chat_id:result.chat_id,operation_id:result.operation_id,state:result.state,effective_settings:expected}
   if(['dispatch_unknown','admitted'].includes(result.state)) {
@@ -848,13 +860,16 @@ function ordinaryInventoryProjection(result) {
       state:catalog.state,truncated:false,routes}
 
   }
-  for(const scope of ['chat_management_scope_allowed','chat_deletion_scope_allowed','ordinary_followup_scope_allowed','ordinary_followup_status_scope_allowed']) {
+  for(const scope of ['chat_management_scope_allowed','chat_deletion_scope_allowed','ordinary_followup_scope_allowed','ordinary_followup_status_scope_allowed',
+    'ordinary_selected_followup_scope_allowed','ordinary_selected_followup_status_scope_allowed']) {
     if(Object.hasOwn(result,scope)&&typeof result[scope]!=='boolean')throw new Error('local_bridge_invalid_response')
     projected[scope]=result[scope]===true
   }
   projected.ordinary_chat_readback_supported=result.ordinary_chat_readback_supported===true
   projected.ordinary_chat_readback_scope_allowed=result.ordinary_chat_readback_scope_allowed===true
   if(projected.ordinary_chat_readback_scope_allowed&&!projected.ordinary_chat_readback_supported)throw new Error('local_bridge_invalid_response')
+  if(projected.ordinary_selected_followup_scope_allowed&&!projected.ordinary_selected_followup_status_scope_allowed||
+    projected.ordinary_selected_followup_status_scope_allowed&&(projected.ordinary_task_scope_allowed!==true||projected.ordinary_task_selected_scope_allowed!==true))throw new Error('local_bridge_invalid_response')
   if(projected.chat_deletion_scope_allowed&&!projected.chat_management_scope_allowed||projected.ordinary_followup_scope_allowed&&!projected.ordinary_followup_status_scope_allowed||projected.ordinary_followup_status_scope_allowed&&projected.ordinary_task_scope_allowed!==true)throw new Error('local_bridge_invalid_response')
   return projected
 }
@@ -990,8 +1005,9 @@ async function handle(request) {
   const name = params.name
   if (!exposedTools().some(tool=>tool.name===name)) { error(id,-32602,'Unknown tool'); return }
   const isProposal=proposalCapabilities.includes(name)
-  const followupEnqueue=name==='control_task_enqueue'
-  const followupControl=followupEnqueue||name==='control_task_queue_status'
+  const selectedFollowupControl=name==='control_task_enqueue_selected'||name==='control_task_queue_status_selected'
+  const followupEnqueue=name==='control_task_enqueue'||name==='control_task_enqueue_selected'
+  const followupControl=selectedFollowupControl||followupEnqueue||name==='control_task_queue_status'
   const selectedSubmit=name==='control_task_submit_selected'
   const ordinaryProjectCreate=name==='ordinary_project_create'
   const ordinaryCreateStatus=name==='ordinary_create_status'
@@ -1014,7 +1030,7 @@ async function handle(request) {
   const scheduleControl=scheduleSet||name==='schedule_inventory'
   const snapshotHasNav=snapshotRequest&&objectValue(args)&&(Object.hasOwn(args,'navigation_operation_id')||Object.hasOwn(args,'view_generation'))
   const snapshotHasRegion=snapshotRequest&&objectValue(args)&&Object.hasOwn(args,'region')
-  const expected=ordinaryChatInventory?['project_id']:ordinaryChatSnapshot?['project_id','chat_id','task_id']:ordinaryProjectCreate?['operation_id','project_path_intent','project_name']:ordinaryCreateStatus?['operation_id']:followupControl?(followupEnqueue?['operation_id','project_id','chat_id','goal']:['operation_id','project_id','chat_id']):chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:projectSpecialists?['project_id','operation_id','action','request']:globalAutonomy?['operation_id','action','expected_settings_revision']:
+  const expected=ordinaryChatInventory?['project_id']:ordinaryChatSnapshot?['project_id','chat_id','task_id']:ordinaryProjectCreate?['operation_id','project_path_intent','project_name']:ordinaryCreateStatus?['operation_id']:followupControl?['operation_id','project_id','chat_id',...(followupEnqueue?['goal']:[]),...(selectedFollowupControl?['expected_model']:[])]:chatLifecycleControl?(chatLifecycleRequest?['operation_id','project_id','chat_id','action']:['operation_id','project_id','chat_id']):name==='submit_proposal'?['proposal_id','goal']:isProposal?['proposal_id']:lifecycle?['operation_id','action']:projectSpecialists?['project_id','operation_id','action','request']:globalAutonomy?['operation_id','action','expected_settings_revision']:
     scheduleSet?['operation_id','schedule_id','expected_revision','enabled']:ordinaryTask?(ordinarySubmit?['operation_id','goal']:['operation_id']):updateRequest?['operation_id','action']:updateControl?['operation_id']:snapshotRequest?['operation_id',...(snapshotHasNav?['navigation_operation_id','view_generation']:[]),...(snapshotHasRegion?['region']:[])]:snapshotControl?['operation_id']:uiViewRequest?['operation_id','view']:uiViewControl?['operation_id']:[]
   const targeted=(isProposal || lifecycle || scheduleControl || ordinaryTask || ordinaryChatInventory || ordinaryChatSnapshot || name==='project_status') && objectValue(args) && Object.hasOwn(args,'project_id')
   if (targeted && !expected.includes('project_id')) expected.push('project_id')
@@ -1043,6 +1059,7 @@ async function handle(request) {
       (uiViewRequest&&!(globalViews.includes(args.view)?!Object.hasOwn(args,'chat_id'):chatViews.includes(args.view)&&validViewChatId(args.chat_id))) ||
       (followupControl&&(!validShellProject(args.project_id)||!validViewChatId(args.chat_id))) ||
       (followupEnqueue&&!validGoal(args.goal)) ||
+      (selectedFollowupControl&&!validSelectedModel(args.expected_model)) ||
       (chatLifecycleControl&&(!validShellProject(args.project_id)||!validLifecycleChatId(args.chat_id))) ||
       (chatLifecycleRequest&&args.action==='delete'&&!args.chat_id.startsWith('local-assistant-chat-')) ||
       (chatLifecycleRequest&&!chatLifecycleActions.includes(args.action)) ||
@@ -1090,7 +1107,8 @@ async function handle(request) {
     }
     if(name==='project_inventory') {
       const inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))
-      setFollowupAvailable(inventory.ordinary_followup_scope_allowed===true,inventory.ordinary_followup_status_scope_allowed===true)
+      setFollowupAvailable(inventory.ordinary_followup_scope_allowed===true,inventory.ordinary_followup_status_scope_allowed===true,
+        inventory.ordinary_selected_followup_scope_allowed===true,inventory.ordinary_selected_followup_status_scope_allowed===true)
       setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&(inventory.ordinary_route_catalog_v2??inventory.ordinary_route_catalog)?.selection_available===true)
       setOrdinaryCreateCapabilities(inventory)
       setOrdinaryChatReadbackAvailable(inventory.ordinary_chat_readback_supported===true&&inventory.ordinary_chat_readback_scope_allowed===true)
@@ -1128,8 +1146,9 @@ async function handle(request) {
       return
     }
     if(followupControl) {
-      const command=followupEnqueue?'task-enqueue':'task-queue-status'
-      const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id,'--chat',args.chat_id],followupEnqueue?args.goal:undefined)
+      const command=(followupEnqueue?'task-enqueue':'task-queue-status')+(selectedFollowupControl?'-selected':'')
+      const result=await usingKey(['bridge',command,grantId,args.operation_id,'--project',args.project_id,'--chat',args.chat_id,
+        ...(selectedFollowupControl?['--model',args.expected_model]:[])],followupEnqueue?args.goal:undefined)
       reply(id,resultText(followupProjection(result,args)))
       return
     }
@@ -1237,13 +1256,13 @@ async function handle(request) {
       reply(id,resultText({error:'local_bridge_status_unavailable',outcome:'unconfirmed',operation_id:args.operation_id,next:'ordinary_create_status'},true))
     } else if(followupControl) {
       const code=coreFollowupCode(failure?.message)??(stableGrantErrors.has(failure?.message)?failure.message:null)
-      const identity={project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id}
+      const identity={project_id:args.project_id,chat_id:args.chat_id,operation_id:args.operation_id,...(selectedFollowupControl?{expected_model:args.expected_model}:{})}
       if(followupEnqueue) {
         // This request may be rejected while an older immutable operation exists.
         // Storage/transport uncertainty never proves that no row was committed.
         const outcome=code&&!ambiguousFollowupErrors.has(code)?'request_rejected':'unconfirmed'
         reply(id,resultText({error:code??'local_bridge_rejected_or_result_unavailable',outcome,...identity,
-          operation_state:'unconfirmed',next:'control_task_queue_status'},true))
+          operation_state:'unconfirmed',next:selectedFollowupControl?'control_task_queue_status_selected':'control_task_queue_status'},true))
       } else {
         const outcome=code==='task_request_not_available'?'not_available':code&&!ambiguousFollowupErrors.has(code)?'request_rejected':'unconfirmed'
         reply(id,resultText({error:code??'local_bridge_rejected_or_unavailable',outcome,...identity},true))

@@ -942,6 +942,7 @@ pub(crate) fn core_info() -> generated::CoreInfo {
             #[cfg(windows)]
             "antigravity_login_status_v1".into(),
             "ordinary_chat_signed_followup".into(),
+            "ordinary_chat_signed_selected_followup_v1".into(),
             "ordinary_chat_selected_seed".into(),
             "ordinary_chat_readback_v1".into(),
             "local_assistant_chat_lifecycle".into(),

@@ -66,6 +66,90 @@ pub(crate) fn schema(db: &Connection) -> rusqlite::Result<()> {
       CREATE INDEX IF NOT EXISTS idx_local_assistant_followup_chat ON local_assistant_followup_requests(chat_id,task_id);")
 }
 
+/// A selected seed has a distinct durable origin namespace. Only the exact
+/// previously admitted read-only selection may become a follow-up authority.
+pub(crate) fn selected_origin_pin(
+    db: &Connection,
+    authority: &Authority,
+    chat: &str,
+    project: &str,
+    digest: &str,
+    version: i64,
+    workspace_id: &str,
+) -> Option<crate::local_assistant_selected_seed::Pin> {
+    use crate::local_assistant_selected_seed as selected;
+    if !selected::matches_chat(&authority.origin_task_id, chat)
+        || !crate::IpcBridge::selected_seed_active_grant(
+            db,
+            &authority.connection_id,
+            authority.grant_revision,
+            selected::PermissionSelection::ReadOnly,
+        )
+        || crate::local_assistant_chat_lifecycle::admission_fenced(
+            db,
+            Some(chat),
+            &authority.origin_task_id,
+        )
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    let initial_message = selected::message_for(&authority.origin_task_id)?;
+    let (goal_digest, raw_pin): (String, String) = db
+        .query_row(
+            "SELECT goal_digest,selected_pin_json FROM local_assistant_chat_requests
+         WHERE connection_id=?1 AND grant_revision=?2 AND project_id=?3 AND identity_digest=?4
+         AND project_version=?5 AND chat_id=?6 AND task_id=?7 AND message_id=?8
+         AND state='admitted' AND selected_pin_json IS NOT NULL",
+            params![
+                authority.connection_id,
+                authority.grant_revision,
+                project,
+                digest,
+                version,
+                chat,
+                authority.origin_task_id,
+                initial_message
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    let pin = selected::Pin::decode(&raw_pin).ok()?;
+    if pin.settings.permission_mode != selected::PermissionSelection::ReadOnly
+        || pin.owner_write_policy.is_some()
+        || !pin.matches_goal(&goal_digest)
+        || !evohime_local_storage::domains::audit::is_bound_message_dispatched(
+            db,
+            &authority.origin_task_id,
+            chat,
+            &initial_message,
+            workspace_id,
+        )
+        .unwrap_or(false)
+        || !db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_log_client_messages
+              WHERE conversation_id=?1 AND client_message_id=?2 AND task_id=?3
+                AND content_hash=?4 AND dispatch_state='dispatched')",
+                params![chat, initial_message, authority.origin_task_id, goal_digest],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    Some(pin)
+}
+
+fn selected_route_matches(
+    pin: &crate::local_assistant_selected_seed::Pin,
+    authority: &Authority,
+) -> bool {
+    pin.route == authority.route
+        && pin.settings.model == authority.model
+        && pin.route_identity == authority.route_identity
+}
+
 /// Origin must still be exactly owned and every accepted turn must be an admitted
 /// member of this one lineage (a single local/manual turn permanently retires it).
 pub(crate) fn lineage(
@@ -80,7 +164,29 @@ pub(crate) fn lineage(
     let Some(seed) = chat_seed(chat) else {
         return false;
     };
-    // A selected seed is not a legacy lineage authorization.
+    if crate::local_assistant_selected_seed::matches_chat(&authority.origin_task_id, chat) {
+        let Some(pin) =
+            selected_origin_pin(db, authority, chat, project, digest, version, workspace_id)
+        else {
+            return false;
+        };
+        let Some(initial_message) =
+            crate::local_assistant_selected_seed::message_for(&authority.origin_task_id)
+        else {
+            return false;
+        };
+        return selected_route_matches(&pin, authority)
+            && lineage_membership(
+                db,
+                authority,
+                chat,
+                project,
+                digest,
+                version,
+                &initial_message,
+            );
+    }
+    // A selected seed can never be treated as a legacy origin.
     if crate::local_assistant_selected_seed::selected_origin(db, chat).unwrap_or(true) {
         return false;
     }
@@ -133,7 +239,9 @@ fn lineage_membership(
       SELECT 1 FROM local_assistant_followup_requests f JOIN ordinary_chat_turn_queue q ON q.task_id=f.task_id
       WHERE f.chat_id=?1 AND f.task_id=b.task_id AND f.message_id=b.client_message_id
       AND f.connection_id=?4 AND f.grant_revision=?5 AND f.project_id=?6 AND f.identity_digest=?7 AND f.project_version=?8
-      AND f.origin_task_id=?2 AND q.conversation_id=?1 AND q.client_message_id=b.client_message_id AND q.state IN ('dispatched','settled')))",params![chat,authority.origin_task_id,initial_message,authority.connection_id,authority.grant_revision,project,digest,version],|r|r.get::<_,bool>(0)).unwrap_or(false)
+      AND f.origin_task_id=?2 AND q.conversation_id=?1 AND q.client_message_id=b.client_message_id AND q.state IN ('dispatched','settled')
+      AND (?9=0 OR (f.route=?10 AND f.model=?11 AND f.route_identity=?12))))",params![chat,authority.origin_task_id,initial_message,authority.connection_id,authority.grant_revision,project,digest,version,
+        crate::local_assistant_selected_seed::seed(&authority.origin_task_id).is_some(),authority.route,authority.model,authority.route_identity],|r|r.get::<_,bool>(0)).unwrap_or(false)
 }
 
 pub(crate) fn row_matches(
@@ -164,6 +272,27 @@ pub(crate) fn owner_ready() -> bool {
                 .map(|time| time.elapsed() <= std::time::Duration::from_secs(30))
         })
         .unwrap_or(false)
+}
+
+// A separately negotiated owner queue generation can reserve selected
+// origins. Older Shells are not given those leases.
+fn selected_owner_heartbeats() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static LAST: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    LAST.get_or_init(|| Mutex::new(HashMap::new()))
+}
+pub(crate) fn selected_owner_seen(core: &str) {
+    if let Ok(mut last) = selected_owner_heartbeats().lock() {
+        last.retain(|_, time| time.elapsed() <= std::time::Duration::from_secs(30));
+        if last.len() < 32 || last.contains_key(core) {
+            last.insert(core.to_owned(), std::time::Instant::now());
+        }
+    }
+}
+pub(crate) fn selected_owner_ready(core: &str) -> bool {
+    selected_owner_heartbeats().lock().ok().is_some_and(|last| {
+        last.get(core)
+            .is_some_and(|time| time.elapsed() <= std::time::Duration::from_secs(30))
+    })
 }
 
 /// In-memory route generation binding. No persistent credential or gateway
@@ -329,6 +458,48 @@ mod tests {
 #[cfg(test)]
 mod lineage_tests {
     use super::*;
+    #[test]
+    fn selected_membership_requires_the_same_durable_route_for_every_successor() {
+        let db = Connection::open_in_memory().unwrap();
+        schema(&db).unwrap();
+        crate::ordinary_chat_turn_queue::schema(&db).unwrap();
+        db.execute_batch("CREATE TABLE conversation_log_task_bindings(task_id TEXT PRIMARY KEY,conversation_id TEXT,client_message_id TEXT)").unwrap();
+        let authority = Authority {
+            connection_id: "grant".into(),
+            operation_id: "op".into(),
+            grant_revision: 3,
+            origin_task_id: "local-assistant-task-selected-11111111-1111-4111-8111-111111111111"
+                .into(),
+            route: "additional-rout".into(),
+            model: "fixture/other-model".into(),
+            route_identity: "digest".into(),
+        };
+        db.execute(
+            "INSERT INTO conversation_log_task_bindings VALUES(?1,'chat','initial')",
+            [&authority.origin_task_id],
+        )
+        .unwrap();
+        db.execute("INSERT INTO local_assistant_followup_requests VALUES('grant','op',3,'project','identity',4,?1,'chat','next','next-message','hash','additional-rout','fixture/other-model','digest')",[&authority.origin_task_id]).unwrap();
+        db.execute("INSERT INTO ordinary_chat_turn_queue(conversation_id,task_id,client_message_id,intent_json,intent_digest,generation,state) VALUES('chat','next','next-message',X'','hash','generation','dispatched')",[]).unwrap();
+        db.execute(
+            "INSERT INTO conversation_log_task_bindings VALUES('next','chat','next-message')",
+            [],
+        )
+        .unwrap();
+        let allowed =
+            || lineage_membership(&db, &authority, "chat", "project", "identity", 4, "initial");
+        assert!(allowed());
+        db.execute(
+            "UPDATE local_assistant_followup_requests SET route='default' WHERE task_id='next'",
+            [],
+        )
+        .unwrap();
+        assert!(!allowed());
+        db.execute("UPDATE local_assistant_followup_requests SET route='additional-rout',model='qwen/qwen4-35b' WHERE task_id='next'",[]).unwrap();
+        assert!(!allowed());
+        db.execute("UPDATE local_assistant_followup_requests SET model='fixture/other-model',route_identity='different' WHERE task_id='next'",[]).unwrap();
+        assert!(!allowed());
+    }
     #[test]
     fn membership_retires_on_foreign_turn_but_preserves_signed_successors() {
         let db = Connection::open_in_memory().unwrap();

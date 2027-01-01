@@ -641,11 +641,16 @@ fn valid_followup_model(model: &str) -> bool {
     model == "qwen/qwen4-35b"
 }
 
-fn safe_followup_settings(value: &Value) -> Result<Value, String> {
+fn safe_followup_settings(value: &Value, expected_model: Option<&str>) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let model = value["model"]
         .as_str()
-        .filter(|model| valid_followup_model(model))
+        .filter(|model| {
+            expected_model.map_or_else(
+                || valid_followup_model(model),
+                |expected| expected == *model && valid_selected_model(expected),
+            )
+        })
         .ok_or(invalid)?;
     let expected = json!({
         "permission_mode":"read_only","isolation_mode":"shared_workspace",
@@ -662,11 +667,20 @@ fn safe_followup_settings(value: &Value) -> Result<Value, String> {
 struct FollowupIntent<'a> {
     chat_id: &'a str,
     goal_sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_model: Option<&'a str>,
 }
 
-fn followup_digest(chat_id: &str, goal: Option<&str>) -> Result<String, String> {
+fn followup_digest(
+    chat_id: &str,
+    goal: Option<&str>,
+    expected_model: Option<&str>,
+) -> Result<String, String> {
     let invalid = "invalid_local_bridge_followup";
-    if followup_chat_seed(chat_id).is_none() || goal.is_some_and(|goal| !valid_goal(goal)) {
+    if followup_chat_seed(chat_id).is_none()
+        || goal.is_some_and(|goal| !valid_goal(goal))
+        || expected_model.is_some_and(|model| !valid_selected_model(model))
+    {
         return Err(invalid.into());
     }
     let bytes = match goal {
@@ -676,10 +690,26 @@ fn followup_digest(chat_id: &str, goal: Option<&str>) -> Result<String, String> 
             serde_json::to_vec(&FollowupIntent {
                 chat_id,
                 goal_sha256: &hash,
+                expected_model,
             })
             .map_err(|_| invalid.to_owned())?
         }
-        None => chat_id.as_bytes().to_vec(),
+        None => {
+            if let Some(model) = expected_model {
+                #[derive(serde::Serialize)]
+                struct StatusIntent<'a> {
+                    chat_id: &'a str,
+                    expected_model: &'a str,
+                }
+                serde_json::to_vec(&StatusIntent {
+                    chat_id,
+                    expected_model: model,
+                })
+                .map_err(|_| invalid.to_owned())?
+            } else {
+                chat_id.as_bytes().to_vec()
+            }
+        }
     };
     Ok(hex::encode(
         ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref(),
@@ -691,6 +721,7 @@ fn safe_followup_receipt(
     project_id: &str,
     chat_id: &str,
     operation_id: &str,
+    expected_model: Option<&str>,
 ) -> Result<Value, String> {
     let invalid = "local_bridge_invalid_response";
     let state = value["state"].as_str().ok_or(invalid)?;
@@ -716,7 +747,7 @@ fn safe_followup_receipt(
     }
     let mut result = json!({
         "schema_version":1,"project_id":project_id,"chat_id":chat_id,"operation_id":operation_id,
-        "state":state,"effective_settings":safe_followup_settings(&value["effective_settings"])?
+        "state":state,"effective_settings":safe_followup_settings(&value["effective_settings"], expected_model)?
     });
     if matches!(state, "admitted" | "dispatch_unknown") {
         let task = value["task_id"]
@@ -2143,6 +2174,22 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
             None => false,
         });
     }
+    for field in [
+        "ordinary_selected_followup_scope_allowed",
+        "ordinary_selected_followup_status_scope_allowed",
+    ] {
+        if let Some(flag) = value.get(field) {
+            result[field] = json!(flag.as_bool().ok_or(invalid)?);
+        }
+    }
+    if (result["ordinary_selected_followup_scope_allowed"] == true
+        && result["ordinary_selected_followup_status_scope_allowed"] != true)
+        || (result["ordinary_selected_followup_status_scope_allowed"] == true
+            && (result["ordinary_task_scope_allowed"] != true
+                || result["ordinary_task_selected_scope_allowed"] != true))
+    {
+        return Err(invalid.into());
+    }
     if (result["chat_deletion_scope_allowed"] == true
         && result["chat_management_scope_allowed"] != true)
         || (result["ordinary_chat_readback_scope_allowed"] == true
@@ -3051,8 +3098,8 @@ where
         Ok(receipt)
     }
 
-    /// Enqueue one signed follow-up on an exact own chat, or read its immutable receipt.
-    /// This operation is unavailable on Core generations without the explicit capability.
+    /// Enqueue one legacy signed follow-up on an exact own chat, or read its immutable receipt.
+    /// This legacy method never selects a different model or a selected-origin chat.
     pub async fn local_bridge_control_task_followup(
         &mut self,
         id: &str,
@@ -3062,19 +3109,46 @@ where
         operation_id: &str,
         goal: Option<&str>,
     ) -> Result<Value, String> {
-        if !self.signed_followup_supported {
+        self.local_bridge_control_task_followup_with_model(
+            id,
+            key,
+            project_id,
+            chat_id,
+            operation_id,
+            (goal, None),
+        )
+        .await
+    }
+
+    /// Enqueue or read an exact follow-up receipt. Some expected_model opts
+    /// into the separately negotiated selected-origin contract; None retains v1.
+    pub async fn local_bridge_control_task_followup_with_model(
+        &mut self,
+        id: &str,
+        key: &str,
+        project_id: &str,
+        chat_id: &str,
+        operation_id: &str,
+        intent: (Option<&str>, Option<&str>),
+    ) -> Result<Value, String> {
+        let (goal, expected_model) = intent;
+        if !self.signed_followup_supported
+            || (expected_model.is_some()
+                && (!self.selected_followup_supported || !self.selected_seed_supported))
+        {
             return Err("local_bridge_followup_unavailable".into());
         }
         if !valid_connection(id) || !valid_shell_project(project_id) || !valid_uuid(operation_id) {
             return Err("invalid_local_bridge_followup".into());
         }
-        let hash = followup_digest(chat_id, goal)?;
+        let hash = followup_digest(chat_id, goal, expected_model)?;
         let keypair = credential(key)?;
         let challenge = self.bridge_challenge(id).await?;
-        let operation = if goal.is_some() {
-            "local_bridge.control_task_enqueue"
-        } else {
-            "local_bridge.control_task_queue_status"
+        let operation = match (goal.is_some(), expected_model.is_some()) {
+            (true, false) => "local_bridge.control_task_enqueue",
+            (false, false) => "local_bridge.control_task_queue_status",
+            (true, true) => "local_bridge.control_task_enqueue_selected",
+            (false, true) => "local_bridge.control_task_queue_status_selected",
         };
         let mut envelope = self.bridge_envelope(operation, id, challenge.version, Vec::new());
         let message = session::local_assistant_project_challenge_message(
@@ -3095,6 +3169,9 @@ where
         if let Some(goal) = goal {
             payload["goal"] = json!(goal);
         }
+        if let Some(model) = expected_model {
+            payload["expected_model"] = json!(model);
+        }
         Self::set_bridge_payload(&mut envelope, payload)?;
         safe_followup_receipt(
             &self
@@ -3103,6 +3180,7 @@ where
             project_id,
             chat_id,
             operation_id,
+            expected_model,
         )
     }
 
@@ -3244,6 +3322,19 @@ where
             readback_supported && result["ordinary_chat_readback_scope_allowed"] == true;
         result["ordinary_chat_readback_supported"] = json!(readback_supported);
         result["ordinary_chat_readback_scope_allowed"] = json!(readback_scope_allowed);
+        if !self.selected_followup_supported
+            || !self.selected_seed_supported
+            || !self.signed_followup_supported
+        {
+            for field in [
+                "ordinary_selected_followup_scope_allowed",
+                "ordinary_selected_followup_status_scope_allowed",
+            ] {
+                if result.get(field).is_some() {
+                    result[field] = json!(false);
+                }
+            }
+        }
         if !self.signed_followup_supported {
             result["ordinary_followup_scope_allowed"] = json!(false);
             result["ordinary_followup_status_scope_allowed"] = json!(false);
@@ -3870,42 +3961,83 @@ mod projection_tests {
             hash(goal.as_bytes())
         );
         assert_eq!(
-            followup_digest(chat, Some(goal)).unwrap(),
+            followup_digest(chat, Some(goal), None).unwrap(),
             hash(canonical.as_bytes())
         );
-        assert_eq!(followup_digest(chat, None).unwrap(), hash(chat.as_bytes()));
-        assert!(followup_digest("other-chat", Some(goal)).is_err());
+        assert_eq!(
+            followup_digest(chat, None, None).unwrap(),
+            hash(chat.as_bytes())
+        );
+        assert!(followup_digest("other-chat", Some(goal), None).is_err());
         let mut receipt = json!({
             "schema_version":1,"project_id":project,"chat_id":chat,"operation_id":operation,
             "state":"queued","effective_settings":{"permission_mode":"read_only","isolation_mode":"shared_workspace",
             "provider":"openai_compatible","profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default",
             "route_policy":"verified_free_only"},"goal":"private","credential_binding":"private"
         });
-        let result = safe_followup_receipt(&receipt, &project, chat, operation).unwrap();
+        let result = safe_followup_receipt(&receipt, &project, chat, operation, None).unwrap();
         assert!(result.get("goal").is_none());
         assert!(result.get("credential_binding").is_none());
         receipt["task_id"] = json!(
             "local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
         );
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_err());
         receipt["state"] = json!("admitted");
         receipt["execution_state"] = json!("completed");
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_ok());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_ok());
         receipt["task_id"] = json!(
             "local-assistant-task-followup-ffffffff-ffff-4fff-8fff-ffffffffffff-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
         );
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_err());
         receipt["task_id"] = json!(
             "local-assistant-task-followup-dddddddd-dddd-4ddd-8ddd-dddddddddddd-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
         );
         receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b@cheapest");
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_err());
         receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b@reserve");
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_err());
         receipt["effective_settings"]["model"] = json!("qwen/qwen4-35b");
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_ok());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_ok());
         receipt["effective_settings"]["api_key"] = json!("private");
-        assert!(safe_followup_receipt(&receipt, &project, chat, operation).is_err());
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_err());
+    }
+
+    #[test]
+    fn selected_followup_signs_exact_model_and_rejects_legacy_or_forged_receipt() {
+        let project = format!("shell-project-{}", "a".repeat(64));
+        let chat = "local-assistant-chat-dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        let operation = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let model = "fixture/other-model";
+        let goal = "continue read only";
+        let hash =
+            |bytes: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+        let signed = format!(
+            r#"{{"chat_id":"{chat}","goal_sha256":"{}","expected_model":"{model}"}}"#,
+            hash(goal.as_bytes())
+        );
+        assert_eq!(
+            followup_digest(chat, Some(goal), Some(model)).unwrap(),
+            hash(signed.as_bytes())
+        );
+        let status = format!(r#"{{"chat_id":"{chat}","expected_model":"{model}"}}"#);
+        assert_eq!(
+            followup_digest(chat, None, Some(model)).unwrap(),
+            hash(status.as_bytes())
+        );
+        assert_ne!(
+            followup_digest(chat, None, Some(model)).unwrap(),
+            followup_digest(chat, None, None).unwrap()
+        );
+        assert!(followup_digest(chat, Some(goal), Some("fixture/model@fastest")).is_err());
+        let receipt = json!({"schema_version":1,"project_id":project,"chat_id":chat,"operation_id":operation,
+            "state":"queued","effective_settings":{"permission_mode":"read_only","isolation_mode":"shared_workspace",
+            "provider":"openai_compatible","profile_id":"rout","model":model,"reasoning_selection":"core_default","route_policy":"verified_free_only"}});
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, Some(model)).is_ok());
+        assert!(
+            safe_followup_receipt(&receipt, &project, chat, operation, Some("qwen/qwen4-35b"))
+                .is_err()
+        );
+        assert!(safe_followup_receipt(&receipt, &project, chat, operation, None).is_err());
     }
 
     #[test]

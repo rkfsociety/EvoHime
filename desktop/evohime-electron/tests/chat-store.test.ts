@@ -248,6 +248,32 @@ describe('chat store', () => {
     expect(await reopened.withSignedQueueAdmission(input,async()=>true,ack)).toBeNull()
   })
 
+  it('continues a selected read-only seed with its exact model across restart, never as legacy authority',async()=>{
+    const f=disposableFixture()
+    const settings={route_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      provider:'openai_compatible',profile_id:'rout',model:'fixture/other-model',reasoning_selection:'core_default'}
+    const selected=parseSelectedOrdinaryReservation(settings,createHash('sha256').update(JSON.stringify(settings),'utf8').digest('hex'))!
+    const seed={...f.seed,taskId:f.seed.taskId.replace('local-assistant-task-','local-assistant-task-selected-'),
+      clientMessageId:f.seed.clientMessageId.replace('local-assistant-message-','local-assistant-message-selected-')}
+    expect(await f.store.withOrdinaryReservation(seed,async()=> 'admitted',f.authority,selected)).toBe('admitted')
+    const suffix=seed.chatId.slice('local-assistant-chat-'.length),turn='12345678-1234-4234-8234-123456789abf',goal='Exact selected followup'
+    const input={...f.authority,chatId:seed.chatId,workspacePath:seed.workspacePath,originTaskId:seed.taskId,
+      taskId:'local-assistant-task-followup-'+suffix+'-'+turn,clientMessageId:'local-assistant-message-followup-'+suffix+'-'+turn,
+      goal,promptDigest:createHash('sha256').update(goal,'utf8').digest('hex'),expectedModel:settings.model}
+    const ack=async()=>true
+    expect(await f.store.withSignedQueueAdmission({...input,expectedModel:'qwen/qwen4-35b'},async()=>true,ack)).toBeNull()
+    const {expectedModel,...legacyInput}=input
+    expect(expectedModel).toBe(settings.model)
+    expect(await f.store.withSignedQueueAdmission(legacyInput,async()=>true,ack)).toBeNull()
+    expect(await f.store.withSignedQueueAdmission(input,async()=>true,ack)).toBe(true)
+    const reopened=newStore(f.path)
+    expect(await reopened.withSignedQueueAdmission(input,async()=>true,ack)).toBe(true)
+    expect((await reopened.open(seed.chatId))?.session?.model).toBe(settings.model)
+    expect((await reopened.open(seed.chatId))?.messages.map(m=>m.prompt)).toEqual([seed.prompt,goal])
+    await reopened.withOrdinaryManualMutation([seed.chatId],()=>true)
+    expect(await reopened.withSignedQueueAdmission(input,async()=>true,ack)).toBeNull()
+  })
+
   it('never promotes unknown, rejected, legacy or malformed external authority into a disposable marker',async()=>{
     for(const kind of ['unknown','rejected','legacy','wrong-digest'] as const) {
       const f=disposableFixture()

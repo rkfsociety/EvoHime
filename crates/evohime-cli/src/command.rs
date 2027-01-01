@@ -171,6 +171,8 @@ pub enum Command {
         operation_id: String,
         /// True for enqueue; false for receipt-only status.
         enqueue: bool,
+        /// Exact selected seed model for the separate selected follow-up command.
+        expected_model: Option<String>,
     },
     /// Lists registered ordinary projects without workspace paths.
     BridgeProjectInventory {

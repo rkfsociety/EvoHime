@@ -11,6 +11,7 @@ pub struct CoreClient<S> {
     pub(crate) core_instance_id: String,
     pub(crate) session_epoch: u64,
     pub(crate) signed_followup_supported: bool,
+    pub(crate) selected_followup_supported: bool,
     pub(crate) selected_seed_supported: bool,
     pub(crate) selected_permission_modes_supported: bool,
     pub(crate) ordinary_chat_readback_supported: bool,
@@ -40,6 +41,7 @@ where
             core_instance_id: String::new(),
             session_epoch: 0,
             signed_followup_supported: false,
+            selected_followup_supported: false,
             selected_seed_supported: false,
             selected_permission_modes_supported: false,
             ordinary_chat_readback_supported: false,
@@ -67,6 +69,7 @@ where
                             "resync".into(),
                             "local-assistant-bridge-v1".into(),
                             "ordinary_chat_signed_followup".into(),
+                            "ordinary_chat_signed_selected_followup_v1".into(),
                             "ordinary_chat_selected_seed".into(),
                             "ordinary_chat_permission_modes_v1".into(),
                             "ordinary_chat_readback_v1".into(),
@@ -81,6 +84,7 @@ where
         let ready = client.read_event().await?;
         (client.core_instance_id, client.session_epoch) = ready_generation(&ready)?;
         client.signed_followup_supported = signed_followup_advertised(&ready);
+        client.selected_followup_supported = selected_followup_advertised(&ready);
         client.selected_seed_supported = selected_seed_advertised(&ready);
         client.selected_permission_modes_supported = selected_permission_modes_advertised(&ready);
         client.ordinary_chat_readback_supported = ordinary_chat_readback_advertised(&ready);
@@ -122,6 +126,12 @@ fn signed_followup_advertised(event: &generated::EventEnvelope) -> bool {
         Some(generated::event_envelope::Event::Ready(info))
             if info.core_info.as_ref().is_some_and(|core| core.capabilities.iter().any(|capability| capability == "ordinary_chat_signed_followup"))
     )
+}
+
+fn selected_followup_advertised(event: &generated::EventEnvelope) -> bool {
+    matches!(&event.event, Some(generated::event_envelope::Event::Ready(info))
+        if info.core_info.as_ref().is_some_and(|core|
+            core.capabilities.iter().any(|capability| capability == "ordinary_chat_signed_selected_followup_v1")))
 }
 
 fn selected_permission_modes_advertised(event: &generated::EventEnvelope) -> bool {

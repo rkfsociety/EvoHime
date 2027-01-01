@@ -29,9 +29,20 @@ fn receipt(
     project: &str,
     chat: &str,
     operation: &str,
+    expected_model: Option<&str>,
 ) -> Result<Value, &'static str> {
-    let (version,task,model,state,stored_chat,stored_project):(u64,String,String,String,String,String)=db.query_row("SELECT f.grant_revision,f.task_id,f.model,q.state,f.chat_id,f.project_id FROM local_assistant_followup_requests f JOIN ordinary_chat_turn_queue q ON q.task_id=f.task_id WHERE f.connection_id=?1 AND f.operation_id=?2",params![grant.connection_id,operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|"storage_failed")?.ok_or("task_request_not_available")?;
-    if version != grant.revision || stored_chat != chat || stored_project != project {
+    let (version,task,model,state,stored_chat,stored_project,origin):(u64,String,String,String,String,String,String)=db.query_row("SELECT f.grant_revision,f.task_id,f.model,q.state,f.chat_id,f.project_id,f.origin_task_id FROM local_assistant_followup_requests f JOIN ordinary_chat_turn_queue q ON q.task_id=f.task_id WHERE f.connection_id=?1 AND f.operation_id=?2",params![grant.connection_id,operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|"storage_failed")?.ok_or("task_request_not_available")?;
+    let selected = crate::local_assistant_selected_seed::matches_chat(&origin, chat);
+    let legacy = provenance::chat_seed(chat)
+        .is_some_and(|seed| origin == format!("local-assistant-task-{seed}"))
+        && model == "qwen/qwen4-35b";
+    if (!selected && !legacy)
+        || version != grant.revision
+        || stored_chat != chat
+        || stored_project != project
+        || selected != expected_model.is_some()
+        || expected_model.is_some_and(|expected| expected != model)
+    {
         return Err("task_request_not_available");
     }
     let state = match state.as_str() {
@@ -108,15 +119,27 @@ pub(super) async fn status(
     project: &str,
     chat: &str,
     operation: &str,
+    expected_model: Option<&str>,
 ) -> Result<Value, &'static str> {
-    if provenance::chat_seed(chat).is_none() || !valid_proposal_id(operation) {
+    if provenance::chat_seed(chat).is_none()
+        || !valid_proposal_id(operation)
+        || expected_model
+            .is_some_and(|model| !crate::local_assistant_selected_seed::valid_selected_model(model))
+    {
         return Err("invalid_request");
     }
     let db = bridge.journal.database().lock().await;
     authorize_ordinary_task_grant(db.connection(), grant)?;
     provenance::schema(db.connection()).map_err(|_| "storage_failed")?;
     queue::schema(db.connection()).map_err(|_| "storage_failed")?;
-    receipt(db.connection(), grant, project, chat, operation)
+    receipt(
+        db.connection(),
+        grant,
+        project,
+        chat,
+        operation,
+        expected_model,
+    )
 }
 
 pub(super) async fn submit(
@@ -126,9 +149,14 @@ pub(super) async fn submit(
     chat: &str,
     operation: &str,
     goal: &str,
+    expected_model: Option<&str>,
 ) -> Result<Value, &'static str> {
     let seed = provenance::chat_seed(chat).ok_or("invalid_request")?;
-    if !valid_proposal_id(operation) || !valid_goal(goal) {
+    if !valid_proposal_id(operation)
+        || !valid_goal(goal)
+        || expected_model
+            .is_some_and(|model| !crate::local_assistant_selected_seed::valid_selected_model(model))
+    {
         return Err("invalid_request");
     }
     let goal_digest = crate::sha256_hex(goal.as_bytes());
@@ -151,11 +179,15 @@ pub(super) async fn submit(
             .ok_or("project_not_available")?;
         let identity = crate::typed_agent_handoff_contract::resolve_project_identity(&record)
             .map_err(|_| "project_not_available")?;
-        let authority = provenance::Authority {
+        let mut authority = provenance::Authority {
             connection_id: grant.connection_id.clone(),
             operation_id: operation.into(),
             grant_revision: grant.revision,
-            origin_task_id: format!("local-assistant-task-{seed}"),
+            origin_task_id: if expected_model.is_some() {
+                format!("local-assistant-task-selected-{seed}")
+            } else {
+                format!("local-assistant-task-{seed}")
+            },
             route: String::new(),
             model: String::new(),
             route_identity: String::new(),
@@ -169,6 +201,14 @@ pub(super) async fn submit(
             {
                 return Err("operation_conflict");
             }
+            let previous_receipt = receipt(
+                db.connection(),
+                grant,
+                project,
+                chat,
+                operation,
+                expected_model,
+            )?;
             // Exact fresh signed replay may explicitly rearm a paused,
             // unclaimed intent. Never replay a leased/claimed/unknown turn.
             let row:Option<Vec<u8>>=db.connection().query_row("SELECT q.intent_json FROM local_assistant_followup_requests f JOIN ordinary_chat_turn_queue q ON q.task_id=f.task_id WHERE f.connection_id=?1 AND f.operation_id=?2 AND q.state='paused'",params![grant.connection_id,operation],|r|r.get(0)).optional().map_err(|_|"storage_failed")?;
@@ -177,8 +217,26 @@ pub(super) async fn submit(
                     serde_json::from_slice::<queue::Turn>(&bytes).map_err(|_| "storage_failed")?,
                 );
             } else {
-                return receipt(db.connection(), grant, project, chat, operation);
+                return Ok(previous_receipt);
             }
+        }
+        if let Some(model) = expected_model {
+            let pin = provenance::selected_origin_pin(
+                db.connection(),
+                &authority,
+                chat,
+                project,
+                &identity.identity_digest,
+                identity.project_version,
+                &crate::task_memory::project_scope_id(&record.workspace_path),
+            )
+            .ok_or("followup_authority_changed")?;
+            if pin.settings.model != model {
+                return Err("followup_authority_changed");
+            }
+            authority.route = pin.route;
+            authority.model = pin.settings.model;
+            authority.route_identity = pin.route_identity;
         }
         if !provenance::lineage(
             db.connection(),
@@ -193,13 +251,19 @@ pub(super) async fn submit(
         }
         (identity, record.workspace_path, authority)
     };
-    if !provenance::owner_ready() {
+    if (expected_model.is_some() && !provenance::selected_owner_ready(&bridge.core_instance_id))
+        || (expected_model.is_none() && !provenance::owner_ready())
+    {
         return Err("owner_worker_unavailable");
     }
     if let Some(turn) = resume_turn {
         return resume(bridge, grant, project, chat, operation, turn, &goal_digest).await;
     }
-    let (gateway, route, model, route_identity) = bridge.configured_signed_followup_gateway()?;
+    let (gateway, route, model, route_identity) = if expected_model.is_some() {
+        bridge.configured_followup_authority_gateway(&existing)?
+    } else {
+        bridge.configured_signed_followup_gateway()?
+    };
     let authority = provenance::Authority {
         route,
         model,
@@ -291,7 +355,7 @@ pub(super) async fn submit(
         {
             return Err("operation_conflict");
         }
-        return receipt(&tx, grant, project, chat, operation);
+        return receipt(&tx, grant, project, chat, operation, expected_model);
     }
     let (all,own):(u32,u32)=tx.query_row("SELECT COUNT(*),COUNT(CASE WHEN connection_id=?1 THEN 1 END) FROM local_assistant_followup_requests",[&grant.connection_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|"storage_failed")?;
     if all >= 4096 || own >= 128 {
@@ -318,7 +382,7 @@ pub(super) async fn submit(
         provenance::forget_gateway(&task);
         return Err("verified_free_route_unavailable");
     }
-    let result = receipt(&tx, grant, project, chat, operation);
+    let result = receipt(&tx, grant, project, chat, operation, expected_model);
     if result.is_err() {
         provenance::forget_gateway(&task);
         return result;
@@ -355,7 +419,10 @@ async fn resume(
     {
         return Err("operation_conflict");
     }
-    let (gateway, route, model, identity) = bridge.configured_signed_followup_gateway()?;
+    let expected_model =
+        crate::local_assistant_selected_seed::matches_chat(&a.origin_task_id, chat)
+            .then_some(a.model.as_str());
+    let (gateway, route, model, identity) = bridge.configured_followup_authority_gateway(a)?;
     if route != a.route || model != a.model || identity != a.route_identity {
         return Err("verified_free_route_unavailable");
     }
@@ -413,7 +480,7 @@ async fn resume(
         .optional()
         .map_err(|_| "storage_failed")?;
     if state.as_deref() != Some("paused") {
-        return receipt(&tx, grant, project, chat, operation);
+        return receipt(&tx, grant, project, chat, operation, expected_model);
     }
     if !provenance::row_matches(&tx, a, &turn)
         || !provenance::lineage(
@@ -437,7 +504,7 @@ async fn resume(
         return Err("verified_free_route_unavailable");
     }
     let result = queue::enqueue_in_transaction(&tx, &turn, queue::generation())?;
-    let output = receipt(&tx, grant, project, chat, operation)?;
+    let output = receipt(&tx, grant, project, chat, operation, expected_model)?;
     tx.commit().map_err(|_| "storage_failed")?;
     if let Some(sequence) = result.sequence {
         coordinator.notify_journalled(sequence)

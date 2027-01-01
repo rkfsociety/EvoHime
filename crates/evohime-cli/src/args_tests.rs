@@ -670,6 +670,18 @@ fn signed_followup_parser_requires_exact_project_chat_and_operation() {
     args.push("override".into());
     assert!(parse_args(&args).is_err());
     args.pop();
+    args[1] = "task-enqueue-selected".into();
+    args.extend(["--model".into(), "fixture/other-model".into()]);
+    assert!(
+        matches!(parse_args(&args), Ok(Command::BridgeTaskFollowup {enqueue:true,expected_model:Some(model),..}) if model=="fixture/other-model")
+    );
+    args[9] = "invalid model".into();
+    assert!(parse_args(&args).is_err());
+    args[9] = "fixture/model@fastest".into();
+    assert!(parse_args(&args).is_err());
+    args.truncate(8);
+    assert!(parse_args(&args).is_err());
+    args[1] = "task-queue-status".into();
     args[7] = "other-chat".into();
     assert!(parse_args(&args).is_err());
 }

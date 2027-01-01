@@ -268,26 +268,32 @@ if(argv.length===2 && argv[0]==='bridge' && argv[1]==='request'){
   if(argv[1]==='ui-view-receipt')row={...row,state:'applied',updated_at_ms:20,view_generation:'${viewGeneration}'}
   if(row.view==='settings'&&operation_id!=='${snapshotNav}')row={...row,state:'applied',view_generation:null}
   console.log(JSON.stringify({...row,private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE',secret:'PRIVATE_SECRET_FIXTURE'}))
-}else if(argv.length===8&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&argv[6]==='--chat'&&['task-enqueue','task-queue-status'].includes(argv[1])){
-  const submitting=argv[1]==='task-enqueue',data=submitting?JSON.parse(input):null
+}else if((argv.length===8||argv.length===10)&&argv[0]==='bridge'&&argv[2]==='${id}'&&argv[4]==='--project'&&argv[6]==='--chat'&&['task-enqueue','task-queue-status','task-enqueue-selected','task-queue-status-selected'].includes(argv[1])){
+  const selected=argv[1].endsWith('-selected'),submitting=argv[1].startsWith('task-enqueue'),data=submitting?JSON.parse(input):null
+  const model=selected?argv[9]:'qwen/qwen4-35b'
+  if(selected&&(!fs.existsSync(selectedFlag)||argv.length!==10||argv[8]!=='--model'||model!=='fixture/other-model'))process.exit(7)
+  if(!selected&&argv.length!==8)process.exit(7)
   validateKey(submitting?data.private_key_pkcs8_hex:input);admit();log()
   if(!fs.existsSync(fullFlag)||!fs.existsSync(followupFlag)||submitting&&fs.existsSync(followupRouteDownFlag)||argv[5]!=='${ordinaryId}'||argv[7]!=='${viewChatId}')process.exit(7)
   const records=fs.existsSync(followupFile)?JSON.parse(fs.readFileSync(followupFile,'utf8')):{}
   const operation_id=argv[3];let row=records[operation_id]
+  if(row&&(row.selected!==selected||row.model!==model))process.exit(7)
   if(submitting){
     if(Object.keys(data).sort().join(',')!=='goal,private_key_pkcs8_hex'||row&&row.goal!==data.goal)process.exit(7)
     if(operation_id==='${followupProofDenied}'){process.stderr.write('core_followup_rejected_verified_free_refresh_not_authorized\\n');process.exit(7)}
     if(operation_id==='${followupStale}'){process.stderr.write('core_followup_rejected_verified_free_task_authority_stale\\n');process.exit(7)}
     if(operation_id==='${followupPrivateDiagnostic}'){process.stderr.write('core_followup_rejected_proof_rejected\\nPRIVATE_PROVIDER_DIAGNOSTIC\\n');process.exit(7)}
-    if(!row){row={schema_version:1,project_id:argv[5],chat_id:argv[7],operation_id,state:'queued',goal:data.goal};records[operation_id]=row;fs.writeFileSync(followupFile,JSON.stringify(records))}
+    if(!row){row={schema_version:1,project_id:argv[5],chat_id:argv[7],operation_id,state:'queued',goal:data.goal,selected,model};records[operation_id]=row;fs.writeFileSync(followupFile,JSON.stringify(records))}
     if(operation_id==='${lostProposal}')process.exit(7)
     if(operation_id==='${followupStorageUnknown}'){process.stderr.write('core_followup_rejected_storage_failed\\n');process.exit(7)}
   }else if(!row){process.stderr.write('core_followup_rejected_task_request_not_available\\n');process.exit(7)}
   else row={...row,state:'admitted',task_id:'local-assistant-task-followup-'+argv[7].slice('local-assistant-chat-'.length)+'-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',execution_state:'completed'}
-  console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
+  console.log(JSON.stringify({...row,effective_settings:{permission_mode:'read_only',isolation_mode:'shared_workspace',provider:'openai_compatible',profile_id:'rout',model:row.model,reasoning_selection:'core_default',route_policy:'verified_free_only'},private_path:'PRIVATE_PATH_FIXTURE',chat_text:'PRIVATE_CHAT_FIXTURE'}))
 }else if(argv.length===3&&argv[0]==='bridge'&&argv[1]==='project-inventory'&&argv[2]==='${id}'){
   validateKey(input);admit();log();if(!fs.existsSync(fullFlag))process.exit(7)
-  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE',...(fs.existsSync(ordinaryCreateFlag)?{project_version:3}:{})}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),ordinary_chat_readback_supported:!fs.existsSync(readbackUnsupportedFlag),ordinary_chat_readback_scope_allowed:fs.existsSync(readbackFlag),...(fs.existsSync(ordinaryCreateStatusFlag)?{ordinary_project_create_status_scope_allowed:!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(fs.existsSync(ordinaryCreateFlag)?{ordinary_project_create_scope_allowed:!fs.existsSync(ordinaryCreateOfflineFlag)&&!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]},ordinary_route_catalog_v2:{scope:'configured_verified_free_candidates',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'},{route_id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',revision:'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff',provider:'openai_compatible',profile_id:'rout',model:'fixture/other-model',availability:'configured',reasoning_effort_configurable:false}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)}:{})}))
+  console.log(JSON.stringify({schema_version:1,projects:[{project_id:'${ordinaryId}',label:'Ordinary project',identity_digest:'${revision}',path:'PRIVATE_PATH_FIXTURE',...(fs.existsSync(ordinaryCreateFlag)?{project_version:3}:{})}],truncated:false,ordinary_task_settings:ordinarySettings,ordinary_task_scope_allowed:!fs.existsSync(denyTaskFlag),ordinary_task_selected_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag),ordinary_chat_readback_supported:!fs.existsSync(readbackUnsupportedFlag),ordinary_chat_readback_scope_allowed:fs.existsSync(readbackFlag),...(fs.existsSync(ordinaryCreateStatusFlag)?{ordinary_project_create_status_scope_allowed:!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(fs.existsSync(ordinaryCreateFlag)?{ordinary_project_create_scope_allowed:!fs.existsSync(ordinaryCreateOfflineFlag)&&!fs.existsSync(ordinaryCreateDenyFlag)}:{}),...(!fs.existsSync(denyTaskFlag)?{ordinary_route_catalog:{scope:'configured_followup_compatible_default_only',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'}]},ordinary_route_catalog_v2:{scope:'configured_verified_free_candidates',selection_available:fs.existsSync(selectedFlag),state:'configured',truncated:false,routes:[{route_id:'${proposal}',revision:'${lostProposal}',provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false,secret:'PRIVATE_SECRET_FIXTURE'},{route_id:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',revision:'aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff',provider:'openai_compatible',profile_id:'rout',model:'fixture/other-model',availability:'configured',reasoning_effort_configurable:false}]}}:{}),...(fs.existsSync(chatManagementFlag)?{chat_management_scope_allowed:true}:{}),...(fs.existsSync(chatDeletionFlag)?{chat_deletion_scope_allowed:true}:{}),...(fs.existsSync(followupFlag)?{ordinary_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&!fs.existsSync(followupRouteDownFlag),ordinary_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag),
+    ordinary_selected_followup_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag)&&!fs.existsSync(followupRouteDownFlag),
+    ordinary_selected_followup_status_scope_allowed:!fs.existsSync(denyTaskFlag)&&fs.existsSync(selectedFlag)}:{})}))
 }else if(argv[0]==='bridge'&&argv[1]==='ordinary-chat-readback'&&argv[2]==='${id}'){
   validateKey(input);admit();log()
   if(!fs.existsSync(readbackFlag)||argv[3]!=='--project'||argv[4]!=='${ordinaryId}')process.exit(7)
@@ -896,6 +902,17 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
       ['bridge','task-enqueue',id,lostProposal,'--project',ordinaryId,'--chat',viewChatId],
       ['bridge','task-queue-status',id,lostProposal,'--project',ordinaryId,'--chat',viewChatId]
     ])
+    assert(!(await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_enqueue_selected'))
+    await writeFile(join(root,'owner-selected-seed'),'explicit selected opt-in')
+    const selectedInventoryFollowup=(await tool('project_inventory')).value
+    assert.equal(selectedInventoryFollowup.ordinary_selected_followup_scope_allowed,true)
+    const selectedFollowup={project_id:ordinaryId,chat_id:viewChatId,operation_id:'87654321-4321-4321-8321-876543218765',expected_model:'fixture/other-model'}
+    assert.equal((await tool('control_task_enqueue_selected',{...selectedFollowup,expected_model:'fixture/model@fastest',goal:'continue'})).rpcError,-32602)
+    assert.equal((await tool('control_task_enqueue_selected',{...selectedFollowup,goal:'continue'})).value.effective_settings.model,'fixture/other-model')
+    assert.equal((await tool('control_task_queue_status_selected',selectedFollowup)).value.execution_state,'completed')
+    assert.equal((await tool('control_task_queue_status_selected',{...selectedFollowup,expected_model:'qwen/qwen4-35b'})).isError,true)
+    assert.equal((await tool('control_task_queue_status',{project_id:ordinaryId,chat_id:viewChatId,operation_id:selectedFollowup.operation_id})).isError,true)
+    await rm(join(root,'owner-selected-seed'))
     await writeFile(join(root,'followup-route-down'),'route no longer available')
     const down=(await tool('project_inventory')).value
     assert.equal(down.ordinary_followup_scope_allowed,false)

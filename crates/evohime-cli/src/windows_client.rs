@@ -278,6 +278,7 @@ pub async fn run(command: Command) -> ExitCode {
             chat_id,
             operation_id,
             enqueue,
+            expected_model,
         } => {
             if enqueue {
                 match read_bridge_stdin(16 * 1024) {
@@ -287,13 +288,13 @@ pub async fn run(command: Command) -> ExitCode {
                         match parsed {
                             Ok(input) => {
                                 let result = client
-                                    .local_bridge_control_task_followup(
+                                    .local_bridge_control_task_followup_with_model(
                                         &connection_id,
                                         &input.private_key_pkcs8_hex,
                                         &project_id,
                                         &chat_id,
                                         &operation_id,
-                                        Some(&input.goal),
+                                        (Some(&input.goal), expected_model.as_deref()),
                                     )
                                     .await;
                                 input.private_key_pkcs8_hex.into_bytes().fill(0);
@@ -309,13 +310,13 @@ pub async fn run(command: Command) -> ExitCode {
                 match read_bridge_stdin(1024) {
                     Ok(key) => {
                         let result = client
-                            .local_bridge_control_task_followup(
+                            .local_bridge_control_task_followup_with_model(
                                 &connection_id,
                                 &key,
                                 &project_id,
                                 &chat_id,
                                 &operation_id,
-                                None,
+                                (None, expected_model.as_deref()),
                             )
                             .await;
                         key.into_bytes().fill(0);

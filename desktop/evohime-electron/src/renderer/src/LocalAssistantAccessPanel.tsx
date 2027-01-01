@@ -7,6 +7,21 @@ import './local-assistant-pairing.css'
 type ScopeKind = 'project' | 'hive_inventory' | 'project_and_hive_inventory' | 'full_control'
 type LocalGrant = { connection_id: string; fingerprint: string; state: 'pairing' | 'active' | 'revoked' | 'expired'; version: number; expires_at_ms: number; project_id: string | null; ordinary_chat_readback_supported?: boolean; allow_proposals?: boolean; allow_app_updates?: boolean; allow_global_autonomy?: boolean; allow_ordinary_tasks?: boolean; allow_ordinary_task_selected?: boolean; allow_ui_snapshot?: boolean; allow_ui_window_snapshot?: boolean; allow_chat_management?: boolean; allow_ordinary_chat_readback?: boolean; allow_chat_deletion?: boolean; allow_project_create?: boolean; allow_project_specialists?: boolean; scope_kind?: ScopeKind | null }
 type Consent = { fingerprint: string; scope: ScopeKind; project: string; proposals: boolean; appUpdates: boolean; ordinaryTasks: boolean; globalAutonomy: boolean; selectedTask: boolean; uiSnapshot: boolean; windowSnapshot: boolean; chatManagement: boolean; chatDeletion: boolean; chatReadback: boolean; projectCreate: boolean; projectSpecialists: boolean }
+// Core's full_control scope covers every project, not necessarily every
+// independently granted capability. An existing partial scope must not appear
+// as the complete preset after an update adds a new capability.
+function fullPresetComplete(grant: LocalGrant): boolean {
+  const optional: (keyof LocalGrant)[] = [
+    'allow_global_autonomy','allow_ordinary_task_selected','allow_ui_snapshot',
+    'allow_ui_window_snapshot','allow_chat_management','allow_chat_deletion',
+    'allow_project_create','allow_project_specialists'
+  ]
+  return grant.scope_kind === 'full_control' && grant.allow_proposals === true
+    && grant.allow_app_updates === true && grant.allow_ordinary_tasks === true
+    && optional.every(key => typeof grant[key] !== 'boolean' || grant[key] === true)
+    && (!(grant.ordinary_chat_readback_supported === true || typeof grant.allow_ordinary_chat_readback === 'boolean')
+      || grant.allow_ordinary_chat_readback === true)
+}
 type LocalProject = { project_id: string; label: string }
 type LocalProposal = { connection_id: string; grant_version: number; proposal_id: string; project_id: string; state: 'pending' | 'reviewed' | 'dismissed' | 'cancelled'; goal: string; created_at_ms: number; updated_at_ms: number }
 type OwnerOperation = 'local_bridge.owner_list' | 'local_bridge.approve' | 'local_bridge.owner_update_scope' | 'local_bridge.revoke' | 'local_bridge.owner_proposals' | 'local_bridge.owner_review_proposal' | 'local_bridge.owner_dismiss_proposal'
@@ -343,7 +358,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
   const { en, projects, pending, send, message } = access
   const dialog = useRef<HTMLDialogElement>(null)
   type Choice = 'full' | 'custom' | 'project' | 'inventory'
-  const [choice, setChoice] = useState<Choice>(editing && grant.scope_kind === 'full_control' ? 'full' :
+  const [choice, setChoice] = useState<Choice>(editing && grant.scope_kind === 'full_control' ? (fullPresetComplete(grant) ? 'full' : 'custom') :
     editing && grant.scope_kind === 'hive_inventory' ? 'inventory' : 'project')
   const [includeInventory, setIncludeInventory] = useState(editing && grant.scope_kind === 'project_and_hive_inventory')
   const [project, setProject] = useState(editing ? grant.project_id ?? '' : '')
@@ -464,9 +479,7 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
         <div className="local-assistant-pairing-choices">
           <label className="local-assistant-pairing-choice" data-selected={choice === 'full'}>
             <input type="radio" name="local-assistant-scope" checked={choice === 'full'} onChange={() => choose('full')} aria-label={en ? 'Full access' : 'Полный доступ'}/>
-            <span><strong>{en ? 'Full access' : 'Полный доступ'}</strong><small>{editing && notGrantedCapabilities.length
-              ? (en ? 'Current grants; include the rest below when you choose to expand' : 'Текущие права; недостающие можно включить ниже')
-              : (en ? 'All supported functions listed below' : 'Все поддерживаемые функции перечислены ниже')}</small></span>
+            <span><strong>{en ? 'Full access' : 'Полный доступ'}</strong><small>{en ? 'All currently supported functions' : 'Все поддерживаемые возможности'}</small></span>
           </label>
           <label className="local-assistant-pairing-choice" data-selected={choice === 'project'}>
             <input type="radio" name="local-assistant-scope" checked={choice === 'project'} onChange={() => choose('project')} aria-label={en ? 'Status of one Hive project' : 'Статус одного проекта Улья'}/>
@@ -505,14 +518,6 @@ function PairingConsentDialog({ grant, access, onLater, editing }: { grant: Loca
             {chatReadbackSupported ? <label><input type="checkbox" checked={fullOptionalCapabilities.chatReadback} onChange={event => changeCapability('chatReadback',event.target.checked)}/>{en ? 'Allow read-only metadata for ordinary chats and goals (no message content)' : 'Разрешить метаданные обычных чатов и целей (без текста сообщений)'}</label> : null}
             {projectCreateSupported ? <label><input type="checkbox" checked={fullOptionalCapabilities.projectCreate} onChange={event => changeCapability('projectCreate',event.target.checked)}/>{en ? 'Allow ordinary project creation in owner-selected folders' : 'Разрешить создание обычных проектов в выбранных владельцем папках'}</label> : null}
             {projectSpecialistsSupported ? <label><input type="checkbox" checked={fullOptionalCapabilities.projectSpecialists} onChange={event => changeCapability('projectSpecialists',event.target.checked)}/>{en ? 'Allow specialist metadata listing, creation, instruction/model configuration and lifecycle changes in registered Hive projects' : 'Разрешить просмотр метаданных, создание, настройку инструкций и моделей и изменение состояния специалистов в зарегистрированных проектах Улья'}</label> : null}
-          </div> : null}
-          {editing && notGrantedCapabilities.length ? <div className="local-assistant-actions">
-            {!customAccess ? <button type="button" disabled={pending} onClick={() => {
-              setFullOptionalCapabilities({appUpdates:true,ordinaryTasks:true,globalAutonomy:globalAutonomySupported,
-                selectedTask:selectedTaskSupported,uiSnapshot:snapshotSupported,windowSnapshot:windowSnapshotSupported,
-                chatManagement:archiveSupported,chatDeletion:deletionSupported,chatReadback:chatReadbackSupported,projectCreate:projectCreateSupported,projectSpecialists:projectSpecialistsSupported})
-              setVerified(false)
-            }}>{en ? 'Include all supported capabilities' : 'Включить все поддерживаемые возможности'}</button> : null}
           </div> : null}
           <details className="local-assistant-pairing-details">
             <summary>{en ? 'All permissions and limits' : 'Все разрешения и ограничения'}</summary>
@@ -656,7 +661,9 @@ export function LocalAssistantAccessPanel(): React.JSX.Element | null {
         grant.state === 'active' ? (en ? 'Active' : 'Доступ открыт') :
         grant.state === 'expired' ? (en ? 'Expired' : 'Срок истёк') : (en ? 'Revoked' : 'Отозван')}</strong>
       <p className="local-assistant-fingerprint">{grant.fingerprint}</p>
-      {grant.scope_kind === 'full_control' ? <p>{en ? 'Full access · Hive status/lifecycle, schedules, registered project metadata, proposals' : 'Полный доступ · Улей и расписания, сведения о зарегистрированных проектах, предложения'}</p> :
+      {grant.scope_kind === 'full_control' ? <p>{fullPresetComplete(grant)
+        ? (en ? 'Full access · all currently supported functions' : 'Полный доступ · все поддерживаемые возможности')
+        : (en ? 'Custom access · all projects, selected functions' : 'Настроенный доступ · все проекты, выбранные возможности')}</p> :
         hasInventory(grant) ? <p>{en ? 'All registered Hive projects · Names and read-only status' : 'Все зарегистрированные проекты Улья · Названия и статус'}</p> : null}
       {grant.scope_kind === 'full_control' ? <p>{grant.allow_ordinary_tasks === true ? (en ? 'Read-only project task submission and status allowed' : 'Разрешён запуск задач на чтение и просмотр статуса') : (en ? 'Ordinary tasks not granted · Change permissions to enable them' : 'Обычные задачи не разрешены · Измените разрешения для включения')}</p> : null}
       {grant.scope_kind === 'full_control' && typeof grant.allow_ordinary_task_selected === 'boolean' ? <p>{grant.allow_ordinary_task_selected ? (en ? 'Explicit verified-free task selection granted' : 'Разрешён явный выбор проверенного бесплатного маршрута задач') : (en ? 'Explicit task selection not granted' : 'Явный выбор маршрута задач не разрешён')}</p> : null}

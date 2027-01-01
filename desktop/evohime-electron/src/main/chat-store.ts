@@ -50,7 +50,7 @@ interface StoredDocument {
   readonly disposableOrdinarySeeds?: readonly DisposableOrdinarySeed[]
   readonly disposableDeletionTombstones?: readonly DisposableDeletionTombstone[]
   readonly signedOrdinaryLineages?: readonly SignedOrdinaryLineage[]
-  /** Main-private reservation evidence, never authority for legacy lifecycle or followup. */
+  /** Main-private selected read-only reservation; never authority for legacy lifecycle or legacy followup. */
   readonly selectedOrdinaryReservations?: readonly SelectedSeedReservation[]
   /** Main-private v2 receipt; kept separate so legacy read-only markers stay unchanged. */
   readonly selectedOrdinaryModeV2Reservations?: readonly SelectedModeV2SeedReservation[]
@@ -87,7 +87,8 @@ interface DisposableOrdinarySeed extends DisposableOrdinarySeedTarget {
 }
 type SelectedSeedReservation = DisposableOrdinarySeedTarget & SelectedOrdinaryReservation
 type SelectedModeV2SeedReservation = DisposableOrdinarySeedTarget & SelectedOrdinaryModeV2Reservation & { readonly operationId: string; readonly ownerWritePolicy?: OwnerWritePolicyReceipt; readonly ownerRoutePin?: OwnerRoutePin }
-interface SignedOrdinaryLineage { readonly seed:DisposableOrdinarySeed; readonly chatDigest:string }
+type SignedLineageSeed = DisposableOrdinarySeed | SelectedSeedReservation
+interface SignedOrdinaryLineage { readonly seed:SignedLineageSeed; readonly chatDigest:string }
 interface DisposableDeletionTombstone extends DisposableOrdinarySeed { readonly operationId:string; readonly deletionGeneration:string }
 const MAX_DELETION_TOMBSTONES=4096
 export interface OrdinaryChatLifecycleState {
@@ -275,11 +276,19 @@ function signedChatDigest(chat:ChatRecord):string {
     chat.taskIds,chat.messages.map(m=>[m.taskId,m.clientMessageId,m.prompt,m.atMs]),chat.archived===true,
     chat.session,chat.workbenchPresentation,chat.automationScheduleId??null,chat.automationRunId??null]),'utf8').digest('hex')
 }
+function exactSelectedSession(seed:SelectedSeedReservation, session:unknown):boolean {
+  if(!session||typeof session!=='object'||Array.isArray(session))return false
+  const actual=session as Record<string,unknown>,expected=selectedOrdinarySession(seed.settings)
+  return Object.keys(actual).length===Object.keys(expected).length
+    && Object.entries(expected).every(([key,value])=>actual[key]===value)
+}
 function exactSignedLineage(lineage:SignedOrdinaryLineage,chat:ChatRecord):boolean {
   const seed=lineage.seed,first=chat.messages[0]
+  const selected='settings' in seed
   return chat.id===seed.chatId&&samePath(chat.workspacePath,seed.workspacePath)&&!chat.archived&&!chat.automationScheduleId&&!chat.automationRunId
-    &&onlyReadOnly(chat.session)&&defaultPresentation(chat.workbenchPresentation)&&chat.createdMs===seed.createdMs&&!!first
-    &&first.taskId===seed.taskId&&first.clientMessageId===seed.clientMessageId&&first.atMs===seed.createdMs
+    &&(selected?exactSelectedSession(seed,chat.session):onlyReadOnly(chat.session))&&defaultPresentation(chat.workbenchPresentation)&&!!first
+    &&chat.createdMs===(selected?first.atMs:seed.createdMs)
+    &&first.taskId===seed.taskId&&first.clientMessageId===seed.clientMessageId&&first.atMs===chat.createdMs
     &&createHash('sha256').update(first.prompt,'utf8').digest('hex')===seed.promptDigest
     &&chat.taskIds.length===chat.messages.length&&chat.taskIds.every((id,i)=>id===chat.messages[i]?.taskId)
     &&signedChatDigest(chat)===lineage.chatDigest
@@ -805,20 +814,27 @@ export class ChatStore {
   /** Signed FIFO reservation. Main alone appends the exact signed turn, after
    * matching original admission lineage and configuration, under one queue.
    * A lost reply keeps the seed and permits exact replay only. */
-  async withSignedQueueAdmission<T>(input:{connectionId:string;grantRevision:number;projectId:string;projectVersion:number;identityDigest:string;chatId:string;originTaskId:string;taskId:string;clientMessageId:string;workspacePath:string;goal:string;promptDigest:string},validate:(chat:ChatRecord)=>Promise<boolean>,ack:()=>Promise<T>):Promise<T|null>{
+  async withSignedQueueAdmission<T>(input:{connectionId:string;grantRevision:number;projectId:string;projectVersion:number;identityDigest:string;chatId:string;originTaskId:string;taskId:string;clientMessageId:string;workspacePath:string;goal:string;promptDigest:string;expectedModel?:string},validate:(chat:ChatRecord)=>Promise<boolean>,ack:()=>Promise<T>):Promise<T|null>{
     const suffix=input.chatId.slice('local-assistant-chat-'.length),prefix='local-assistant-task-followup-'+suffix+'-'
+    const selected=input.originTaskId==='local-assistant-task-selected-'+suffix
+    if(selected!==(input.expectedModel!==undefined))return null
     if(!ownerId(input.chatId,'local-assistant-chat-')||!input.taskId.startsWith(prefix)||!OWNER_UUID.test(input.taskId.slice(prefix.length))
-      ||input.clientMessageId!==input.taskId.replace('local-assistant-task-','local-assistant-message-')||input.originTaskId!=='local-assistant-task-'+suffix
+      ||input.clientMessageId!==input.taskId.replace('local-assistant-task-','local-assistant-message-')||(input.originTaskId!=='local-assistant-task-'+suffix&&!selected)
       ||!input.goal.trim()||input.goal.length>MAX_PROMPT_CHARS||input.goal.includes('\0')||createHash('sha256').update(input.goal,'utf8').digest('hex')!==input.promptDigest)return null
     return this.mutate(async()=>{
       const doc=await this.read(),rows=doc.chats.filter(c=>c.id===input.chatId)
       if(rows.length!==1)return null
       const chat=rows[0]!,old=doc.signedOrdinaryLineages?.find(l=>l.seed.chatId===chat.id)
-      const marker=doc.disposableOrdinarySeeds?.find(l=>l.chatId===chat.id)
+      const marker=selected ? doc.selectedOrdinaryReservations?.find(l=>l.chatId===chat.id)
+        : doc.disposableOrdinarySeeds?.find(l=>l.chatId===chat.id)
       const seed=old?.seed??marker
-      if(!seed||seed.connectionId!==input.connectionId||seed.grantRevision!==input.grantRevision||seed.projectId!==input.projectId
+      if(!seed||('settings' in seed)!==selected
+        ||('settings' in seed&&seed.settings.model!==input.expectedModel)
+        ||seed.connectionId!==input.connectionId||seed.grantRevision!==input.grantRevision||seed.projectId!==input.projectId
         ||seed.projectVersion!==input.projectVersion||seed.identityDigest!==input.identityDigest||seed.taskId!==input.originTaskId||!samePath(seed.workspacePath,input.workspacePath)
-        ||(old?!exactSignedLineage(old,chat):!marker||!exactDisposableChat(marker,chat))||chat.archived)return null
+        ||(old?!exactSignedLineage(old,chat):!marker||('settings' in marker
+          ? !exactSelectedSeed(marker,chat)||!defaultPresentation(chat.workbenchPresentation)||chat.updatedMs!==chat.createdMs||chat.messages[0]?.atMs!==chat.createdMs
+          : !exactDisposableChat(marker,chat)))||chat.archived)return null
       const prior=chat.messages.filter(m=>m.taskId===input.taskId||m.clientMessageId===input.clientMessageId)
       if(prior.length>1||prior.length===1&&(prior[0]!.taskId!==input.taskId||prior[0]!.clientMessageId!==input.clientMessageId||prior[0]!.prompt!==input.goal))return null
       if(doc.chats.some(c=>c.id!==chat.id&&(c.taskIds.includes(input.taskId)||c.messages.some(m=>m.clientMessageId===input.clientMessageId))))return null
@@ -1230,7 +1246,7 @@ export class ChatStore {
     const rawLineages=parsedDocument.version===STORE_VERSION&&Array.isArray(parsedDocument.signedOrdinaryLineages)&&parsedDocument.signedOrdinaryLineages.length<=list.length?parsedDocument.signedOrdinaryLineages:[]
     for(const entry of rawLineages){
       if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).length!==2)continue
-      const seed=privateSeed(entry.seed),digest=entry.chatDigest
+      const seed=privateSelectedSeed(entry.seed)??privateSeed(entry.seed),digest=entry.chatDigest
       if(!seed||typeof digest!=='string'||!OWNER_DIGEST.test(digest))continue
       const l={seed,chatDigest:digest},rows=merged.filter(c=>c.id===seed.chatId)
       const rawRows=list.filter((row:unknown)=>row&&typeof row==='object'&&(row as Record<string,unknown>).id===seed.chatId)
@@ -1241,7 +1257,8 @@ export class ChatStore {
           (m as Record<string,unknown>).taskId===rows[0]!.messages[i]?.taskId&&(m as Record<string,unknown>).clientMessageId===rows[0]!.messages[i]?.clientMessageId
           &&(m as Record<string,unknown>).prompt===rows[0]!.messages[i]?.prompt&&(m as Record<string,unknown>).atMs===rows[0]!.messages[i]?.atMs)
         &&Array.isArray(raw.taskIds)&&raw.taskIds.length===rows[0]!.taskIds.length&&raw.taskIds.every((id:unknown,i:number)=>id===rows[0]!.taskIds[i])
-        &&onlyReadOnly(raw.session)&&defaultPresentation(raw.workbenchPresentation)&&exactSignedLineage(l,rows[0]!))lineages.push(l)
+        &&('settings' in seed?exactSelectedSession(seed,raw.session):onlyReadOnly(raw.session))
+        &&defaultPresentation(raw.workbenchPresentation)&&exactSignedLineage(l,rows[0]!))lineages.push(l)
     }
     const uniqueLineages=lineages.filter(l=>lineages.filter(other=>other.seed.chatId===l.seed.chatId).length===1)
     const rawSelected = parsedDocument.version === STORE_VERSION && Array.isArray(parsedDocument.selectedOrdinaryReservations)

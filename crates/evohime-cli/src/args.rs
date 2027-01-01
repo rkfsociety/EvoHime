@@ -43,6 +43,31 @@ fn bridge_project_arg(args: &[String], start: usize) -> Result<Option<String>, P
     }
 }
 
+fn valid_bridge_selected_model(model: &str) -> bool {
+    fn part(value: &str) -> bool {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    }
+    if model.len() > 256 {
+        return false;
+    }
+    let (base, slug) = match model.split_once('@') {
+        Some((base, slug)) => (base, Some(slug)),
+        None => (model, None),
+    };
+    let Some((maker, name)) = base.split_once('/') else {
+        return false;
+    };
+    part(maker)
+        && part(name)
+        && slug.is_none_or(|slug| {
+            part(slug)
+                && !["cheapest", "stable", "fastest"].contains(&slug.to_ascii_lowercase().as_str())
+        })
+}
+
 fn valid_bridge_digest(value: &str) -> bool {
     value.len() == 64
         && value
@@ -300,6 +325,31 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                     chat_id: args[7].clone(),
                     operation_id: args[3].clone(),
                     enqueue: args[1] == "task-enqueue",
+                    expected_model: None,
+                })
+            }
+            Some("task-enqueue-selected" | "task-queue-status-selected")
+                if args.len() == 10
+                    && valid_bridge_connection(&args[2])
+                    && valid_bridge_uuid(&args[3])
+                    && args[4] == "--project"
+                    && args[5]
+                        .strip_prefix("shell-project-")
+                        .is_some_and(valid_bridge_digest)
+                    && args[6] == "--chat"
+                    && args[7]
+                        .strip_prefix("local-assistant-chat-")
+                        .is_some_and(valid_bridge_uuid)
+                    && args[8] == "--model"
+                    && valid_bridge_selected_model(&args[9]) =>
+            {
+                Ok(Command::BridgeTaskFollowup {
+                    connection_id: args[2].clone(),
+                    project_id: args[5].clone(),
+                    chat_id: args[7].clone(),
+                    operation_id: args[3].clone(),
+                    enqueue: args[1] == "task-enqueue-selected",
+                    expected_model: Some(args[9].clone()),
                 })
             }
             Some("project-inventory") if args.len() == 3 && valid_bridge_connection(&args[2]) => {

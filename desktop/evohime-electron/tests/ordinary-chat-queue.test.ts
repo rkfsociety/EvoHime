@@ -40,6 +40,11 @@ it('rejects altered signed followup goal, authority, permission and cross-chat I
   expect(parseOrdinaryQueueLease(x,now)).toEqual(x)
   for(const changed of [{goal:prompt+' '},{permission_mode:'allow'},{authority:undefined},{origin_task_id:'other'},{client_message_id:'foreign'}])
     expect(parseOrdinaryQueueLease({...x,...changed},now)).toBeNull()
+  const selected={...x,origin_task_id:'local-assistant-task-selected-'+seed,profile_id:'rout',model:'fixture/other-model'}
+  expect(parseOrdinaryQueueLease(selected,now)).toEqual(selected)
+  for(const changed of [{profile_id:'openrouter'},{model:'fixture/model@fastest'},{permission_mode:'allow'}])
+    expect(parseOrdinaryQueueLease({...selected,...changed},now)).toBeNull()
+
 })
 
 it('reparses a private-chat V3 lease against the exact durable context and model',()=>{

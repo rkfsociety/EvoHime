@@ -42,6 +42,7 @@ const MAX_NONCES: usize = 128;
 const NONCE_TTL_MS: i64 = 30_000;
 const MAX_INVENTORY_PROJECTS: usize = 64;
 const SIGNED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_followup";
+const SELECTED_FOLLOWUP_CAPABILITY: &str = "ordinary_chat_signed_selected_followup_v1";
 const SELECTED_SEED_CAPABILITY: &str = "ordinary_chat_selected_seed";
 const OWNER_WRITE_POLICY_CAPABILITY: &str = "ordinary_chat_owner_write_policy_v1";
 const OWNER_EFFECT_CAPABILITY: &str = "ordinary_chat_owner_effect_v1";
@@ -419,6 +420,8 @@ struct FollowupRequest {
     chat_id: String,
     operation_id: String,
     goal: String,
+    #[serde(default)]
+    expected_model: Option<String>,
     signature: String,
 }
 #[derive(Deserialize)]
@@ -427,6 +430,8 @@ struct FollowupStatusRequest {
     project_id: String,
     chat_id: String,
     operation_id: String,
+    #[serde(default)]
+    expected_model: Option<String>,
     signature: String,
 }
 #[derive(Deserialize)]
@@ -1970,6 +1975,25 @@ impl IpcBridge {
         }
         Ok((gateway, route, model, identity))
     }
+    pub(crate) fn configured_followup_authority_gateway(
+        &self,
+        authority: &crate::local_assistant_followup::Authority,
+    ) -> Result<SignedOrdinaryRoute, &'static str> {
+        let candidate =
+            if crate::local_assistant_selected_seed::seed(&authority.origin_task_id).is_some() {
+                self.configured_signed_ordinary_gateway(&authority.route)?
+            } else {
+                self.configured_signed_followup_gateway()?
+            };
+        if candidate.1 != authority.route
+            || candidate.2 != authority.model
+            || candidate.3 != authority.route_identity
+        {
+            return Err("verified_free_route_unavailable");
+        }
+        Ok(candidate)
+    }
+
     pub(crate) fn signed_followup_liveness(
         &self,
         a: &crate::local_assistant_followup::Authority,
@@ -2006,14 +2030,17 @@ impl IpcBridge {
                 journal.clone(),
             );
             Box::pin(async move {
+                let selected =
+                    crate::local_assistant_selected_seed::seed(&a.origin_task_id).is_some();
                 let current = || {
                     if !shared
                         .read()
                         .ok()
                         .is_some_and(|g| std::sync::Arc::ptr_eq(&g, &source))
-                        || selection
-                            .get()
-                            .is_some_and(|selected| selected.as_ref() != a.model.as_str())
+                        || (!selected
+                            && selection
+                                .get()
+                                .is_some_and(|selected| selected.as_ref() != a.model.as_str()))
                     {
                         return false;
                     }
@@ -2023,7 +2050,7 @@ impl IpcBridge {
                     let Some(config) = config.as_ref() else {
                         return false;
                     };
-                    if config.default_route != a.route {
+                    if !selected && config.default_route != a.route {
                         return false;
                     }
                     config.routes.get(&a.route).is_some_and(|candidate|candidate.literouter.model==a.model&&evohime_model_gateway::ModelGateway::verified_free_route_identity_for_config(&a.route,candidate).ok().as_deref()==Some(a.route_identity.as_str()))
@@ -2076,7 +2103,7 @@ impl IpcBridge {
         turn: &crate::ordinary_chat_turn_queue::Turn,
     ) -> bool {
         turn.signed_authority.as_ref().is_none_or(|a| {
-            self.configured_signed_followup_gateway().is_ok_and(
+            self.configured_followup_authority_gateway(a).is_ok_and(
                 |(gateway, route, model, identity)| {
                     route == a.route
                         && model == a.model
@@ -2097,7 +2124,7 @@ impl IpcBridge {
         task: &str,
         a: &crate::local_assistant_followup::Authority,
     ) -> Result<(), &'static str> {
-        let (gateway, route, model, identity) = self.configured_signed_followup_gateway()?;
+        let (gateway, route, model, identity) = self.configured_followup_authority_gateway(a)?;
         if route != a.route
             || model != a.model
             || identity != a.route_identity
@@ -2112,7 +2139,7 @@ impl IpcBridge {
             .await
             .map_err(|_| "verified_free_route_unavailable")?;
         let (current, cur_route, cur_model, cur_identity) =
-            self.configured_signed_followup_gateway()?;
+            self.configured_followup_authority_gateway(a)?;
         if cur_route != route
             || cur_model != model
             || cur_identity != identity
@@ -2734,6 +2761,22 @@ impl IpcBridge {
                     crate::local_assistant_followup::owner_ready()
                         && self.configured_signed_followup_gateway().is_ok(),
                 );
+                if client.has_capability(SELECTED_FOLLOWUP_CAPABILITY) {
+                    let allowed = scope.allow_ordinary_tasks
+                        && scope.allow_ordinary_task_selected
+                        && signed_followup_negotiated(client)
+                        && selected_seed_negotiated(client);
+                    result["ordinary_selected_followup_status_scope_allowed"] = json!(allowed);
+                    result["ordinary_selected_followup_scope_allowed"] = json!(
+                        allowed
+                            && crate::local_assistant_followup::selected_owner_ready(
+                                &self.core_instance_id
+                            )
+                            && self
+                                .configured_signed_ordinary_gateways()
+                                .is_ok_and(|routes| !routes.is_empty())
+                    );
+                }
                 result["chat_management_scope_allowed"] = json!(scope.allow_chat_management);
                 result["chat_deletion_scope_allowed"] = json!(scope.allow_chat_deletion);
                 result["ordinary_project_create_status_scope_allowed"] =
@@ -2967,8 +3010,16 @@ impl IpcBridge {
                 status_admitted(id)?;
                 chat_control::status(self, &record, &input.project_id, &input.operation_id).await
             }
-            ("cli", "local_bridge.control_task_enqueue") => {
-                if !signed_followup_negotiated(client) {
+            (
+                "cli",
+                "local_bridge.control_task_enqueue" | "local_bridge.control_task_enqueue_selected",
+            ) => {
+                let selected = request.operation == "local_bridge.control_task_enqueue_selected";
+                if !signed_followup_negotiated(client)
+                    || (selected
+                        && (!client.has_capability(SELECTED_FOLLOWUP_CAPABILITY)
+                            || !selected_seed_negotiated(client)))
+                {
                     return Err("permission_denied");
                 }
                 let input: FollowupRequest =
@@ -2976,6 +3027,10 @@ impl IpcBridge {
                 if !valid_proposal_id(&input.operation_id)
                     || !valid_goal(&input.goal)
                     || crate::local_assistant_followup::chat_seed(&input.chat_id).is_none()
+                    || input.expected_model.is_some() != selected
+                    || input.expected_model.as_deref().is_some_and(|model| {
+                        !crate::local_assistant_selected_seed::valid_selected_model(model)
+                    })
                 {
                     return Err("invalid_request");
                 }
@@ -2990,7 +3045,10 @@ impl IpcBridge {
                 };
                 let now = crate::task_memory::now_millis() as i64;
                 let scope = active_scope(&record, now)?;
-                if !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+                if !scope.scope_kind.has_all_projects()
+                    || !scope.allow_ordinary_tasks
+                    || (selected && !scope.allow_ordinary_task_selected)
+                {
                     return Err("permission_denied");
                 }
                 if request.expected_version != record.revision {
@@ -3001,10 +3059,13 @@ impl IpcBridge {
                 struct Intent<'a> {
                     chat_id: &'a str,
                     goal_sha256: String,
+                    #[serde(skip_serializing_if = "Option::is_none")]
+                    expected_model: Option<&'a str>,
                 }
                 let intent = serde_json::to_vec(&Intent {
                     chat_id: &input.chat_id,
                     goal_sha256: crate::sha256_hex(input.goal.as_bytes()),
+                    expected_model: input.expected_model.as_deref(),
                 })
                 .map_err(|_| "invalid_request")?;
                 verify_project_signature(
@@ -3014,7 +3075,7 @@ impl IpcBridge {
                     &nonce,
                     &input.project_id,
                     &SignedProposal {
-                        operation: "local_bridge.control_task_enqueue",
+                        operation: &request.operation,
                         proposal_id: &input.operation_id,
                         goal_sha256: &crate::sha256_hex(&intent),
                         signature: &input.signature,
@@ -3029,17 +3090,32 @@ impl IpcBridge {
                     &input.chat_id,
                     &input.operation_id,
                     &input.goal,
+                    input.expected_model.as_deref(),
                 )
                 .await
             }
-            ("cli", "local_bridge.control_task_queue_status") => {
-                if !signed_followup_negotiated(client) {
+            (
+                "cli",
+                "local_bridge.control_task_queue_status"
+                | "local_bridge.control_task_queue_status_selected",
+            ) => {
+                let selected =
+                    request.operation == "local_bridge.control_task_queue_status_selected";
+                if !signed_followup_negotiated(client)
+                    || (selected
+                        && (!client.has_capability(SELECTED_FOLLOWUP_CAPABILITY)
+                            || !selected_seed_negotiated(client)))
+                {
                     return Err("permission_denied");
                 }
                 let input: FollowupStatusRequest =
                     serde_json::from_slice(&request.payload).map_err(|_| "invalid_request")?;
                 if !valid_proposal_id(&input.operation_id)
                     || crate::local_assistant_followup::chat_seed(&input.chat_id).is_none()
+                    || input.expected_model.is_some() != selected
+                    || input.expected_model.as_deref().is_some_and(|model| {
+                        !crate::local_assistant_selected_seed::valid_selected_model(model)
+                    })
                 {
                     return Err("invalid_request");
                 }
@@ -3054,12 +3130,31 @@ impl IpcBridge {
                 };
                 let now = crate::task_memory::now_millis() as i64;
                 let scope = active_scope(&record, now)?;
-                if !scope.scope_kind.has_all_projects() || !scope.allow_ordinary_tasks {
+                if !scope.scope_kind.has_all_projects()
+                    || !scope.allow_ordinary_tasks
+                    || (selected && !scope.allow_ordinary_task_selected)
+                {
                     return Err("permission_denied");
                 }
                 if request.expected_version != record.revision {
                     return Err("revision_conflict");
                 }
+                let digest = if let Some(model) = input.expected_model.as_deref() {
+                    #[derive(Serialize)]
+                    struct Intent<'a> {
+                        chat_id: &'a str,
+                        expected_model: &'a str,
+                    }
+                    crate::sha256_hex(
+                        &serde_json::to_vec(&Intent {
+                            chat_id: &input.chat_id,
+                            expected_model: model,
+                        })
+                        .map_err(|_| "invalid_request")?,
+                    )
+                } else {
+                    crate::sha256_hex(input.chat_id.as_bytes())
+                };
                 verify_project_signature(
                     &record,
                     &client.client_id,
@@ -3067,9 +3162,9 @@ impl IpcBridge {
                     &nonce,
                     &input.project_id,
                     &SignedProposal {
-                        operation: "local_bridge.control_task_queue_status",
+                        operation: &request.operation,
                         proposal_id: &input.operation_id,
-                        goal_sha256: &crate::sha256_hex(input.chat_id.as_bytes()),
+                        goal_sha256: &digest,
                         signature: &input.signature,
                     },
                     now,
@@ -3081,6 +3176,7 @@ impl IpcBridge {
                     &input.project_id,
                     &input.chat_id,
                     &input.operation_id,
+                    input.expected_model.as_deref(),
                 )
                 .await
             }
@@ -3173,6 +3269,16 @@ impl IpcBridge {
                 {
                     crate::local_assistant_followup::owner_seen()
                 }
+                let supports_selected_followup = client
+                    .has_capability(SELECTED_FOLLOWUP_CAPABILITY)
+                    && client.owner_shell_verified
+                    && !client.is_hive_daemon()
+                    && self
+                        .journal
+                        .owner_shell_is_live(&client.connection_generation);
+                if supports_selected_followup {
+                    crate::local_assistant_followup::selected_owner_seen(&self.core_instance_id);
+                }
                 crate::ordinary_chat_turn_queue::owner_poll(
                     &self.journal,
                     coordinator,
@@ -3182,6 +3288,7 @@ impl IpcBridge {
                         .client_capabilities
                         .iter()
                         .any(|cap| cap == "ordinary_chat_signed_followup"),
+                    supports_selected_followup,
                     client.has_capability("ordinary_chat_native_owner_v2")
                         && self
                             .journal
@@ -3245,6 +3352,12 @@ impl IpcBridge {
                         .client_capabilities
                         .iter()
                         .any(|cap| cap == "ordinary_chat_signed_followup"),
+                    client.has_capability(SELECTED_FOLLOWUP_CAPABILITY)
+                        && client.owner_shell_verified
+                        && !client.is_hive_daemon()
+                        && self
+                            .journal
+                            .owner_shell_is_live(&client.connection_generation),
                 )
                 .await
             }

@@ -63,9 +63,9 @@ pub(crate) fn binding_allowed_for_task(
         b.permission_mode == Some(evohime_permissions::PermissionMode::Deny)
             && b.provider.as_deref() == Some("openai_compatible")
             && b.profile_id.as_deref() == Some("rout")
-            && b.model.as_ref().is_some_and(|m| {
-                !m.is_empty() && m.len() <= 256 && !m.chars().any(char::is_control)
-            })
+            && b.model
+                .as_deref()
+                .is_some_and(crate::local_assistant_selected_seed::valid_selected_model)
             && b.reasoning_effort.is_none()
             && b.pinned_workspace.is_none()
             && b.isolation_mode == crate::IsolationMode::SharedWorkspace
@@ -451,6 +451,11 @@ mod tests {
         binding.permission_mode = Some(evohime_permissions::PermissionMode::Allow);
         assert!(!binding_allowed_for_task(task, Some(&binding)));
         binding.permission_mode = Some(evohime_permissions::PermissionMode::Deny);
+        binding.model = Some("fixture/other-model".into());
+        assert!(binding_allowed_for_task(task, Some(&binding)));
+        binding.model = Some("fixture/model@fastest".into());
+        assert!(!binding_allowed_for_task(task, Some(&binding)));
+        binding.model = Some("fixture/other-model".into());
         binding.profile_id = Some("openrouter".into());
         assert!(!binding_allowed_for_task(task, Some(&binding)));
     }

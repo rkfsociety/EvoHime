@@ -7,6 +7,8 @@ import type { CorePipeClient } from './ipc/pipe-client'
 import type { WorkspaceService } from './workspace-service'
 import { privateNativeChatContextMatches } from './native-chat-context'
 
+import { validSelectedModel } from './selected-ordinary-seed'
+
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const record=(x:unknown):Record<string,unknown>|null=>typeof x==='object'&&x!==null&&!Array.isArray(x)?x as Record<string,unknown>:null
 interface NativeScope {
@@ -49,8 +51,10 @@ export function parseOrdinaryQueueLease(value:unknown,now=Date.now(),contextData
     !(x.workspace_selection_version===null||typeof x.workspace_selection_version==='number'&&Number.isSafeInteger(x.workspace_selection_version)))return null
   if(x.authority==='signed_followup'){
     const seed=x.chat_id.slice('local-assistant-chat-'.length),prefix='local-assistant-task-followup-'+seed+'-'
+    const selected=x.origin_task_id==='local-assistant-task-selected-'+seed
     if(!x.chat_id.startsWith('local-assistant-chat-')||!UUID.test(seed)||!x.task_id.startsWith(prefix)||!UUID.test(x.task_id.slice(prefix.length))
-      ||x.client_message_id!==x.task_id.replace('local-assistant-task-','local-assistant-message-')||x.origin_task_id!=='local-assistant-task-'+seed
+      ||x.client_message_id!==x.task_id.replace('local-assistant-task-','local-assistant-message-')||(x.origin_task_id!=='local-assistant-task-'+seed&&!selected)
+      ||(selected&&(x.provider!=='openai_compatible'||x.profile_id!=='rout'||!validSelectedModel(x.model)))
       ||typeof x.connection_id!=='string'||!x.connection_id.startsWith('local-assistant-')||!UUID.test(x.connection_id.slice('local-assistant-'.length))
       ||typeof x.grant_revision!=='number'||!Number.isSafeInteger(x.grant_revision)||x.grant_revision<1
       ||typeof x.goal!=='string'||!x.goal.trim()||Buffer.byteLength(x.goal,'utf8')>2000||x.goal.includes('\0')
@@ -163,9 +167,12 @@ export class OrdinaryChatQueue {
         const currentPermission=privateContext?this.workspaces.permissionMode(null):this.workspaces.permissionMode(path)
         if(lease.authority==='signed_followup'){
           if(!this.client.state.capabilities.includes('ordinary_chat_signed_followup'))return null
+          const selected=lease.origin_task_id?.startsWith('local-assistant-task-selected-')===true
+          if(selected&&(!this.client.state.capabilities.includes('ordinary_chat_signed_selected_followup_v1')||!validSelectedModel(lease.model)))return null
           return this.chats.withSignedQueueAdmission({connectionId:lease.connection_id!,grantRevision:lease.grant_revision!,originTaskId:lease.origin_task_id!,
             projectId:lease.project_id,projectVersion:lease.project_version,identityDigest:lease.identity_digest,
-            chatId:lease.chat_id,taskId:lease.task_id,clientMessageId:lease.client_message_id,workspacePath:path,goal:lease.goal!,promptDigest:lease.prompt_digest},
+            chatId:lease.chat_id,taskId:lease.task_id,clientMessageId:lease.client_message_id,workspacePath:path,goal:lease.goal!,promptDigest:lease.prompt_digest,
+            ...(selected ? {expectedModel:lease.model!} : {})},
             async chat=>this.live(generation)&&Date.now()<lease.lease_expires_at_ms
               &&this.workspaces.permissionMode(path)!=='ask'&&chat.session?.permissionMode==='read_only'&&!this.workspaces.taskReferenceSelection(path)
               &&sessionMatches(lease,chat,this.providerSummary(),null),

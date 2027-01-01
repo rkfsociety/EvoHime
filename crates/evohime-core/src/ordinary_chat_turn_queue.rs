@@ -1677,6 +1677,7 @@ pub(crate) async fn owner_poll(
     session: &str,
     bridge: &crate::IpcBridge,
     supports_signed: bool,
+    supports_selected_followup: bool,
     supports_native: bool,
 ) -> Result<serde_json::Value, &'static str> {
     if session.is_empty() {
@@ -1729,7 +1730,11 @@ pub(crate) async fn owner_poll(
                 continue;
             }
         }
-        if turn.signed_authority.is_some() && !supports_signed {
+        if turn.signed_authority.as_ref().is_some_and(|authority| {
+            !supports_signed
+                || (crate::local_assistant_selected_seed::seed(&authority.origin_task_id).is_some()
+                    && !supports_selected_followup)
+        }) {
             continue;
         }
         let ready = {
@@ -1973,6 +1978,7 @@ pub(crate) async fn owner_ack(
     ack: OwnerAck,
     bridge: &crate::IpcBridge,
     supports_signed: bool,
+    supports_selected_followup: bool,
 ) -> Result<serde_json::Value, &'static str> {
     if ack.outcome == "native_status" {
         #[cfg(windows)]
@@ -2002,7 +2008,11 @@ pub(crate) async fn owner_ack(
     if leased_turn(db.connection(), session, &ack)? != turn {
         return Err("queue_lease_stale");
     }
-    if turn.signed_authority.is_some() && !supports_signed {
+    if turn.signed_authority.as_ref().is_some_and(|authority| {
+        !supports_signed
+            || (crate::local_assistant_selected_seed::seed(&authority.origin_task_id).is_some()
+                && !supports_selected_followup)
+    }) {
         return Err("permission_denied");
     }
     if ack.outcome != "reserved"
