@@ -1405,6 +1405,7 @@ mod tests {
             vec!["init", "-b", "main"],
             vec!["config", "user.email", "test@example.com"],
             vec!["config", "user.name", "Test"],
+            vec!["config", "core.autocrlf", "false"],
         ] {
             assert!(git(root, &args).status.success());
         }

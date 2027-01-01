@@ -625,9 +625,9 @@ async function captureHighDpiDenseCase(browser, origin, baselineProfile, errors)
 
 async function captureFocusedObject(page, origin, kind, role = null) {
   stage = 'close-up ' + kind + (role ? ':' + role : '')
-  const desiredZoom = role ? 2.2 : 1.1
-  const minimumZoom = role ? 1.17 : 1
-  const maximumZoom = role ? 2.6 : 1.5
+  const preferredZoom = role ? 2.2 : 1.1
+  const preferredMinimumZoom = role ? 1.17 : 1
+  const preferredMaximumZoom = role ? 2.6 : 1.5
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(origin + '/hive-studio.html?sceneCapture=1', { waitUntil: 'domcontentloaded' })
   await changeScenario(page, 'standard', 5)
@@ -673,11 +673,21 @@ async function captureFocusedObject(page, origin, kind, role = null) {
       return !current || Math.hypot(current.x - item.x, current.y - item.y) > 0.05
     })) throw new Error(kind + ' material portrait motion did not settle')
   }
+  const halfCanvas = Math.min(initial.width, initial.height) / 2
+  const fitZoom = item => (halfCanvas - 24) / (item.radius / initial.zoom)
   const candidates = initial.targets.filter(item => item.kind === kind && (role === null || item.role === role) && typeof item.id === 'string' && visible(initial, item)
-    // Avoid choosing a body too large to fit at the intended close-up scale.
-    && item.radius / initial.zoom * maximumZoom < Math.min(initial.width, initial.height) / 2 - 12)
+    && (role !== null
+      ? item.radius / initial.zoom * preferredMaximumZoom < halfCanvas - 12
+      : fitZoom(item) >= initial.zoom * 1.12))
   const target = candidates.sort((a, b) => b.radius - a.radius)[0]
   if (!target) throw new Error('No visible painted ' + kind + ' fits close-up')
+  // Planet names now determine world radius and the sun grows with the largest
+  // planet. Frame the actual body rather than requiring it to fit at a fixed
+  // scale; reserve one wheel increment (1.12) and a visible canvas margin.
+  const maximumZoom = role ? preferredMaximumZoom : Math.min(preferredMaximumZoom, fitZoom(target))
+  const desiredZoom = role ? preferredZoom : Math.min(preferredZoom, maximumZoom / 1.125)
+  const minimumZoom = role ? preferredMinimumZoom : Math.min(preferredMinimumZoom, desiredZoom)
+  const minimumBodyRadius = Math.min(40, target.radius / initial.zoom * minimumZoom * 0.9)
   const point = async () => {
     const report = await readTargets()
     const item = report.targets.find(t => t.id === target.id && t.kind === kind && (role === null || t.role === role))
@@ -716,6 +726,7 @@ async function captureFocusedObject(page, origin, kind, role = null) {
   const zoomHud = parseInt(await page.getByTestId('hive-camera-zoom').textContent(), 10)
   if (!Number.isFinite(zoomHud) || final.report.zoom < minimumZoom || final.report.zoom > maximumZoom || Math.abs(zoomHud - final.report.zoom * 100) > 2 ||
       !visible(final.report, final.item) || Math.hypot(final.dx, final.dy) > 50 ||
+      final.item.radius < minimumBodyRadius ||
       (role !== null && (final.item.radiusMeaning !== 'station-paint-bound' || final.item.radius < 40))) {
     throw new Error('Unexpected actual close-up geometry: ' + JSON.stringify({ zoom: final.report.zoom, zoomHud, dx: final.dx, dy: final.dy, body: final.item }))
   }

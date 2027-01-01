@@ -6279,8 +6279,10 @@ mod tests {
         let long_summary = survey_summary.replace("Разрабатывать приложение", &"я".repeat(340));
         let survey_summary = long_summary.as_str();
         let project_id = report.active_project_id.as_deref().expect("project ID");
+        let registered_path = settings.projects()[0].path.as_str();
+        assert_eq!(report.project_root.as_deref(), Some(registered_path));
         assert_eq!(
-            probe.project_survey_projection(project_id, &repo_path),
+            probe.project_survey_projection(project_id, registered_path),
             Some((HiveProjectSurveyPhase::NotStudied, None))
         );
         probe.mark_initial_survey_dispatched(
@@ -6290,7 +6292,7 @@ mod tests {
             Some(&fingerprint),
         );
         assert_eq!(
-            probe.project_survey_projection(project_id, &repo_path),
+            probe.project_survey_projection(project_id, registered_path),
             Some((HiveProjectSurveyPhase::Studying, None))
         );
         let base = git_output(&repo_dir, &["rev-parse", "HEAD"]).unwrap();
@@ -6435,7 +6437,7 @@ mod tests {
         assert_eq!(stored.summary, verified_summary);
         assert_eq!(stored.fingerprint, fingerprint);
         assert_eq!(
-            probe.project_survey_projection(project_id, &repo_path),
+            probe.project_survey_projection(project_id, registered_path),
             Some((HiveProjectSurveyPhase::Partial, Some(stored.updated_at_ms)))
         );
         assert_eq!(
@@ -6538,7 +6540,7 @@ mod tests {
             .success());
         let report = probe.observe().await.expect("observe after new commit");
         assert_eq!(
-            probe.project_survey_projection(project_id, &repo_path),
+            probe.project_survey_projection(project_id, registered_path),
             Some((HiveProjectSurveyPhase::Stale, Some(stored.updated_at_ms)))
         );
         assert!(report.initial_survey_required);
