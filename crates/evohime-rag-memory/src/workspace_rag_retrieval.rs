@@ -1186,8 +1186,8 @@ pub fn build_vector_index(
     }
     // Share the per-database process lock with document indexing so a vector
     // build cannot race another Core's generation publication or replacement.
-    let _process_lock = IndexProcessLock::try_acquire(connection)?
-        .ok_or(RagError::IndexUnavailable)?;
+    let _process_lock =
+        IndexProcessLock::try_acquire(connection)?.ok_or(RagError::IndexUnavailable)?;
     if !(1_000..=10 * 60 * 1000).contains(&config.build_timeout_ms)
         || !(1024 * 1024..=2 * 1024 * 1024 * 1024).contains(&config.max_build_bytes)
     {

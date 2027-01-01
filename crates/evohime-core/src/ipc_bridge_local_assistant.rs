@@ -4586,9 +4586,15 @@ mod tests {
         assert!(valid_chat_lifecycle_id(
             "local-assistant-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
         ));
-        assert!(valid_chat_lifecycle_id("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"));
-        assert!(!valid_chat_lifecycle_id("selected-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"));
-        assert!(!valid_chat_lifecycle_id("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee-extra"));
+        assert!(valid_chat_lifecycle_id(
+            "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ));
+        assert!(!valid_chat_lifecycle_id(
+            "selected-chat-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        ));
+        assert!(!valid_chat_lifecycle_id(
+            "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee-extra"
+        ));
     }
 
     #[test]

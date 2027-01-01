@@ -432,7 +432,9 @@ pub fn parse_args(args: &[String]) -> Result<Command, ParseError> {
                         id.strip_prefix("shell-project-")
                             .is_some_and(valid_bridge_digest)
                     })
-                    && args.get(5).is_some_and(|id| valid_bridge_lifecycle_chat(id)) =>
+                    && args
+                        .get(5)
+                        .is_some_and(|id| valid_bridge_lifecycle_chat(id)) =>
             {
                 let action = match (args[1].as_str(), args.get(6..)) {
                     ("chat-lifecycle-request", Some([action]))

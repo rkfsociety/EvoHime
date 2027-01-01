@@ -205,8 +205,7 @@ fn binding_matches(db: &LocalDatabase, row: &Row, current: i64) -> bool {
     };
     load_active_connection(db.connection(), &row.seed.connection_id, current)
         .is_ok_and(|grant| same_grant(row, &grant, current))
-        && seed_matches
-        .is_ok_and(|seed| seed.as_ref() == Some(&row.seed))
+        && seed_matches.is_ok_and(|seed| seed.as_ref() == Some(&row.seed))
 }
 fn projection(row: &Row) -> Value {
     json!({"schema_version":1,"operation_id":row.operation,"project_id":row.seed.project_id,"chat_id":row.seed.chat_id,
@@ -328,7 +327,13 @@ pub(super) fn submit_or_receipt(
         let seed_result = if target.action == Action::Delete {
             fence::sole_terminal_seed(db, &grant.connection_id, grant.revision, project, chat)
         } else {
-            fence::existing_ordinary_chat_seed(db, &grant.connection_id, grant.revision, project, chat)
+            fence::existing_ordinary_chat_seed(
+                db,
+                &grant.connection_id,
+                grant.revision,
+                project,
+                chat,
+            )
         };
         let seed = seed_result
             .map_err(|_| "storage_failed")?
@@ -359,7 +364,12 @@ pub(super) fn submit_or_receipt(
     tx.commit().map_err(|_| "storage_failed")?;
     Ok(result)
 }
-fn owner_fields(db: &Connection, row: &Row, generation: &str, deadline: i64) -> Result<Value, &'static str> {
+fn owner_fields(
+    db: &Connection,
+    row: &Row,
+    generation: &str,
+    deadline: i64,
+) -> Result<Value, &'static str> {
     let mut statement = db
         .prepare(
             "SELECT task_id FROM conversation_log_events WHERE conversation_id=?1 AND task_id IS NOT NULL GROUP BY task_id ORDER BY MIN(sequence)",
@@ -374,10 +384,12 @@ fn owner_fields(db: &Connection, row: &Row, generation: &str, deadline: i64) -> 
     if task_ids.len() > 160 {
         return Err("chat_not_available");
     }
-    Ok(json!({"connection_id":row.seed.connection_id,"grant_revision":row.seed.grant_revision,"operation_id":row.operation,
+    Ok(
+        json!({"connection_id":row.seed.connection_id,"grant_revision":row.seed.grant_revision,"operation_id":row.operation,
         "project_id":row.seed.project_id,"project_version":row.seed.project_version,"identity_digest":row.seed.identity_digest,
         "chat_id":row.seed.chat_id,"task_id":row.seed.task_id,"client_message_id":row.seed.message_id,"goal_digest":row.seed.goal_digest,
-        "task_ids":task_ids,"action":row.action,"generation":generation,"lease_expires_at_ms":deadline}))
+        "task_ids":task_ids,"action":row.action,"generation":generation,"lease_expires_at_ms":deadline}),
+    )
 }
 pub(super) fn owner_poll(db: &LocalDatabase, session: &str) -> Result<Value, &'static str> {
     if session.is_empty() {

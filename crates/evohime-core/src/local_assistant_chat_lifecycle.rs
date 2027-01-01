@@ -39,9 +39,7 @@ pub(crate) fn admission_fenced(
     task: &str,
 ) -> rusqlite::Result<bool> {
     let conversation = conversation.filter(|value| {
-        value
-            .strip_prefix("local-assistant-chat-")
-            .is_some_and(uuid)
+        value.starts_with("local-assistant-chat-")
             || crate::ordinary_chat_turn_queue::ordinary_chat_id(value)
     });
     let task = task.starts_with("local-assistant-task-").then_some(task);
@@ -248,7 +246,8 @@ pub(crate) fn existing_ordinary_chat_seed(
     project_id: &str,
     chat_id: &str,
 ) -> Result<Option<DisposableSeed>, StorageError> {
-    if let Some(seed) = sole_terminal_seed(db, connection_id, grant_revision, project_id, chat_id)? {
+    if let Some(seed) = sole_terminal_seed(db, connection_id, grant_revision, project_id, chat_id)?
+    {
         return Ok(Some(seed));
     }
     let chat_suffix = chat_id
@@ -350,8 +349,11 @@ pub(crate) fn existing_ordinary_chat_seed(
         }
     }
     let goal_digest = crate::sha256_hex(
-        format!("existing-ordinary-chat-v1|{project_id}|{chat_id}|{}", identity.identity_digest)
-            .as_bytes(),
+        format!(
+            "existing-ordinary-chat-v1|{project_id}|{chat_id}|{}",
+            identity.identity_digest
+        )
+        .as_bytes(),
     );
     Ok(Some(DisposableSeed {
         connection_id: connection_id.to_owned(),
@@ -615,12 +617,7 @@ mod tests {
             2
         )
         .unwrap());
-        assert!(admission_fenced(
-            db.connection(),
-            Some(&chat),
-            &seed.task_id
-        )
-        .unwrap());
+        assert!(admission_fenced(db.connection(), Some(&chat), &seed.task_id).unwrap());
         audit::append_event(
             db.connection(),
             audit::NewConversationEvent {
@@ -642,9 +639,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(existing_ordinary_chat_seed(&db, &connection, 2, &project_id, &chat)
-            .unwrap()
-            .is_none());
+        assert!(
+            existing_ordinary_chat_seed(&db, &connection, 2, &project_id, &chat)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -832,6 +831,14 @@ mod tests {
         schema(&db).unwrap();
         db.execute("INSERT INTO local_assistant_chat_lifecycle_fences VALUES
             ('local-assistant-chat-a','local-assistant-task-a','fence','connection','operation',1,'project','digest',1,'owner','held',1)",[]).unwrap();
+        let ordinary_chat = uuid::Uuid::new_v4().to_string();
+        let unrelated_ordinary_chat = uuid::Uuid::new_v4().to_string();
+        db.execute(
+            "INSERT INTO local_assistant_chat_lifecycle_fences VALUES
+            (?1,'local-assistant-task-ordinary','ordinary-fence','connection','operation-ordinary',1,'project','digest',1,'owner','held',1)",
+            [&ordinary_chat],
+        )
+        .unwrap();
         assert!(!retain_deleted_tombstone(
             &db,
             "local-assistant-chat-a",
@@ -857,9 +864,24 @@ mod tests {
             None
         )
         .unwrap());
+        assert!(retain_deleted_tombstone(
+            &tx,
+            &ordinary_chat,
+            "ordinary-fence",
+            Some("owner"),
+            None
+        )
+        .unwrap());
         tx.commit().unwrap();
         assert!(admission_fenced(&db, Some("local-assistant-chat-a"), "later-task").unwrap());
         assert!(admission_fenced(&db, None, "local-assistant-task-a").unwrap());
+        assert!(admission_fenced(&db, Some(&ordinary_chat), "later-task").unwrap());
+        assert!(!admission_fenced(
+            &db,
+            Some(&unrelated_ordinary_chat),
+            "later-task"
+        )
+        .unwrap());
         assert!(!admission_fenced(
             &db,
             Some("local-assistant-chat-b"),

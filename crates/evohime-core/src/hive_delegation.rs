@@ -2640,15 +2640,13 @@ impl ToolAgent {
                         self.journal.as_ref(),
                     ) {
                         let terminal_status = completion_status.get().copied().flatten();
-                        let terminal = specialist_terminal_for_child(
-                            true,
-                            false,
-                            terminal_status,
-                            true,
-                        )
-                        .ok_or_else(|| {
-                            ToolError::Execution("hive_specialist_receipt_unavailable".into())
-                        })?;
+                        let terminal =
+                            specialist_terminal_for_child(true, false, terminal_status, true)
+                                .ok_or_else(|| {
+                                    ToolError::Execution(
+                                        "hive_specialist_receipt_unavailable".into(),
+                                    )
+                                })?;
                         finish_specialist_assignment(
                             journal,
                             parent_task_id,
