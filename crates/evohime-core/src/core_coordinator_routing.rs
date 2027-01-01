@@ -2965,7 +2965,9 @@ mod timeout_tests {
             .expect("task dispatches");
 
         let mut observed = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // Full CI runs many database and runtime fixtures concurrently on Windows.
+        // Wait for the terminal event, not a short wall-clock performance target.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         while tokio::time::Instant::now() < deadline {
             match tokio::time::timeout_at(deadline, events.recv()).await {
                 Ok(Ok(event)) => {
@@ -3238,7 +3240,9 @@ mod timeout_tests {
             .expect("task dispatches");
 
         let mut observed = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        // Full CI runs many database and runtime fixtures concurrently on Windows.
+        // Wait for the terminal event, not a short wall-clock performance target.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         while tokio::time::Instant::now() < deadline {
             match tokio::time::timeout_at(deadline, events.recv()).await {
                 Ok(Ok(event)) => {

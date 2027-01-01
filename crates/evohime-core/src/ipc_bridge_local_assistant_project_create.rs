@@ -1721,8 +1721,9 @@ mod tests {
     #[test]
     fn completed_receipt_is_terminal_after_workspace_rename() {
         let directory = tempfile::tempdir().unwrap();
-        let old_path = directory.path().to_path_buf();
-        let renamed_path = old_path.with_extension("renamed");
+        let old_path = directory.path().join("workspace");
+        let renamed_path = directory.path().join("renamed");
+        std::fs::create_dir(&old_path).expect("workspace creates");
         let database = Connection::open_in_memory().unwrap();
         schema(&database).unwrap();
         database.execute(
@@ -1735,7 +1736,25 @@ mod tests {
               'generation-1','lease-1',1000,?3,?3,'identity','shell-project-terminal',1,?4)",
             params![request().operation_id,"a".repeat(64),old_path.to_string_lossy(),"b".repeat(64)],
         ).unwrap();
-        std::fs::rename(&old_path, &renamed_path).unwrap();
+        // Antivirus/indexing on Windows CI may briefly hold a new directory.
+        // Retry only sharing/lock violations, keeping the rename mandatory.
+        let mut retries = 0;
+        loop {
+            match std::fs::rename(&old_path, &renamed_path) {
+                Ok(()) => break,
+                Err(error)
+                    if cfg!(windows)
+                        && matches!(error.raw_os_error(), Some(32 | 33))
+                        && retries < 50 =>
+                {
+                    retries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(error) => panic!("workspace rename failed: {error}"),
+            }
+        }
+        assert!(!old_path.exists());
+        assert!(renamed_path.is_dir());
         let candidate: Option<String> = database
             .query_row(
                 OWNER_POLL_CANDIDATE_SQL,
