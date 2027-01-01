@@ -350,6 +350,10 @@ pub struct HiveSettings {
     /// User-defined request caps for the isolated primary Hive provider.
     #[serde(default)]
     pub hive_provider_limits: ProviderLimits,
+    /// User-defined minimum start interval shared by both isolated Hive routes.
+    /// Zero means automatic pacing from RPM.
+    #[serde(default)]
+    pub hive_request_interval_ms: u64,
     /// Optional daily token quota for the isolated primary Hive provider.
     #[serde(default)]
     pub hive_daily_token_quota: u64,
@@ -455,6 +459,7 @@ impl Default for HiveSettings {
             hive_fallback_provider_profile: None,
             hive_fallback_model: None,
             hive_provider_limits: ProviderLimits::default(),
+            hive_request_interval_ms: 0,
             hive_daily_token_quota: 0,
             hive_quota_reset_utc_midnight: false,
             hive_reset_schedule: evohime_model_gateway::config::LimitResetSchedule::default(),
@@ -1127,6 +1132,8 @@ impl HiveSettings {
         }
         if self.hive_daily_token_quota > 1_000_000_000_000
             || self.hive_fallback_daily_token_quota > 1_000_000_000_000
+            || self.hive_request_interval_ms
+                > evohime_model_gateway::config::RequestPacingConfig::MAX_INTERVAL_MS
         {
             return Err(HiveSettingsError::InvalidProviderLimit);
         }
@@ -1618,8 +1625,9 @@ impl HiveSettings {
     /// Returns the queen's available parallel capacity.
     ///
     /// A positive setting is the user's preferred maximum. Zero is automatic.
-    /// Model Gateway capacity uses the active API provider's tightest rate
-    /// window. Codex CLI has independent admission managed by its app-server.
+    /// Model Gateway capacity uses the active API provider's request windows.
+    /// Long windows are enforced by request admission, not converted into an
+    /// artificial per-minute worker ceiling. Codex has independent admission.
     pub fn effective_parallel_limit(&self) -> u32 {
         self.effective_parallel_limit_for_backend(self.hive_execution_backend)
     }
@@ -1643,17 +1651,11 @@ impl HiveSettings {
             return if configured > 0 { configured } else { u32::MAX };
         }
         let limits = self.active_provider_config(false).limits;
-        let provider_budget = [
-            (limits.rpm, 1_u32),
-            (limits.rph, 60),
-            (limits.rp4h, 240),
-            (limits.rpd, 1_440),
-        ]
-        .into_iter()
-        .filter(|(limit, _)| *limit > 0)
-        .map(|(limit, window_minutes)| (limit / window_minutes).max(1))
-        .min()
-        .unwrap_or(u32::MAX);
+        let provider_budget = [limits.rpm, limits.rph, limits.rp4h, limits.rpd]
+            .into_iter()
+            .filter(|limit| *limit > 0)
+            .min()
+            .unwrap_or(u32::MAX);
         if configured > 0 {
             configured.min(provider_budget)
         } else {
@@ -1845,6 +1847,7 @@ impl HiveSettings {
                 {"name": "hive_fallback_provider_profile", "type": "optional_string", "default": null},
                 {"name": "hive_fallback_model", "type": "optional_string", "default": null},
                 {"name": "hive_provider_limits", "type": "provider_limits", "default": {"rpm": 0, "rph": 0, "rp4h": 0, "rpd": 0}},
+                {"name": "hive_request_interval_ms", "type": "u64", "default": 0, "zero": "auto"},
                 {"name": "hive_daily_token_quota", "type": "u64", "default": 0},
                 {"name": "hive_quota_reset_utc_midnight", "type": "bool", "default": false},
                 {"name": "hive_fallback_provider_limits", "type": "provider_limits", "default": {"rpm": 0, "rph": 0, "rp4h": 0, "rpd": 0}},
@@ -2250,7 +2253,7 @@ mod tests {
             },
             ..HiveSettings::default()
         };
-        assert_eq!(settings.effective_parallel_limit(), 10);
+        assert_eq!(settings.effective_parallel_limit(), 28);
         settings.max_parallel_subagents = 7;
         assert_eq!(settings.effective_parallel_limit(), 7);
         settings.max_parallel_subagents = 0;
@@ -2280,7 +2283,7 @@ mod tests {
         assert_eq!(settings.effective_parallel_limit(), 28);
         assert_eq!(
             settings.effective_parallel_limit_for_backend(HiveExecutionBackend::ModelGateway),
-            1
+            9
         );
         settings.max_parallel_subagents = 0;
         assert_eq!(settings.effective_parallel_limit(), u32::MAX);

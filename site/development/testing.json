@@ -2,6 +2,26 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "hive-windows-request-pacing-1419-2027-01-01",
+      "date": "2027-01-01",
+      "platform": "Windows",
+      "version": "0.0.1419",
+      "model": null,
+      "provider": "openai_compatible",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "modelRequests": 125
+      },
+      "source": "docs/audit-hive-request-pacing-1419-2027-01-01.md",
+      "note": {
+        "ru": "Обезличенная выборка: 125 завершившихся Core-вызовов, медиана 2,213 с; 7–11 завершений в активную минуту. В исходниках подтверждена общая пауза 5 с. Повторная проверка после исправления ожидается.",
+        "en": "An anonymized sample contained 125 completed Core model calls, median 2.213 s and 7–11 completions per active minute. Source inspection confirmed a shared five-second gate. A live replay after the fix is pending."
+      }
+    },
+    {
       "id": "mcp-windows-1417-catalog-2027-01-01",
       "date": "2027-01-01",
       "platform": "Windows",

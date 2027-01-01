@@ -19,9 +19,9 @@ import {
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { addActiveAgentHints, currentDashboardActivity, interpolateAccessRoutes, pendingFileGuides, limitPulseCameraToPaths, overviewAgentLabel, pulseCitySafePlanetRadius, pulseClusterFitExtent, pulsePathPresentation, agentHomeLinkVisible, focusedSectorConnections, uniqueGuideSegments, agentNameVisible, createPulseFrameScheduler, pulseNeedsContinuousFrames, overviewSceneInsets, overviewScenePadding, pulseSceneProjectIdentity } from '../src/renderer/src/components/hive/HivePulseScene'
-import { rotatePulseCity, rotatePulseAgents, rotateCosmicSectors, planetAgentEnvelopes, pulseOverviewFitKey } from '../src/renderer/src/components/hive/pulse-layout'
-import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles, stationHullVertices } from '../src/renderer/src/components/hive/cosmic-art'
-import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, planetLabelPriority, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
+import { rotatePulseCity, rotatePulseAgents, rotateCosmicSectors, planetAgentEnvelopes, pulseOverviewFitKey, cosmicDisplayPlanetRadius, cosmicClusterClearanceExtent } from '../src/renderer/src/components/hive/pulse-layout'
+import { advanceCosmicTime, COSMIC_OVERSCAN, cosmicLayerShift, cosmicTextureSize, stationArmAngles, stationHullVertices, planetBodyRadius, stellarBodyRadius } from '../src/renderer/src/components/hive/cosmic-art'
+import { anchorOrbitLabel, placePulseLabel, placePulseModuleLabel, wrapPulseLabel, admitOrbitLabels, cachedOrbitLabelVariant, ORBIT_LABEL_VARIANT_CACHE_LIMIT, compactOrbitLabel, orbitLabelOverlaps, planetLabelPriority, planetLabelGeometry, type OrbitLabelCandidate } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState, CityIsland } from '../src/shared/hive-city-map'
 import { cityWorkspaceKey, syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
@@ -742,8 +742,13 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     const restarted = build({ ...world, revision: world.revision + 2 }, planetAgentEnvelopes(afterRetirement))
     expect(geometry(restarted)).toEqual(geometry(initial))
     expect(restarted.primary.agents).toHaveLength(initial.primary.agents.length)
+    for (const agent of restarted.primary.agents) {
+      expect(Math.hypot(agent.x - restarted.primary.centerX, agent.y - restarted.primary.centerY))
+        .toBeGreaterThan(stellarBodyRadius(restarted.primary.queenRadius) + 46)
+    }
     for (const planet of restarted.primary.clusters) for (const agent of restarted.primary.agents) {
-      expect(Math.hypot(planet.x - agent.x, planet.y - agent.y)).toBeGreaterThan(planet.radius + 20)
+      expect(Math.hypot(planet.x - agent.x, planet.y - agent.y))
+        .toBeGreaterThan(cosmicClusterClearanceExtent(planet, cosmicDisplayPlanetRadius(planet)) + 36)
     }
     const city = world.cities[0]!
     const added = { ...city.modules[0]!, id: 'real-added-module', relativePath: 'new-module', name: 'New module' }
@@ -803,6 +808,32 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     }
     const withoutDispatches = buildPulseLayout({ ...world, activeDispatches: [] }, false, true, true, 2).primary
     expect(wide.agents.map(({ id, x, y }) => ({ id, x, y }))).toEqual(withoutDispatches.agents.map(({ id, x, y }) => ({ id, x, y })))
+  })
+
+  it('sizes labelled planets by full multiline names and keeps the Queen largest', () => {
+    const short = planetLabelGeometry('Core')
+    const label = 'Governance and Quality Assurance'
+    const long = planetLabelGeometry(label)
+    expect(long.lines.length).toBeGreaterThan(1)
+    expect(long.lines.join(' ')).toBe(label)
+    expect(long.radius).toBeGreaterThan(short.radius)
+    const oneWord = 'PresentationArchitectureSynchronization'
+    expect(planetLabelGeometry(oneWord).lines.join('')).toBe(oneWord)
+    expect(planetLabelGeometry(oneWord).lines.join('')).not.toContain('…')
+
+    const world = buildHoneycombStudioWorld({
+      scenario: 'large', stage: 'pipeline', paused: true, primaryProjectConfigured: true,
+      projectCount: 2, agentCount: 16, remodelSeed: 7
+    })
+    const layout = buildPulseLayout(world, true, true, true, 1.8, true)
+    for (const city of [layout.primary, ...layout.secondary]) {
+      const cap = pulseCitySafePlanetRadius(city)
+      for (const cluster of city.clusters) {
+        expect(cap).toBeGreaterThanOrEqual(cosmicDisplayPlanetRadius(cluster))
+        if (city.city.hasQueenCitadel) expect(stellarBodyRadius(city.queenRadius))
+          .toBeGreaterThan(planetBodyRadius(cosmicDisplayPlanetRadius(cluster)))
+      }
+    }
   })
 
   it('wraps full names without ellipses, even when a word is wider than one line', () => {

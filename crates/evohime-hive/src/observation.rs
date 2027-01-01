@@ -186,6 +186,7 @@ pub async fn effective_hive_gateway_config(
         settings.hive_fallback_daily_token_quota,
         settings.fallback_reset_schedule(),
     );
+    config.apply_hive_request_interval(settings.hive_request_interval_ms);
     config.apply_hive_route_model_weights(
         "hive",
         settings

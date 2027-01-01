@@ -29,6 +29,7 @@ import type {
   HoneycombPulseDispatch,
   HoneycombWorldState
 } from '@shared/hive-city-map'
+import { planetLabelGeometry, PLANET_MAX_RADIUS } from './pulse-label-layout'
 
 export const PULSE_QUEEN_RADIUS = 30
 export const PULSE_AGENT_RING_RADIUS = 190
@@ -195,6 +196,11 @@ export function cosmicPlanetRadius(cluster: PulseClusterNode): number {
   const moon = clusterModuleOffset(cluster, 0)
   const firstOrbit = cluster.modules.length ? Math.hypot(moon.x, moon.y) : cluster.radius
   return Math.max(12, Math.min(cluster.radius * .60, firstOrbit - PULSE_MODULE_RADIUS - 5))
+}
+
+/** The displayed radius is fixed by the full label and satellite geometry. */
+export function cosmicDisplayPlanetRadius(cluster: PulseClusterNode): number {
+  return Math.min(PLANET_MAX_RADIUS, Math.max(cosmicPlanetRadius(cluster), planetLabelGeometry(cluster.label).radius))
 }
 
 /** Максимальный безопасный мировой радиус планеты для данного города.
@@ -479,15 +485,15 @@ function cosmicAgentRingRadius(outerRadius: number, count: number): number {
 
 /** The true retained agents reserve clearance even when hidden by the active
  * view. No extra agents or empty role orbits are rendered. */
-function retainedCosmicAgentEnvelope(city: HoneycombCity): number {
+function retainedCosmicAgentEnvelope(city: HoneycombCity, firstOrbit = COSMIC_AGENT_HOME_RADIUS): number {
   const counts = new Map<string, number>()
   for (const sector of city.sectors) for (const agent of sector.agents) {
     const role = agentOrbitRole(agent.role)
     counts.set(role, (counts.get(role) ?? 0) + 1)
   }
-  let outer = COSMIC_AGENT_HOME_RADIUS - COSMIC_STATION_CLEARANCE
+  let outer = firstOrbit - COSMIC_STATION_CLEARANCE
   for (const role of [...counts.keys()].sort(roleOrder)) outer = cosmicAgentRingRadius(outer, counts.get(role)!)
-  return Math.max(COSMIC_AGENT_HOME_RADIUS, outer)
+  return Math.max(firstOrbit, outer)
 }
 
 /** Compact concentric stations. Distances are guaranteed in normalized
@@ -495,7 +501,8 @@ function retainedCosmicAgentEnvelope(city: HoneycombCity): number {
  * determine how many rings actually exist, not the total number of roles.
  */
 export function buildCosmicAgentOrbits(
-  agents: readonly PulseAgentNode[], stretchX: number, stretchY: number
+  agents: readonly PulseAgentNode[], stretchX: number, stretchY: number,
+  firstOrbit = COSMIC_AGENT_HOME_RADIUS
 ): { readonly homes: readonly PulseAgentNode[]; readonly orbits: readonly PulseAgentOrbit[]; readonly outerRadius: number } {
   const byRole = new Map<string, PulseAgentNode[]>()
   for (const agent of agents) {
@@ -506,7 +513,7 @@ export function buildCosmicAgentOrbits(
   }
   const orbits: PulseAgentOrbit[] = []
   const byId = new Map<string, PulseAgentNode>()
-  let outerRadius = COSMIC_AGENT_HOME_RADIUS - COSMIC_STATION_CLEARANCE
+  let outerRadius = firstOrbit - COSMIC_STATION_CLEARANCE
   for (const role of [...byRole.keys()].sort(roleOrder)) {
     const group = byRole.get(role)!.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     // Chord length between adjacent stations is at least the station obstacle
@@ -523,7 +530,7 @@ export function buildCosmicAgentOrbits(
     outerRadius = radius
   }
   return { homes: agents.map(agent => byId.get(agent.id)!), orbits,
-    outerRadius: Math.max(COSMIC_AGENT_HOME_RADIUS, outerRadius) }
+    outerRadius: Math.max(firstOrbit, outerRadius) }
 }
 
 export function buildPrimaryPulseLayout(
@@ -631,13 +638,6 @@ export function buildPrimaryPulseLayout(
     const stretchY = Math.max(1, (1 / aspect) ** 0.82)
     const homeStep = 2 * Math.PI / Math.max(1, stableAgents.length)
     const homeStart = stableAgents.length === 2 ? 0 : -Math.PI / 2
-    const cosmicHomes = cosmicOrbits ? buildCosmicAgentOrbits(stableAgents, stretchX, stretchY) : null
-    const homes = cosmicHomes?.homes ?? stableAgents.map((agent, index) => {
-      const slot = homeStart + index * homeStep
-      const x = Math.cos(slot) * homeRadius * stretchX
-      const y = Math.sin(slot) * homeRadius * stretchY
-      return { ...agent, angle: Math.atan2(y, x), x, y }
-    })
     const sortedGroups = [...groups].sort((a, b) => a.id.localeCompare(b.id))
     const blockRadius = (group: ClusterGroup): number => {
       let halfGrid = 49
@@ -647,11 +647,30 @@ export function buildPrimaryPulseLayout(
       }
       return Math.SQRT2 * halfGrid
     }
+    // Determine stable world geometry before placing stations. The sun
+    // must remain clear of the innermost station ring even for a long name.
+    const planetSafeRadius = cosmicOrbits
+      ? Math.max(22, ...sortedGroups.map(group => cosmicDisplayPlanetRadius({
+        ...toClusterNode(group, 0, 0, [], 0), radius: blockRadius(group), modulePattern: 'honeycomb'
+      })))
+      : undefined
+    const queenRadius = planetSafeRadius === undefined || !sortedGroups.length
+      ? PULSE_QUEEN_RADIUS * 1.25
+      : Math.min(280, Math.max(PULSE_QUEEN_RADIUS * 1.25, Math.ceil(planetSafeRadius * 1.12 / 8) * 8))
+    const firstOrbit = Math.max(COSMIC_AGENT_HOME_RADIUS,
+      city.hasQueenCitadel ? queenRadius + 9 + COSMIC_STATION_CLEARANCE : 0)
+    const cosmicHomes = cosmicOrbits ? buildCosmicAgentOrbits(stableAgents, stretchX, stretchY, firstOrbit) : null
+    const homes = cosmicHomes?.homes ?? stableAgents.map((agent, index) => {
+      const slot = homeStart + index * homeStep
+      const x = Math.cos(slot) * homeRadius * stretchX
+      const y = Math.sin(slot) * homeRadius * stretchY
+      return { ...agent, angle: Math.atan2(y, x), x, y }
+    })
     const cityClusters: PulseClusterNode[] = []
     // Agent activity is ephemeral; expansion may be necessary for clearance,
     // but contraction must not move every planet when a worker finishes.
     const actualAgentEnvelope = cosmicHomes
-      ? Math.max(cosmicHomes.outerRadius, retainedCosmicAgentEnvelope(city)) : homeRadius
+      ? Math.max(cosmicHomes.outerRadius, retainedCosmicAgentEnvelope(city, firstOrbit)) : homeRadius
     const planetAgentEnvelope = Math.max(actualAgentEnvelope,
       Number.isFinite(minimumPlanetAgentEnvelope) ? Math.max(0, minimumPlanetAgentEnvelope) : 0)
     let previousOuter = planetAgentEnvelope + 36
@@ -686,14 +705,8 @@ export function buildPrimaryPulseLayout(
       offset += chunk.length
       layer += 1
     }
-    // Keep the original label/planet size cap; increasing distances alone would
-    // also increase the permitted planet size and could move the collision out
-    // of reach. Reserve the actual painted extent at the frozen cap.
-    const planetSafeRadius = cosmicOrbits
-      ? pulseCitySafePlanetRadius({ centerX: 0, centerY: 0, orbitStretch: { x: stretchX, y: stretchY }, clusters: cityClusters })
-      : undefined
     if (planetSafeRadius !== undefined && Number.isFinite(planetSafeRadius)) {
-      const extents = cityClusters.map(cluster => cosmicClusterClearanceExtent(cluster, Math.min(260, planetSafeRadius)))
+      const extents = cityClusters.map(cluster => cosmicClusterClearanceExtent(cluster, cosmicDisplayPlanetRadius(cluster)))
       const centers = cityClusters.map(cluster => ({ x: cluster.x / stretchX, y: cluster.y / stretchY }))
       let scale = 1
       for (let a = 0; a < centers.length; a += 1) {
@@ -702,8 +715,15 @@ export function buildPrimaryPulseLayout(
           const radialGap = Math.abs(Math.hypot(left.x, left.y) - Math.hypot(right.x, right.y))
           // Same-ring chord stays fixed; independent rings can align at any phase.
           const minimum = (radialGap < 1e-5 ? Math.hypot(left.x - right.x, left.y - right.y) : radialGap) * Math.min(stretchX, stretchY)
-          if (minimum > 0) scale = Math.max(scale, (extents[a]! + extents[b]! + 12) / minimum)
+          if (minimum > 0) scale = Math.max(scale, (extents[a]! + extents[b]! + 12) / minimum,
+            (planetSafeRadius + 1) / (minimum * .30))
         }
+      }
+      for (let index = 0; index < centers.length; index += 1) {
+        const center = centers[index]!
+        const distance = Math.hypot(center.x, center.y) * Math.min(stretchX, stretchY)
+        if (distance > 0) scale = Math.max(scale, (Math.max(queenRadius + 9, planetAgentEnvelope) + extents[index]! + 46) / distance,
+          (planetSafeRadius + 1) / (distance * .42))
       }
       for (const cluster of cityClusters) {
         cluster.x *= scale
@@ -711,7 +731,7 @@ export function buildPrimaryPulseLayout(
         cluster.orbitRadius *= scale
       }
     }
-    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS * 1.25, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), planetAgentEnvelope, ...(planetSafeRadius !== undefined ? { planetSafeRadius } : {}), agents: homes, clusters: cityClusters }
+    return { city, centerX: 0, centerY: 0, queenRadius, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), planetAgentEnvelope, ...(planetSafeRadius !== undefined ? { planetSafeRadius } : {}), agents: homes, clusters: cityClusters }
   }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
@@ -859,7 +879,7 @@ function cityOuterRadius(layout: PulseCityLayout): number {
     const sy = layout.orbitStretch?.y ?? 1
     const x = cluster.x - layout.centerX, y = cluster.y - layout.centerY
     const orbitBound = layout.planetSafeRadius !== undefined
-      ? Math.hypot(x / sx, y / sy) * Math.max(sx, sy) + cosmicClusterClearanceExtent(cluster, Math.min(260, layout.planetSafeRadius))
+      ? Math.hypot(x / sx, y / sy) * Math.max(sx, sy) + cosmicClusterClearanceExtent(cluster, Math.min(cosmicDisplayPlanetRadius(cluster), layout.planetSafeRadius))
       : Math.hypot(x, y) + cluster.radius
     maxR = Math.max(maxR, orbitBound)
   }

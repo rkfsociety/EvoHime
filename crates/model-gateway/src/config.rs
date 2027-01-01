@@ -193,6 +193,9 @@ pub struct ModelRateLimitConfig {
     /// Maximum requests in a rolling minute; zero means unlimited.
     #[serde(default)]
     pub rpm: u32,
+    /// Additional local minimum start interval; zero uses RPM alone.
+    #[serde(default)]
+    pub min_request_interval_ms: u64,
     /// Maximum requests in a rolling hour; zero means unlimited.
     #[serde(default)]
     pub rph: u32,
@@ -1599,6 +1602,27 @@ impl ModelGatewayConfig {
                 .clone()
                 .with_route_wide_limits_with_schedule(limits, token_quota, schedule)
                 .with_daily_token_quota_schedule(token_quota, schedule);
+        }
+    }
+
+    /// Applies the independent Hive minimum interval without changing any
+    /// ordinary chat route or weakening the active provider's request windows.
+    pub fn apply_hive_request_interval(&mut self, interval_ms: u64) {
+        let interval_ms = interval_ms.min(RequestPacingConfig::MAX_INTERVAL_MS);
+        for key in ["hive", "hive_fallback"] {
+            let Some(route) = self.routes.get_mut(key) else {
+                continue;
+            };
+            let wildcard = route.model_rate_limits.entry("*".into()).or_default();
+            wildcard.min_request_interval_ms = interval_ms;
+            if interval_ms > 0 {
+                wildcard.enabled = true;
+            }
+            for (model, limit) in &mut route.model_rate_limits {
+                if model != "*" && limit.enabled {
+                    limit.min_request_interval_ms = interval_ms;
+                }
+            }
         }
     }
 

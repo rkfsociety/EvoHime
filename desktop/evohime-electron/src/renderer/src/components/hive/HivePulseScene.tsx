@@ -8,7 +8,7 @@ import { activeHoneycombDispatches, applyCityIslandToHoneycombCity, cityWorkspac
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { hiveAgentDisplayName, translate } from '../../i18n'
 import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
-import { admitOrbitLabels, cachedOrbitLabelVariant, compactOrbitLabel, planetLabelPriority, wrapPulseLabel, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
+import { admitOrbitLabels, cachedOrbitLabelVariant, compactOrbitLabel, planetLabelPriority, wrapPulseLabel, fullSectorLabelText, planetLabelGeometry, PLANET_LABEL_FONT_PX, PLANET_LABEL_LINE_PX, type LabelBox, type OrbitLabelCandidate, type OrbitLabelSlot } from './pulse-label-layout'
 import {
   buildPulseLayout,
   planetAgentEnvelopes,
@@ -17,6 +17,7 @@ import {
   easeCosmicAgentPosition,
   clusterModuleOffset,
   cosmicPlanetRadius,
+  cosmicDisplayPlanetRadius,
   cosmicClusterClearanceExtent,
   pulseCitySafePlanetRadius,
   fileSatelliteOffset,
@@ -1130,41 +1131,7 @@ interface SceneLabel {
   readonly opacity: number
 }
 
-const SECTOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
-  citadel: 'Цитадель',
-  storage: 'Хранилище',
-  docs: 'Документация',
-  gateway: 'Шлюзы',
-  ui: 'Интерфейс',
-  service: 'Сервисы',
-  worker: 'Воркеры'
-}
-
-const PLANET_LABEL_FONT_PX = 12
-const PLANET_LABEL_PADDING_PX = 22
 const planetLabelWidthCache = new Map<string, number>()
-
-const MAX_PLANET_WORD_LENGTH = 13
-
-function fullSectorLabelText(label: string): string {
-  const clean = label.trim()
-  return SECTOR_DISPLAY_NAMES[clean.toLowerCase()] ?? clean
-}
-
-/** Название для самой планеты: всегда ровно 1 короткое слово (≤ 13 символов),
- * чтобы планета не раздувалась до колоссальных размеров на любом проекте.
- */
-function sectorLabelText(label: string): string {
-  const mapped = fullSectorLabelText(label)
-  const firstToken = mapped
-    .split(/[\s,:;/|\\()]+/u)
-    .map((part) => part.trim())
-    .find((part) => part.length > 0) ?? mapped
-  const cleaned = firstToken.replace(/^[-–—]+|[-–—]+$/gu, '') || mapped
-  const chars = Array.from(cleaned)
-  if (chars.length <= MAX_PLANET_WORD_LENGTH) return cleaned
-  return `${chars.slice(0, MAX_PLANET_WORD_LENGTH - 1).join('')}…`
-}
 
 function measurePlanetLabelWidth(ctx: CanvasRenderingContext2D, text: string): number {
   const cached = planetLabelWidthCache.get(text)
@@ -1186,22 +1153,13 @@ export { pulseCitySafePlanetRadius } from './pulse-layout'
  * НЕ зависит от текущего зума и НЕ зависит от фазы вращения —
  * планеты не меняют размер туда-сюда и не моргают.
  */
-const PLANET_REFERENCE_ZOOM = 0.46
-
 function sectorPlanetDrawRadius(
-  ctx: CanvasRenderingContext2D,
-  cluster: { readonly label: string; readonly radius: number; readonly modules: readonly unknown[] },
+  _ctx: CanvasRenderingContext2D,
+  cluster: Parameters<typeof cosmicPlanetRadius>[0],
   _zoom: number,
   maxSafeRadius = 260
 ): number {
-  const base = cosmicPlanetRadius(cluster as Parameters<typeof cosmicPlanetRadius>[0])
-  const text = sectorLabelText(cluster.label)
-  const textWidth = measurePlanetLabelWidth(ctx, text)
-  const neededScreenPx = Math.max(30, textWidth / 2 + PLANET_LABEL_PADDING_PX)
-  const neededWorld = neededScreenPx / (0.96 * PLANET_REFERENCE_ZOOM)
-  const quantized = Math.ceil(neededWorld / 8) * 8
-  const limit = Number.isFinite(maxSafeRadius) ? Math.max(22, Math.min(260, Math.floor(maxSafeRadius / 4) * 4)) : 260
-  return Math.max(Math.min(base, limit), Math.min(limit, quantized))
+  return Math.min(cosmicDisplayPlanetRadius(cluster), Number.isFinite(maxSafeRadius) ? Math.max(22, maxSafeRadius) : 260)
 }
 
 /** Different rings rotate at different speeds, so pair spacing at a single
@@ -1220,15 +1178,8 @@ export function pulseClusterFitExtent(
   cluster: Parameters<typeof cosmicPlanetRadius>[0],
   maxSafeRadius: number
 ): number {
-  const labelWidthUpperBound = Array.from(sectorLabelText(cluster.label)).length * 12
-  const neededScreenPx = Math.max(30, labelWidthUpperBound / 2 + PLANET_LABEL_PADDING_PX)
-  const neededWorld = Math.ceil(neededScreenPx / (0.96 * PLANET_REFERENCE_ZOOM) / 8) * 8
-  const limit = Number.isFinite(maxSafeRadius)
-    ? Math.max(22, Math.min(260, Math.floor(maxSafeRadius / 4) * 4)) : 260
-  const platformRadius = Math.max(
-    Math.min(cosmicPlanetRadius(cluster), limit),
-    Math.min(limit, neededWorld)
-  )
+  const platformRadius = Math.min(cosmicDisplayPlanetRadius(cluster),
+    Number.isFinite(maxSafeRadius) ? Math.max(22, maxSafeRadius) : 260)
   return cosmicClusterClearanceExtent(cluster, platformRadius)
 }
 
@@ -1316,31 +1267,27 @@ function drawOrbitLabels(
         (target?.kind === 'cluster' && target.id === cluster.id) ||
         (target?.kind === 'module' && cluster.modules.some(module => module.id === target.id))
       const isSelected = owns(selected), isHovered = owns(hovered), active = cluster.accessAgentIds.length > 0
-      const sectorDisplay = sectorLabelText(cluster.label)
-      const innerDiameter = Math.max(0, radius * 1.84)
-      const rawWidth = measurePlanetLabelWidth(ctx, sectorDisplay)
-      // На рабочем и увеличенном масштабе показываем полное имя фиксированным 12px.
-      // При экстремальном отдалении, когда сфера ограничена зазором между орбитами,
-      // аккуратно скрываем переполняющий текст, чтобы не наползать на соседние планеты.
-      if (innerDiameter < 24) continue
-      const displayText = rawWidth <= innerDiameter
-        ? sectorDisplay
-        : compactOrbitLabel(sectorDisplay, Math.max(12, innerDiameter), (v) => measurePlanetLabelWidth(ctx, v))
-      if (!displayText) continue
-      const width = measurePlanetLabelWidth(ctx, displayText)
+      const lines = planetLabelGeometry(cluster.label).lines
+      if (!lines.length) continue
+      const width = Math.max(...lines.map((line) => measurePlanetLabelWidth(ctx, line)))
+      const height = lines.length * PLANET_LABEL_LINE_PX
+      // The complete centered rectangle fits inside the circular body. At a
+      // distant zoom the entire label scales down instead of losing any words.
+      const textRadius = Math.hypot(width / 2 + 4, height / 2 + 2)
+      const fit = Math.min(1, radius * .86 / Math.max(1, textRadius))
       const box: LabelBox = {
-        x: position.x - width / 2 - 4,
-        y: position.y - PLANET_LABEL_FONT_PX / 2 - 2,
-        width: width + 8,
-        height: PLANET_LABEL_FONT_PX + 4
+        x: position.x - (width + 8) * fit / 2,
+        y: position.y - (height + 4) * fit / 2,
+        width: (width + 8) * fit,
+        height: (height + 4) * fit
       }
       const textVariant: SceneLabelVariant = {
-        lines: [displayText],
+        lines,
         detail: '',
-        fontSize: PLANET_LABEL_FONT_PX,
-        lineHeight: PLANET_LABEL_FONT_PX,
-        width: width + 8,
-        height: PLANET_LABEL_FONT_PX + 4
+        fontSize: PLANET_LABEL_FONT_PX * fit,
+        lineHeight: PLANET_LABEL_LINE_PX * fit,
+        width: box.width,
+        height: box.height
       }
       pinnedLabels.push({
         box,
@@ -1376,7 +1323,7 @@ function drawOrbitLabels(
     }
   }
   // Имена планет-секторов рисуются строго по центру своей планеты
-  // фиксированным шрифтом, без плашки и без смещения.
+  // многострочным шрифтом, без обрезки, плашки или смещения.
   for (const pinned of pinnedLabels) {
     const cx = pinned.box.x + pinned.box.width / 2
     const cy = pinned.box.y + pinned.box.height / 2
@@ -1386,13 +1333,17 @@ function drawOrbitLabels(
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.lineJoin = 'round'
-    ctx.lineWidth = pinned.emphasized ? 4 : 3.4
+    const outlineScale = pinned.variant.fontSize / PLANET_LABEL_FONT_PX
+    ctx.lineWidth = (pinned.emphasized ? 4 : 3.4) * outlineScale
     ctx.strokeStyle = 'rgba(4, 6, 16, 0.88)'
     ctx.shadowColor = 'rgba(2, 4, 14, 0.9)'
-    ctx.shadowBlur = 6
-    ctx.strokeText(pinned.variant.lines[0] ?? '', cx, cy)
+    ctx.shadowBlur = 6 * outlineScale
     ctx.fillStyle = pinned.emphasized ? '#ffffff' : '#f1f5f9'
-    ctx.fillText(pinned.variant.lines[0] ?? '', cx, cy)
+    pinned.variant.lines.forEach((line, index) => {
+      const y = cy + (index - (pinned.variant.lines.length - 1) / 2) * pinned.variant.lineHeight
+      ctx.strokeText(line, cx, y)
+      ctx.fillText(line, cx, y)
+    })
     ctx.restore()
   }
   const budget = dense ? Math.max(8, Math.min(24, Math.floor(viewport.width * viewport.height / 18_000))) : 32
@@ -3127,7 +3078,8 @@ export function HivePulseScene({
           ...(city.city.hasQueenCitadel ? [{ kind: 'queen' as const, id: city.city.id,
             ...project(city.centerX, city.centerY, stellarBodyRadius(city.queenRadius)) }] : []),
           ...city.clusters.map(cluster => ({ kind: 'cluster' as const, id: cluster.id,
-            ...project(cluster.x, cluster.y, planetBodyRadius(cosmicPlanetRadius(cluster)) * (poses.get(cluster.id)?.scale ?? 1)) })),
+            ...project(cluster.x, cluster.y, planetBodyRadius(sectorPlanetDrawRadius(ctx, cluster, cam.zoom,
+              pulseCitySafePlanetRadius(staticCityById.get(city.city.id) ?? city))) * (poses.get(cluster.id)?.scale ?? 1)) })),
           ...city.agents.map(agent => projectStudioStationTarget(agent, cam, width, height))
         ]) })
       }

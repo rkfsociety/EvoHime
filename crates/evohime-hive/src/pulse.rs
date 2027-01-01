@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use evohime_hive_contract::state::HiveProjectSurveyPhase;
 use evohime_hive_contract::{
     HiveCoordinator, HiveEventRecord, HiveJournalProvider, HiveTelemetrySink, WorkspaceProvider,
 };
@@ -311,6 +312,15 @@ pub trait ObservationProbe: Send + Sync {
     /// Reads committed state; a failure switches to `sleeping` (`observation_failed`) for one monitoring interval.
     fn observe(&self) -> ObservationFuture<'_, Result<ObservationCycleReport, String>>;
 
+    /// Returns authoritative cached Survey evidence for an exact registration.
+    fn project_survey_projection(
+        &self,
+        _project_id: &str,
+        _workspace: &str,
+    ) -> Option<(HiveProjectSurveyPhase, Option<i64>)> {
+        None
+    }
+
     /// Records that a recovery task was dispatched for the given failed workers.
     fn mark_recovery_dispatched(&self, _task_id: &str, _failed_workers: &[String]) {}
 
@@ -510,6 +520,28 @@ impl HiveObservationController {
 }
 
 impl HiveObservationDaemon {
+    /// Enrich a visual snapshot with the observation owner's current Survey assessment.
+    pub fn apply_project_survey_projection(&self, snapshot: &mut HiveStateSnapshot) {
+        for project in &mut snapshot.projects {
+            if let Some((phase, scan_ms)) = self
+                .inner
+                .probe
+                .project_survey_projection(&project.project_id, &project.path)
+            {
+                project.survey_phase = Some(phase);
+                project.survey_stale = !matches!(
+                    phase,
+                    HiveProjectSurveyPhase::Completed | HiveProjectSurveyPhase::Partial
+                );
+                project.last_scanned_at_ms = scan_ms;
+            } else {
+                project.survey_phase = None;
+                project.survey_stale = true;
+                project.last_scanned_at_ms = None;
+            }
+        }
+    }
+
     /// Starts the production daemon backed by the durable journal.
     ///
     /// The daemon reads `HiveSettings` on every Level 1 observation cycle, so a
@@ -1754,6 +1786,14 @@ pub(crate) struct JournalObservationProbe {
     project_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
     isolation_backoffs: std::sync::Mutex<HashMap<String, IsolationBackoff>>,
     survey_backoffs: std::sync::Mutex<HashMap<String, SurveyBackoff>>,
+    study_projection: std::sync::Mutex<HashMap<String, ProjectStudyProjection>>,
+}
+
+struct ProjectStudyProjection {
+    workspace: String,
+    phase: HiveProjectSurveyPhase,
+    last_scan_ms: Option<i64>,
+    valid_until_ms: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -1825,7 +1865,73 @@ impl JournalObservationProbe {
             project_backoffs: std::sync::Mutex::new(HashMap::new()),
             isolation_backoffs: std::sync::Mutex::new(HashMap::new()),
             survey_backoffs: std::sync::Mutex::new(HashMap::new()),
+            study_projection: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    // Refresh once per local observation, not on every renderer snapshot poll.
+    // Reuse the same basis, fingerprint and city gates used for Survey reuse.
+    fn refresh_study_projection(&self, settings: &HiveSettings) {
+        let mut assessment = HashMap::new();
+        let valid_until_ms = now_millis().saturating_add(
+            i64::try_from(settings.local_observation_interval_secs)
+                .unwrap_or(60)
+                .saturating_mul(3_000)
+                .max(120_000),
+        );
+        if let Some(store) = self.survey_store.as_ref() {
+            for project in settings.projects() {
+                let (phase, last_scan_ms) = match store.load_by_project(&project.project_id) {
+                    Ok(None) => (HiveProjectSurveyPhase::NotStudied, None),
+                    Ok(Some(record)) => {
+                        let fingerprint = compute_project_fingerprint(Path::new(&project.path));
+                        let current = survey_prompt_context(
+                            &record,
+                            &project.project_id,
+                            &project.path,
+                            fingerprint.as_deref(),
+                        )
+                        .is_some();
+                        let built = if current {
+                            match store.city_is_built(&record) {
+                                Ok(built) => built,
+                                Err(_) => continue,
+                            }
+                        } else {
+                            false
+                        };
+                        let phase = if !current || !built {
+                            HiveProjectSurveyPhase::Stale
+                        } else if record.basis.as_ref().is_some_and(|basis| {
+                            basis.report_status == SurveyReportStatus::CompletedReport
+                        }) {
+                            HiveProjectSurveyPhase::Completed
+                        } else {
+                            HiveProjectSurveyPhase::Partial
+                        };
+                        (
+                            phase,
+                            (record.workspace_path == project.path && record.updated_at_ms > 0)
+                                .then_some(record.updated_at_ms),
+                        )
+                    }
+                    Err(_) => continue,
+                };
+                assessment.insert(
+                    project.project_id.clone(),
+                    ProjectStudyProjection {
+                        workspace: project.path.clone(),
+                        phase,
+                        last_scan_ms,
+                        valid_until_ms,
+                    },
+                );
+            }
+        }
+        *self
+            .study_projection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = assessment;
     }
 
     /// Attaches durable project-survey storage.
@@ -2270,6 +2376,38 @@ impl JournalObservationProbe {
 }
 
 impl ObservationProbe for JournalObservationProbe {
+    fn project_survey_projection(
+        &self,
+        project_id: &str,
+        workspace: &str,
+    ) -> Option<(HiveProjectSurveyPhase, Option<i64>)> {
+        let cached = self
+            .study_projection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(project_id)
+            .filter(|record| record.workspace == workspace && now_millis() <= record.valid_until_ms)
+            .map(|record| (record.phase, record.last_scan_ms));
+        let pending = self
+            .pending_evolutions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|entry| {
+                entry.kind == PendingEvolutionKind::Survey
+                    && entry.project_id.as_deref() == Some(project_id)
+                    && entry.workspace.as_deref() == Some(workspace)
+            });
+        if pending {
+            Some((
+                HiveProjectSurveyPhase::Studying,
+                cached.and_then(|(_, scan_ms)| scan_ms),
+            ))
+        } else {
+            cached
+        }
+    }
+
     fn mark_recovery_dispatched(&self, task_id: &str, failed_workers: &[String]) {
         let mut pending = self
             .pending_recoveries
@@ -2588,6 +2726,7 @@ impl ObservationProbe for JournalObservationProbe {
                     }
                 }
             }
+            self.refresh_study_projection(&settings);
             // Recovery uses the selected project's scope, never failures from
             // another project. While a recovery is active, defer new autonomous
             // dispatches until its terminal outcome has been reconciled.
@@ -6140,11 +6279,19 @@ mod tests {
         let long_summary = survey_summary.replace("Разрабатывать приложение", &"я".repeat(340));
         let survey_summary = long_summary.as_str();
         let project_id = report.active_project_id.as_deref().expect("project ID");
+        assert_eq!(
+            probe.project_survey_projection(project_id, &repo_path),
+            Some((HiveProjectSurveyPhase::NotStudied, None))
+        );
         probe.mark_initial_survey_dispatched(
             "survey-task",
             project_id,
             report.project_root.as_deref(),
             Some(&fingerprint),
+        );
+        assert_eq!(
+            probe.project_survey_projection(project_id, &repo_path),
+            Some((HiveProjectSurveyPhase::Studying, None))
         );
         let base = git_output(&repo_dir, &["rev-parse", "HEAD"]).unwrap();
         let base = base.trim();
@@ -6288,6 +6435,10 @@ mod tests {
         assert_eq!(stored.summary, verified_summary);
         assert_eq!(stored.fingerprint, fingerprint);
         assert_eq!(
+            probe.project_survey_projection(project_id, &repo_path),
+            Some((HiveProjectSurveyPhase::Partial, Some(stored.updated_at_ms)))
+        );
+        assert_eq!(
             stored.basis.as_ref().unwrap().report_status,
             SurveyReportStatus::PartialArtifact
         );
@@ -6386,6 +6537,10 @@ mod tests {
             .expect("git commit")
             .success());
         let report = probe.observe().await.expect("observe after new commit");
+        assert_eq!(
+            probe.project_survey_projection(project_id, &repo_path),
+            Some((HiveProjectSurveyPhase::Stale, Some(stored.updated_at_ms)))
+        );
         assert!(report.initial_survey_required);
         assert!(report.survey_summary.is_none());
         assert_eq!(decide(&report, now_millis()), ObservationDecision::Survey);

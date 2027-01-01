@@ -708,6 +708,12 @@ describe('hive dashboard', () => {
     const readHost = () => [...screen.getByTestId('hive-overview-resources').querySelectorAll('dd')].map((item) => item.textContent)
     await waitFor(() => expect(readHost()).toEqual(['24%', '62%', '—', '41%']))
     expect(screen.getByTestId('hive-overview-host-summary').textContent).toBe('CPU 24% · RAM 62% · GPU — · Диск 41%')
+    view.rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({}))]} />)
+    expect(readHost()).toEqual(['~24%', '~62%', '—', '~41%'])
+    expect(screen.getByTestId('hive-overview-resources').querySelectorAll('[data-stale="true"]')).toHaveLength(3)
+    expect(screen.getByTestId('hive-overview-host-summary').getAttribute('title')).toBe('Последний замер — данные устарели')
+    view.rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ host_resources: host }))]} />)
+    expect(readHost()).toEqual(['24%', '62%', '—', '41%'])
     const malformed = { observed_at_ms: now, cpu_percent: metric(101),
       memory_available_percent: metric(55, { observed_at_ms: now - 100, freshness_ms: 10 }),
       storage_free_percent: metric(100), gpu_percent: metric(23, { status: 'unsupported' }) }
@@ -715,6 +721,8 @@ describe('hive dashboard', () => {
     await waitFor(() => expect(readHost()).toEqual(['—', '—', '—', '0%']))
     // Replayed or daemon-only samples never fill the live resource bars.
     view.rerender(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ host_resources: { ...host, observed_at_ms: now - 6_000 } }))]} />)
+    expect(readHost()).toEqual(['—', '—', '—', '—'])
+    view.rerender(<HiveDashboard connection="fatal" events={[event('hive_state.snapshot', snapshot({ host_resources: host }))]} />)
     expect(readHost()).toEqual(['—', '—', '—', '—'])
   })
 
@@ -2702,6 +2710,50 @@ describe('hive dashboard', () => {
     })
   })
 
+  it('shows only an authoritative Survey status, never inferring completeness from a map or old snapshot', async () => {
+    const makeEvent = (phase?: string): CoreEvent => event('hive_state.snapshot', snapshot({
+      projects: [{ project_id: 'p-one', path: 'D:/repo-one', name: 'Repo One', paused: false,
+        permissions: { read: true, allow_autonomous_pulse: true }, survey_stale: false,
+        ...(phase ? { survey_phase: phase, last_scanned_at_ms: Date.now() } : {}) }]
+    }))
+    const view = render(<HiveDashboard connection="connected" events={[makeEvent()]} />)
+    const status = screen.getByTestId('hive-project-survey-status')
+    expect(status.textContent).toBe('Статус изучения неизвестен')
+    for (const [phase, label] of [
+      ['not_studied', 'Не изучен'], ['studying', 'Изучается'], ['partial', 'Частично изучен'],
+      ['completed', 'Разведка завершена'], ['stale', 'Нужно обновить знания']
+    ]) {
+      view.rerender(<HiveDashboard connection="connected" events={[makeEvent(phase)]} />)
+      expect(status.textContent).toBe(label)
+    }
+    view.rerender(<HiveDashboard connection="fatal" events={[makeEvent('completed')]} />)
+    expect(status.textContent).toBe('Статус изучения неизвестен')
+  })
+
+  it('starts only the explicitly selected project from the dashboard toolbar', async () => {
+    const makeEvent = (secondEnabled: boolean): CoreEvent => event('hive_state.snapshot', snapshot({
+      watched_repositories: ['D:/repo-one', 'D:/repo-two'],
+      projects: [
+        { project_id: 'p-one', path: 'D:/repo-one', name: 'Repo One', paused: false, permissions: { read: true, allow_autonomous_pulse: false } },
+        { project_id: 'p-two', path: 'D:/repo-two', name: 'Repo Two', paused: false, permissions: { read: true, allow_autonomous_pulse: secondEnabled } }
+      ]
+    }))
+    const view = render(<HiveDashboard connection="connected" events={[makeEvent(false)]} />)
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'p-two')
+    expect(calls.some((call) => call.command === 'core.hiveProjectLifecycle')).toBe(false)
+    const action = screen.getByTestId('hive-toolbar-project-action')
+    expect(action.getAttribute('aria-label')).toBe('Запустить проект Repo Two')
+    await userEvent.click(action)
+    expect(calls.filter((call) => call.command === 'core.hiveProjectLifecycle')).toEqual([
+      { command: 'core.hiveProjectLifecycle', payload: { operation: 'start', projectId: 'p-two' } }
+    ])
+    expect(action).toHaveProperty('disabled', true)
+    view.rerender(<HiveDashboard connection="connected" events={[makeEvent(true)]} />)
+    await waitFor(() => expect(action.getAttribute('aria-label')).toBe('Приостановить проект Repo Two'))
+    expect(action).toHaveProperty('disabled', false)
+    expect(calls.some((call) => call.command === 'core.setHiveSetting')).toBe(false)
+  })
+
   it('starts a disabled registered project only by explicit owner action and waits for authoritative state', async () => {
     const path = 'D:/repo-one'
     const makeEvent = (allowAutonomousPulse: boolean): CoreEvent => event('hive_state.snapshot', snapshot({
@@ -3906,7 +3958,7 @@ describe('Hive diagnostic export', () => {
     const data: HiveTaskRuns = { projectId: 'p', observedAtMs: now, liveAvailable: true, truncated: false, runs: [run] }
     const active = { ...base, data, run, connected: true }
     view.rerender(renderViews(active, true))
-    expect(summary().textContent).toContain('Цель недоступна')
+    expect(summary().textContent).toContain('Задача выполняется')
     expect(summary().textContent).toContain('В работе')
     expect(summary().textContent).toContain('Принято отчётов')
     const activeBefore = summary().textContent
@@ -3914,6 +3966,11 @@ describe('Hive diagnostic export', () => {
     expect(summary().textContent).toBe(activeBefore)
     view.rerender(renderViews({ ...active, title: 'Проверенная цель' }, true))
     expect(summary().textContent).toContain('Проверенная цель')
+    const completed: HiveTaskRun = { ...run, status: 'successful', endedAtMs: now }
+    view.rerender(renderViews({ ...active, run: completed, title: null, data: { ...data, runs: [completed] } }, true))
+    expect(summary().textContent).toContain('Задача завершена')
+    expect(summary().textContent).not.toContain('Цель недоступна')
+    expect(summary().textContent).not.toContain('Полный план не подтверждён')
   })
 
   it('formats compact Hive timestamps using the selected application locale', () => {

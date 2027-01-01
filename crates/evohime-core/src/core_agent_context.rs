@@ -1,11 +1,11 @@
 use super::*;
 use sha2::Digest;
 
-// One queue for both Hive routes, even when a live gateway is replaced. The
-// lock is held only for a model call, never for an agent's tool execution.
-const HIVE_MODEL_REQUEST_GAP: Duration = Duration::from_secs(5);
+// Only for LiteRouter free paths. The gateway owns atomic request-window
+// admission and pacing for ordinary routes, and never waits for the previous
+// response merely to space request starts.
 static HIVE_MODEL_REQUEST_GATE: HiveModelRequestGate = HiveModelRequestGate::new(
-    HIVE_MODEL_REQUEST_GAP,
+    Duration::ZERO,
     evohime_model_gateway::HIVE_LITEROUTER_FREE_REQUEST_GAP,
 );
 
@@ -1930,6 +1930,10 @@ impl ToolAgent {
         };
         let mut previous_request: Option<(String, String)> = None;
 
+        let is_hive_route =
+            preferred_route == Some("hive") || preferred_route == Some("hive_fallback");
+        let effective_route_pin =
+            route_pin.or_else(|| is_hive_route.then_some(preferred_route).flatten());
         let mut attempt = 0_u32;
         loop {
             let specialist_permit = specialist_budget
@@ -1954,9 +1958,11 @@ impl ToolAgent {
             // Cooldown and a known provider quota reset are scheduling time,
             // not provider request time. Waiting here keeps ordinary request
             // deadlines from terminating work; the task continues afterwards.
-            evohime_model_gateway::wait_for_any_request_cooldown().await;
+            gateway
+                .wait_for_route_request_cooldown(effective_route_pin, selected_model)
+                .await;
             loop {
-                match evohime_model_gateway::quota_recovery() {
+                match gateway.quota_recovery_for_route(effective_route_pin, selected_model) {
                     evohime_model_gateway::QuotaRecovery::Clear => break,
                     evohime_model_gateway::QuotaRecovery::Unknown => {
                         return Err(AgentRunError::Provider(ProviderError::Api(
@@ -2013,10 +2019,6 @@ impl ToolAgent {
                         | crate::prompt_strategy::StrategyComposition::Decomposition { .. }
                 )
             });
-            let is_hive_route =
-                preferred_route == Some("hive") || preferred_route == Some("hive_fallback");
-            let effective_route_pin =
-                route_pin.or_else(|| is_hive_route.then_some(preferred_route).flatten());
             let mut routing_request = RoutingRequest {
                 required_capabilities: vec!["chat".into()],
                 max_cost_micros_per_1k_tokens: bounded_fanout.then_some(0),
@@ -2154,16 +2156,17 @@ impl ToolAgent {
                 }),
                 _ => None,
             };
-            // Admission and the inter-request pause must not consume the
-            // per-call model timeout. Queen and children share this gate.
+            // Only explicitly resolved LiteRouter free requests require a
+            // serialized, post-completion cooldown. All other requests use
+            // the gateway's own rate and concurrency admission.
             gateway
                 .wait_for_route_capacity(effective_route_pin, selected_model)
                 .await;
-            let mut model_slot = if is_hive_route {
+            let mut model_slot = if is_hive_route
+                && hive_literouter_free_route(gateway, effective_route_pin, selected_model)
+            {
                 let queued_at = tokio::time::Instant::now();
-                let literouter_free =
-                    hive_literouter_free_route(gateway, effective_route_pin, selected_model);
-                let slot = HIVE_MODEL_REQUEST_GATE.acquire(literouter_free).await;
+                let slot = HIVE_MODEL_REQUEST_GATE.acquire(true).await;
                 write_model_trace(
                     "hive.model_queue.admitted",
                     serde_json::json!({
@@ -2315,7 +2318,8 @@ impl ToolAgent {
                     let error_code = provider_error_code(&error);
                     let deferred_request_cooldown =
                         defer_known_request_cooldown && is_deferred_request_cooldown(&error);
-                    let quota_recovery = evohime_model_gateway::quota_recovery();
+                    let quota_recovery =
+                        gateway.quota_recovery_for_route(effective_route_pin, selected_model);
                     if !deferred_request_cooldown
                         && quota_error_can_wait(error_code, quota_recovery)
                     {

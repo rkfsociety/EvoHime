@@ -1382,6 +1382,52 @@ impl ModelGateway {
         Ok(self.provider_for_route(route)?.model_name())
     }
 
+    /// Scoped quota state for a pinned route. Unresolved routing retains the
+    /// legacy conservative global observation until an exact route is known.
+    pub fn quota_recovery_for_route(
+        &self,
+        route: Option<&str>,
+        model: Option<&str>,
+    ) -> QuotaRecovery {
+        route
+            .and_then(|route| self.provider_for_route(route).ok())
+            .and_then(|provider| {
+                let model = model
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| provider.model_name());
+                provider.scoped_quota_recovery(model)
+            })
+            .unwrap_or_else(quota_recovery)
+    }
+
+    /// Wait only for the selected route's transient request window when its
+    /// provider can prove the identity. This does not consume model timeout.
+    pub async fn wait_for_route_request_cooldown(&self, route: Option<&str>, model: Option<&str>) {
+        let Some(provider) = route.and_then(|route| self.provider_for_route(route).ok()) else {
+            wait_for_any_request_cooldown().await;
+            return;
+        };
+        let model = model
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| provider.model_name());
+        loop {
+            match provider.scoped_request_cooldown(model) {
+                None => {
+                    wait_for_any_request_cooldown().await;
+                    return;
+                }
+                Some(None) => return,
+                Some(Some(until)) => {
+                    let now = crate::providers::current_unix_ms();
+                    tokio::time::sleep(Duration::from_millis(
+                        until.saturating_sub(now).max(1) as u64
+                    ))
+                    .await;
+                }
+            }
+        }
+    }
+
     /// Waits for provider-reported windows outside the model request deadline.
     pub async fn wait_for_route_capacity(&self, route: Option<&str>, model: Option<&str>) {
         if let Ok(provider) = self.provider_for_route(route.unwrap_or(&self.default_route)) {

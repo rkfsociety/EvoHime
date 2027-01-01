@@ -208,8 +208,18 @@ impl SignalRegistry {
     }
 
     fn quota_recovery(&self, now: i64) -> QuotaRecovery {
+        self.scoped_quota_recovery(None, now)
+    }
+
+    fn scoped_quota_recovery(&self, key: Option<&ProviderKey>, now: i64) -> QuotaRecovery {
         let mut until = None;
-        for windows in self.providers.values() {
+        for (candidate, windows) in &self.providers {
+            if key.is_some_and(|key| {
+                candidate.scope != key.scope
+                    || (candidate.model != key.model && candidate.model != "*")
+            }) {
+                continue;
+            }
             if windows.unknown_quota_until > now {
                 return QuotaRecovery::Unknown;
             }
@@ -500,6 +510,38 @@ pub fn rate_limited_until(model: &str) -> Option<i64> {
         .max()
 }
 
+/// Exact route cooldown used for physical request admission.
+pub(crate) fn request_cooldown_until_for(config: &LiteRouterConfig, model: &str) -> Option<i64> {
+    let key = ProviderKey::new(config, model)?;
+    let now = now_ms();
+    let mut signals = registry().lock().ok()?;
+    signals.prune(now);
+    signals
+        .providers
+        .iter()
+        .filter_map(|(candidate, windows)| {
+            (candidate.scope == key.scope
+                && (candidate.model == key.model || candidate.model == "*")
+                && windows.cooldown_until > now)
+                .then_some(windows.cooldown_until)
+        })
+        .max()
+}
+
+/// Exact route quota recovery; unrelated credentials and models cannot
+/// delay this request. Wildcard account-level observations still apply.
+pub(crate) fn quota_recovery_for(config: &LiteRouterConfig, model: &str) -> QuotaRecovery {
+    let Some(key) = ProviderKey::new(config, model) else {
+        return quota_recovery();
+    };
+    let now = now_ms();
+    let Ok(mut signals) = registry().lock() else {
+        return QuotaRecovery::Clear;
+    };
+    signals.prune(now);
+    signals.scoped_quota_recovery(Some(&key), now)
+}
+
 /// Returns the blocking cooldown deadline for a model, if one is active.
 pub fn request_cooldown_until(model: &str) -> Option<i64> {
     let now = now_ms();
@@ -604,6 +646,48 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_quota_does_not_inherit_other_provider_or_model_windows() {
+        let now = 100;
+        let observed = Instant::now();
+        let mut registry = SignalRegistry::default();
+        let selected = key("provider-a", "model-a");
+        registry.record_provider(
+            key("provider-b", "model-a"),
+            WindowKind::UnknownQuota,
+            500,
+            now,
+            observed,
+        );
+        registry.record_provider(
+            key("provider-a", "model-b"),
+            WindowKind::KnownQuota,
+            700,
+            now,
+            observed,
+        );
+        assert_eq!(
+            registry.scoped_quota_recovery(Some(&selected), now),
+            QuotaRecovery::Clear
+        );
+        registry.record_provider(selected.clone(), WindowKind::KnownQuota, 300, now, observed);
+        assert_eq!(
+            registry.scoped_quota_recovery(Some(&selected), now),
+            QuotaRecovery::WaitUntil(300)
+        );
+        registry.record_provider(
+            key("provider-a", "*"),
+            WindowKind::UnknownQuota,
+            800,
+            now,
+            observed,
+        );
+        assert_eq!(
+            registry.scoped_quota_recovery(Some(&selected), now),
+            QuotaRecovery::Unknown
+        );
+    }
 
     #[test]
     fn exact_cooldown_witness_rejects_other_keys_and_preserves_floor() {

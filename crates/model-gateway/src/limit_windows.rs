@@ -77,6 +77,8 @@ struct State {
     reported: Vec<LimitWindow>,
     model: String,
     schedule: LimitResetSchedule,
+    last_request_start_ms: Option<i64>,
+    start_interval_ms: i64,
 }
 
 fn states() -> &'static Mutex<HashMap<String, State>> {
@@ -192,6 +194,9 @@ fn route_state_is_active(state: &State, now: i64) -> bool {
         .events
         .back()
         .is_some_and(|(at, _, _)| now.saturating_sub(*at) < 86_400_000)
+        || state
+            .last_request_start_ms
+            .is_some_and(|last| last.saturating_add(state.start_interval_ms) > now)
         || state
             .reported
             .iter()
@@ -343,6 +348,28 @@ fn reserve_routes(
         {
             state.events.pop_front();
         }
+        // Space starts, not response completions. The shared endpoint,
+        // credential and model ledger enforces this across concurrent callers
+        // and gateway rebuilds. Zero RPM adds no interval.
+        let rpm = u64::from(route.config.rpm);
+        let auto_interval_ms = if rpm > 0 {
+            60_000_u64.div_ceil(rpm) as i64
+        } else {
+            0
+        };
+        let custom_interval_ms = route
+            .config
+            .min_request_interval_ms
+            .min(crate::config::RequestPacingConfig::MAX_INTERVAL_MS)
+            as i64;
+        state.start_interval_ms = if route.config.enabled {
+            auto_interval_ms.max(custom_interval_ms)
+        } else {
+            0
+        };
+        if let Some(last_start) = state.last_request_start_ms {
+            wait_until = wait_until.max(last_start.saturating_add(state.start_interval_ms));
+        }
         for reported in &mut state.reported {
             if let Some(reset) = reported.reset_at_ms {
                 if reset <= now {
@@ -377,6 +404,7 @@ fn reserve_routes(
     }
     for route in routes {
         let state = states.entry(route.key.clone()).or_default();
+        state.last_request_start_ms = Some(now);
         if !state.configured.is_empty() {
             state.events.push_back((now, estimated_tokens, id));
         }
@@ -1019,5 +1047,54 @@ mod tests {
             Some(Duration::from_secs(60))
         );
         assert_eq!(states["shared"].events.len(), 1);
+    }
+
+    #[test]
+    fn rpm_spacing_uses_start_times_and_current_route_configuration() {
+        let now = 100_000;
+        let mut states = HashMap::new();
+        let mut routes = [RouteAdmission {
+            key: "provider-a".into(),
+            model: "*",
+            config: ModelRateLimitConfig {
+                enabled: true,
+                rpm: 8,
+                ..Default::default()
+            },
+        }];
+        assert_eq!(reserve_routes(&mut states, &routes, now, 10, 1), None);
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 100, 10, 2),
+            Some(Duration::from_millis(7_400))
+        );
+        routes[0].config.rpm = 124;
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 100, 10, 2),
+            Some(Duration::from_millis(384))
+        );
+        // The earlier response need not have finished to admit this start.
+        assert_eq!(reserve_routes(&mut states, &routes, now + 484, 10, 2), None);
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 484, 10, 3),
+            Some(Duration::from_millis(484))
+        );
+        routes[0].key = "provider-b".into();
+        assert_eq!(reserve_routes(&mut states, &routes, now + 484, 10, 3), None);
+        routes[0].config.rpm = 0;
+        assert_eq!(reserve_routes(&mut states, &routes, now + 484, 10, 4), None);
+        routes[0].config.min_request_interval_ms = 1_250;
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 484, 10, 5),
+            Some(Duration::from_millis(1_250))
+        );
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 1_734, 10, 5),
+            None
+        );
+        routes[0].config.min_request_interval_ms = 0;
+        assert_eq!(
+            reserve_routes(&mut states, &routes, now + 1_734, 10, 6),
+            None
+        );
     }
 }

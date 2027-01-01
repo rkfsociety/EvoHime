@@ -769,6 +769,7 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         hive_fallback_provider_profile: snapshot.hive_fallback_provider_profile.clone(),
         hive_fallback_model: snapshot.hive_fallback_model.clone(),
         hive_provider_limits: snapshot.hive_provider_limits,
+        hive_request_interval_ms: snapshot.hive_request_interval_ms,
         hive_fallback_provider_limits: snapshot.hive_fallback_provider_limits,
         hive_daily_token_quota: snapshot.hive_daily_token_quota,
         hive_fallback_daily_token_quota: snapshot.hive_fallback_daily_token_quota,
@@ -1343,6 +1344,21 @@ impl HiveCoordinator for IpcCoordinator {
                     ));
                 }
             }
+            // A registered project with no write, command or publication rights
+            // can be studied at its committed local HEAD without modifying the
+            // primary checkout or waiting for an unrelated Git history operation.
+            let read_only = request.workspace_root.as_deref().is_some_and(|root| {
+                snapshot.projects.iter().any(|project| {
+                    request.project_id.as_deref() == Some(project.project_id.as_str())
+                        && !project.paused
+                        && evohime_hive::settings::paths_refer_to_same_repo(&project.path, root)
+                        && project.permissions.read
+                        && !project.permissions.edit
+                        && !project.permissions.run_commands
+                        && !project.permissions.commit
+                        && !project.permissions.push
+                })
+            });
             let lease = if let Some(ref root) = request.workspace_root {
                 request.project_root = Some(root.clone());
                 let top = std::process::Command::new("git")
@@ -1383,12 +1399,21 @@ impl HiveCoordinator for IpcCoordinator {
                             "hive_workspace_not_repository_root".into(),
                         ));
                     }
-                    let worktree = evohime_hive::worktree::prepare_for_task(
-                        Some(journal.as_ref()),
-                        &request.task_id,
-                        Path::new(root),
-                    )
-                    .await
+                    let worktree = if read_only {
+                        evohime_hive::worktree::prepare_for_read_only_task(
+                            Some(journal.as_ref()),
+                            &request.task_id,
+                            Path::new(root),
+                        )
+                        .await
+                    } else {
+                        evohime_hive::worktree::prepare_for_task(
+                            Some(journal.as_ref()),
+                            &request.task_id,
+                            Path::new(root),
+                        )
+                        .await
+                    }
                     .map_err(HiveContractError::Unavailable)?;
                     request.workspace_root =
                         Some(worktree.worktree_root.to_string_lossy().into_owned());
@@ -1486,7 +1511,7 @@ impl HiveCoordinator for IpcCoordinator {
                                     Some(journal.as_ref()),
                                     &worktree,
                                     &task_id,
-                                    allow_integrate,
+                                    allow_integrate && !read_only,
                                 )
                                 .await;
                                 break;
@@ -2913,6 +2938,7 @@ async fn build_hive_state_snapshot_in_daemon(
                     .and_then(|r| r.session.clone());
             }
         }
+        daemon.apply_project_survey_projection(&mut snapshot);
         return Ok(snapshot);
     }
     let adjusted_config = evohime_hive::observation::effective_hive_gateway_config(
@@ -2933,12 +2959,10 @@ async fn build_hive_state_snapshot_in_daemon(
     let status = daemon.status();
     observation.observation_status = status.status;
     observation.next_observation_at_ms = status.next_wake_at_ms;
-    Ok(HiveStateSnapshot::from_observation(
-        &settings,
-        &projections,
-        &roles,
-        &observation,
-    ))
+    let mut snapshot =
+        HiveStateSnapshot::from_observation(&settings, &projections, &roles, &observation);
+    daemon.apply_project_survey_projection(&mut snapshot);
+    Ok(snapshot)
 }
 
 /// Existing physical directory identity. Unlike the legacy path normalizer,

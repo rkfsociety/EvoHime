@@ -33,6 +33,46 @@ export function wrapPulseLabel(text: string, width: number, measure: (text: stri
   return lines
 }
 
+const SECTOR_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  citadel: 'Цитадель',
+  storage: 'Хранилище',
+  docs: 'Документация',
+  gateway: 'Шлюзы',
+  ui: 'Интерфейс',
+  service: 'Сервисы',
+  worker: 'Воркеры'
+}
+export const PLANET_LABEL_FONT_PX = 12
+export const PLANET_LABEL_LINE_PX = 14
+export const PLANET_LABEL_REFERENCE_ZOOM = .46
+export const PLANET_MAX_RADIUS = 260
+const planetLabelGeometryCache = new Map<string, { readonly lines: readonly string[]; readonly radius: number }>()
+
+export function fullSectorLabelText(label: string): string {
+  const clean = label.trim()
+  return SECTOR_DISPLAY_NAMES[clean.toLowerCase()] ?? clean
+}
+
+/** Full names, word-wrapped once in stable world geometry, not truncated at zoom. */
+export function planetLabelGeometry(label: string): { readonly lines: readonly string[]; readonly radius: number } {
+  const cached = planetLabelGeometryCache.get(label)
+  if (cached) return cached
+  const full = fullSectorLabelText(label)
+  const measure = (value: string): number => Array.from(value).length * PLANET_LABEL_FONT_PX
+  const widestWord = Math.max(0, ...full.split(/\s+/u).map(measure))
+  const width = Math.max(14 * PLANET_LABEL_FONT_PX, Math.min(widestWord, 22 * PLANET_LABEL_FONT_PX))
+  const lines = wrapPulseLabel(full, width, measure)
+  const maxWidth = Math.max(0, ...lines.map(measure))
+  // The diagonal covers the complete multiline rectangle within the circular body.
+  const screenRadius = Math.hypot(maxWidth / 2 + 8, lines.length * PLANET_LABEL_LINE_PX / 2 + 6)
+  const radius = Math.min(PLANET_MAX_RADIUS, Math.max(30,
+    Math.ceil(screenRadius / (.96 * PLANET_LABEL_REFERENCE_ZOOM) / 8) * 8))
+  const result = { lines, radius }
+  if (planetLabelGeometryCache.size >= 256) planetLabelGeometryCache.clear()
+  planetLabelGeometryCache.set(label, result)
+  return result
+}
+
 /** Places a label next to its node, using the nearest free space when the adjacent positions are busy. */
 export function placePulseLabel(
   anchor: { readonly x: number; readonly y: number; readonly radius: number },

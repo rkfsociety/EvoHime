@@ -171,7 +171,8 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                     attention_count: bounded_u16(proj_attention),
                     daily_cost_nano_usd: None,
                     requests_today: 0,
-                    survey_stale: false,
+                    survey_stale: true,
+                    survey_phase: None,
                     last_scanned_at_ms: None,
                 }
             })
@@ -222,6 +223,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),
             hive_fallback_model: settings.hive_fallback_model.clone(),
             hive_provider_limits: settings.hive_provider_limits,
+            hive_request_interval_ms: settings.hive_request_interval_ms,
             hive_fallback_provider_limits: settings.hive_fallback_provider_limits,
             hive_daily_token_quota: settings.hive_daily_token_quota,
             hive_fallback_daily_token_quota: settings.hive_fallback_daily_token_quota,

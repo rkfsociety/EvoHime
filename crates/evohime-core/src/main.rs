@@ -389,6 +389,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             hive_settings.hive_fallback_daily_token_quota,
             hive_settings.hive_fallback_quota_reset_utc_midnight,
         );
+        config.apply_hive_request_interval(hive_settings.hive_request_interval_ms);
         config.apply_hive_route_model_weights(
             "hive",
             hive_settings
@@ -651,7 +652,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 {
                     tracing::debug!(%error, "host resource telemetry sample rejected");
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                // Leave headroom for the renderer's two-second snapshot poll
+                // inside the telemetry policy's five-second freshness window.
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
         })
     };

@@ -5789,6 +5789,7 @@ mod tests {
                 daily_cost_nano_usd: None,
                 requests_today: 0,
                 survey_stale: false,
+                survey_phase: None,
                 last_scanned_at_ms: None,
             });
         let result = inventory_projection(&settings, &snapshot, 20).unwrap();

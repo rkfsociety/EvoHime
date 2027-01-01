@@ -87,6 +87,14 @@ impl ModelProvider for OpenAICompatibleProvider {
         }))
     }
 
+    fn scoped_quota_recovery(&self, model: &str) -> Option<crate::QuotaRecovery> {
+        self.inner.scoped_quota_recovery(model)
+    }
+
+    fn scoped_request_cooldown(&self, model: &str) -> Option<Option<i64>> {
+        self.inner.scoped_request_cooldown(model)
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::OpenAICompatible
     }

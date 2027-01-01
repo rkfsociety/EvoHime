@@ -484,6 +484,23 @@ pub struct WatchedRepoProject {
     pub current_task: Option<String>,
 }
 
+/// Current assessment of the persisted project Survey. A completed report is
+/// evidence of accepted surveyed paths, not proof that every file was studied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiveProjectSurveyPhase {
+    /// No accepted project Survey exists.
+    NotStudied,
+    /// An admitted Survey is in flight for this project.
+    Studying,
+    /// Current Survey reported completion and its verified city map exists.
+    Completed,
+    /// Only a validated partial artifact or advisory map exists.
+    Partial,
+    /// An accepted map no longer matches the current project revision or basis.
+    Stale,
+}
+
 /// Per-project world summary included in [`HiveStateSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiveProjectSummary {
@@ -523,6 +540,9 @@ pub struct HiveProjectSummary {
     /// Whether the project's latest Survey is stale or missing.
     #[serde(default)]
     pub survey_stale: bool,
+    /// Authoritative Survey assessment; absent when the observation owner has no evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub survey_phase: Option<HiveProjectSurveyPhase>,
     /// Last successful Survey scan timestamp in Unix milliseconds, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scanned_at_ms: Option<i64>,
@@ -592,6 +612,9 @@ pub struct HiveStateSnapshot {
     /// Configured global RPM/RPH/RPD request caps for the Hive provider.
     #[serde(default)]
     pub hive_provider_limits: ProviderLimits,
+    /// Hive-only manual pacing floor in milliseconds; zero is automatic.
+    #[serde(default)]
+    pub hive_request_interval_ms: u64,
     /// Configured global RPM/RPH/RPD caps for the Hive fallback provider.
     #[serde(default)]
     pub hive_fallback_provider_limits: ProviderLimits,
@@ -699,6 +722,7 @@ impl Default for HiveStateSnapshot {
             hive_fallback_provider_profile: None,
             hive_fallback_model: None,
             hive_provider_limits: ProviderLimits::default(),
+            hive_request_interval_ms: 0,
             hive_fallback_provider_limits: ProviderLimits::default(),
             hive_daily_token_quota: 0,
             hive_fallback_daily_token_quota: 0,

@@ -71,7 +71,7 @@ function buildOpenAICompatibleProfileSchema(profileId: ProviderProfileId): Provi
     editableBaseUrl: isCustom,
     requiresAccountId: isCloudflare,
     showTierSelector: profileId === 'unorouter',
-    supportsRequestPacing: false,
+    supportsRequestPacing: true,
     supportsFreeAccessProbe: isOpenRouter || isRout || isCloudflare,
     supportsModelLimits: true,
     hideRateLimits: isDeepSeek,
@@ -105,7 +105,7 @@ const LITEROUTER_SCHEMA: ProviderUISchema = {
   editableBaseUrl: true,
   requiresAccountId: false,
   showTierSelector: true,
-  supportsRequestPacing: false,
+  supportsRequestPacing: true,
   supportsFreeAccessProbe: false,
   supportsModelLimits: true,
   supportsEvidenceRouting: false,
@@ -116,7 +116,7 @@ const LITEROUTER_SCHEMA: ProviderUISchema = {
   description: DEFAULT_API_KEY_DESCRIPTION,
   saveButtonLabel: DEFAULT_SAVE_BUTTON_LABEL,
   pacingHint:
-    'Пауза — дополнительное локальное ограничение EvoHime. Она выключена по умолчанию и не отражает лимиты аккаунта провайдера.'
+    'Интервал рассчитывается по RPM; ручная пауза может только увеличить его. Ограничения LiteRouter Free действуют независимо от настройки.'
 }
 
 export const PROVIDER_SCHEMAS: Record<string, ProviderUISchema> = {
@@ -129,7 +129,7 @@ export const PROVIDER_SCHEMAS: Record<string, ProviderUISchema> = {
     editableBaseUrl: true,
     requiresAccountId: false,
     showTierSelector: false,
-    supportsRequestPacing: false,
+    supportsRequestPacing: true,
     supportsFreeAccessProbe: false,
     supportsModelLimits: true,
     supportsEvidenceRouting: false,
@@ -146,7 +146,7 @@ export const PROVIDER_SCHEMAS: Record<string, ProviderUISchema> = {
     editableBaseUrl: true,
     requiresAccountId: false,
     showTierSelector: false,
-    supportsRequestPacing: false,
+    supportsRequestPacing: true,
     supportsFreeAccessProbe: false,
     supportsModelLimits: true,
     supportsEvidenceRouting: false,

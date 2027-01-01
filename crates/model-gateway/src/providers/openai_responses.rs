@@ -11,7 +11,6 @@ use crate::providers::{
 };
 use crate::rate_limit_signal::{
     clear_provider_rate_limit, record_quota_window_for, record_request_cooldown_for,
-    request_cooldown_until,
 };
 use crate::retry::{
     classify_rate_limit, compute_backoff, compute_backoff_with_retry_after, is_retryable_status,
@@ -106,18 +105,13 @@ impl OpenAIResponsesProvider {
             .map(ModelRateLimitConfig::reset_schedule)
             .unwrap_or_default();
         loop {
-            let mut delay = request_cooldown_until(model)
-                .or_else(|| {
-                    self.model_rate_limits
-                        .get("*")
-                        .filter(|limits| limits.enabled)
-                        .and_then(|_| request_cooldown_until("*"))
-                })
-                .map(|until| {
-                    Duration::from_millis(
-                        until.saturating_sub(super::current_unix_ms()).max(0) as u64
-                    )
-                });
+            let mut delay = crate::rate_limit_signal::request_cooldown_until_for(
+                &self.config,
+                model,
+            )
+            .map(|until| {
+                Duration::from_millis(until.saturating_sub(super::current_unix_ms()).max(0) as u64)
+            });
             let pacing_delay = self.pacing.interval_for_model(model).and_then(|interval| {
                 previous.last_request.and_then(|started| {
                     let elapsed = started.elapsed();
@@ -253,7 +247,6 @@ impl OpenAIResponsesProvider {
         let max_retries = options.max_retries.unwrap_or(self.retry.max_retries);
         let mut attempt = 0_u32;
         loop {
-            crate::rate_limit_signal::wait_for_any_request_cooldown().await;
             self.wait_for_request_slot(model).await;
             let reservation = crate::limit_windows::acquire_route(
                 &self.config.base_url,
@@ -377,6 +370,20 @@ impl OpenAIResponsesProvider {
 }
 
 impl ModelProvider for OpenAIResponsesProvider {
+    fn scoped_quota_recovery(&self, model: &str) -> Option<crate::QuotaRecovery> {
+        Some(crate::rate_limit_signal::quota_recovery_for(
+            &self.config,
+            model,
+        ))
+    }
+
+    fn scoped_request_cooldown(&self, model: &str) -> Option<Option<i64>> {
+        Some(crate::rate_limit_signal::request_cooldown_until_for(
+            &self.config,
+            model,
+        ))
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::OpenAIResponses
     }

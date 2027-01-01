@@ -102,6 +102,11 @@ const isStale = (data: HiveTaskRuns | null, connected: boolean): boolean =>
   !connected || !data?.liveAvailable || Date.now() - data.observedAtMs > 90_000
 const statusLabel = (run: HiveTaskRun, waiting: boolean, stale: boolean): string =>
   translate(stale && run.status === 'running' ? 'Статус неизвестен' : waiting && run.status === 'running' ? 'Требуется подтверждение' : RUN_LABELS[run.status])
+function runTitleFallback(run: HiveTaskRun, waiting: boolean, stale: boolean): string {
+  if (run.status === 'successful') return translate('Задача завершена')
+  if (run.status !== 'running' || waiting || stale) return statusLabel(run, waiting, stale)
+  return translate(run.children.length === 0 ? 'Цель формируется' : 'Задача выполняется')
+}
 function emptyLabel(data: HiveTaskRuns | null, connected: boolean, selectedId: string | null): string {
   if (selectedId !== null) return translate('Выбранный запуск недоступен')
   if (isStale(data, connected)) return translate('Данные задачи недоступны')
@@ -142,8 +147,8 @@ export function HiveCurrentGoal({ data, run, selectedId, title, connected, waiti
   return <section className="hive-current-goal" aria-label={translate('Текущая цель')}>
     <div className="hive-current-goal__main">
       <span className="hive-task-kicker">{translate(run && run.status !== 'running' ? 'Последняя задача' : 'Текущая цель')}</span>
-      <strong title={title ?? undefined}>{run ? title ?? translate(run.status === 'running' && run.children.length === 0 ? 'Цель формируется' : 'Цель недоступна') : emptyLabel(data, connected, selectedId)}</strong>
-      {run && <span className="hive-current-goal__scope">{translate('Полный план не подтверждён')}</span>}
+      <strong title={title ?? undefined}>{run ? title ?? runTitleFallback(run, waiting, stale) : emptyLabel(data, connected, selectedId)}</strong>
+      {run?.status === 'running' && <span className="hive-current-goal__scope">{translate('Полный план не подтверждён')}</span>}
     </div>
     {run && <div className="hive-current-goal__status">
       <span className="hive-task-badge" data-status={stale && run.status === 'running' ? 'unknown' : waiting && run.status === 'running' ? 'blocked' : run.status}>{statusLabel(run, waiting, stale)}</span>
@@ -187,7 +192,7 @@ export function HiveTaskPanel({
   return <div className="hive-task-panel">
     <header className="hive-task-panel__heading">
       <span className="hive-task-kicker">{translate('Задача')}</span>
-      <h3>{run ? title ?? translate(run.status === 'running' && run.children.length === 0 ? 'Цель формируется' : 'Цель недоступна') : emptyLabel(data, connected, selectedId)}</h3>
+      <h3>{run ? title ?? runTitleFallback(run, waiting, stale) : emptyLabel(data, connected, selectedId)}</h3>
       {run && <span className="hive-task-badge" data-status={stale && run.status === 'running' ? 'unknown' : waiting && run.status === 'running' ? 'blocked' : run.status}>{statusLabel(run, waiting, stale)}</span>}
     </header>
     {data && (data.runs.length > 1 || selectedId !== null) && <label className="hive-task-panel__select">

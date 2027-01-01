@@ -10,7 +10,7 @@ use crate::providers::{
 use crate::rate_limit_signal::clear_rate_limit;
 use crate::rate_limit_signal::{
     clear_provider_rate_limit, record_known_quota_window_for, record_quota_window_for,
-    record_request_cooldown_for, request_cooldown_until,
+    record_request_cooldown_for,
 };
 use crate::retry::{
     classify_rate_limit, compute_backoff, compute_backoff_with_retry_after, is_retryable_status,
@@ -465,7 +465,6 @@ impl LiteRouterProvider {
         let mut stripped_reasoning_param = false;
         let mut retry_not_before = None;
         loop {
-            crate::rate_limit_signal::wait_for_any_request_cooldown().await;
             if let Some(deadline) = retry_not_before.take() {
                 tokio::time::sleep_until(deadline).await;
             }
@@ -868,18 +867,13 @@ impl LiteRouterProvider {
         }
         let reset_schedule = self.reset_schedule_for(model);
         loop {
-            let mut delay = request_cooldown_until(model)
-                .or_else(|| {
-                    self.model_rate_limits
-                        .get("*")
-                        .filter(|limits| limits.enabled)
-                        .and_then(|_| request_cooldown_until("*"))
-                })
-                .map(|until| {
-                    Duration::from_millis(
-                        until.saturating_sub(super::current_unix_ms()).max(0) as u64
-                    )
-                });
+            let mut delay = crate::rate_limit_signal::request_cooldown_until_for(
+                &self.config,
+                model,
+            )
+            .map(|until| {
+                Duration::from_millis(until.saturating_sub(super::current_unix_ms()).max(0) as u64)
+            });
             let pacing_delay = self.pacing.interval_for_model(model).and_then(|base| {
                 let interval = gate.min_interval.map_or(base, |learned| learned.max(base));
                 gate.last_request
@@ -1031,6 +1025,20 @@ fn strip_gemini_unsupported_schema_fields(value: &mut Value) {
 }
 
 impl ModelProvider for LiteRouterProvider {
+    fn scoped_quota_recovery(&self, model: &str) -> Option<crate::QuotaRecovery> {
+        Some(crate::rate_limit_signal::quota_recovery_for(
+            &self.config,
+            model,
+        ))
+    }
+
+    fn scoped_request_cooldown(&self, model: &str) -> Option<Option<i64>> {
+        Some(crate::rate_limit_signal::request_cooldown_until_for(
+            &self.config,
+            model,
+        ))
+    }
+
     fn kind(&self) -> ProviderKind {
         ProviderKind::LiteRouter
     }
@@ -2327,7 +2335,7 @@ mod tests {
             ),
         )
         .await;
-        let cooldown = request_cooldown_until(model);
+        let cooldown = crate::rate_limit_signal::request_cooldown_until(model);
         let exact_wait = result
             .as_ref()
             .ok()

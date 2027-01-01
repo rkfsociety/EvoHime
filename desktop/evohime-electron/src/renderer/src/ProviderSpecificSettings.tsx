@@ -74,7 +74,7 @@ export function ProviderSpecificSettings({
 }: ProviderSpecificSettingsProps): React.JSX.Element {
   const showProbe = schema.supportsFreeAccessProbe || probePolicy !== 'disabled'
   const showRouting = schema.supportsEvidenceRouting || routingMode !== 'any'
-  const showPacing = false
+  const showPacing = schema.supportsRequestPacing
 
   return (
     <>
@@ -207,12 +207,12 @@ export function ProviderSpecificSettings({
               onChange={(event) => onPacingEnabledChange(event.target.checked)}
               disabled={busy}
             />
-            {translate('Выдерживать минимальную паузу между запросами к этому провайдеру')}
+            {translate('Задать свой минимальный интервал (по умолчанию авто по RPM)')}
           </label>
           {pacingEnabled ? (
             <>
               <label htmlFor="provider-pacing-interval">
-                {translate('Интервал для платных моделей, мс')}
+                {translate('Минимальный интервал, мс')}
                 <input
                   id="provider-pacing-interval"
                   type="number"
@@ -225,7 +225,7 @@ export function ProviderSpecificSettings({
                 />
               </label>
               <label htmlFor="provider-pacing-free-interval">
-                {translate('Интервал для моделей :free, мс')}
+                {translate('Минимальный интервал для бесплатных моделей, мс')}
                 <input
                   id="provider-pacing-free-interval"
                   type="number"

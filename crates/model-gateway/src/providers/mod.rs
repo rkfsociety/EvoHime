@@ -666,6 +666,17 @@ pub trait ModelProvider: Send + Sync {
         Box::pin(async {})
     }
 
+    /// Exact endpoint, credential and model recovery when supported.
+    /// None means the caller must retain the conservative legacy behavior.
+    fn scoped_quota_recovery(&self, _model: &str) -> Option<crate::QuotaRecovery> {
+        None
+    }
+
+    /// Exact physical cooldown; the outer Option identifies adapter support.
+    fn scoped_request_cooldown(&self, _model: &str) -> Option<Option<i64>> {
+        None
+    }
+
     /// Returns exact, cached per-model request caps when the adapter can prove them.
     /// No network request or admission change is performed by this projection.
     fn reported_request_limits(

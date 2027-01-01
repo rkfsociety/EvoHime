@@ -296,10 +296,10 @@ describe('provider form', () => {
     expect(model.value).toBe('qwen:free')
   })
 
-  it('hides manual request pacing controls because pacing is derived from limits', async () => {
+  it('offers manual minimum request pacing with automatic RPM as the default', async () => {
     renderProviderForm()
     expect(await screen.findByLabelText('Провайдер')).toBeTruthy()
-    expect(screen.queryByText('Пауза между запросами')).toBeNull()
+    expect(screen.getByText('Пауза между запросами')).toBeTruthy()
   })
 
   it('keeps the provider settings block free of a separate coding-engine switch', async () => {
@@ -650,18 +650,18 @@ describe('provider form', () => {
     expect(screen.queryByText('Какие модели показывать')).toBeTruthy()
   })
 
-  it('hides free-access evidence and pacing controls that cannot affect the selected provider', async () => {
+  it('keeps pacing visible while hiding irrelevant free-access evidence', async () => {
     renderProviderForm()
 
     const provider = await screen.findByLabelText('Провайдер')
-    expect(screen.queryByText('Пауза между запросами')).toBeNull()
+    expect(screen.getByText('Пауза между запросами')).toBeTruthy()
     expect(screen.queryByText('Проверка бесплатного доступа')).toBeNull()
     expect(screen.queryByText('Маршрутизация по evidence')).toBeNull()
 
     await userEvent.selectOptions(provider, 'deepseek')
     expect(screen.queryByText('Проверка бесплатного доступа')).toBeNull()
     expect(screen.queryByText('Маршрутизация по evidence')).toBeNull()
-    expect(screen.queryByText('Пауза между запросами')).toBeNull()
+    expect(screen.getByText('Пауза между запросами')).toBeTruthy()
 
     await userEvent.selectOptions(provider, 'openrouter')
     expect(await screen.findByText('Проверка бесплатного доступа')).toBeTruthy()
@@ -683,7 +683,7 @@ describe('provider form', () => {
     expect((screen.getByLabelText('Режим') as HTMLSelectElement).value).toBe('free_only')
   })
 
-  it('keeps manual pause controls hidden even when stored pacing is enabled', async () => {
+  it('restores saved manual pacing for the selected provider', async () => {
     providerGetSummary = {
       provider: 'openai_compatible',
       model: 'deepseek-chat',
@@ -702,8 +702,9 @@ describe('provider form', () => {
     renderProviderForm()
 
     await screen.findByLabelText('Провайдер')
-    expect(screen.queryByLabelText('Интервал для платных моделей, мс')).toBeNull()
-    expect(screen.queryByText('Пауза между запросами')).toBeNull()
+    expect((screen.getByLabelText('Минимальный интервал, мс') as HTMLInputElement).value).toBe('4321')
+    expect((screen.getByLabelText('Минимальный интервал для бесплатных моделей, мс') as HTMLInputElement).value).toBe('18948')
+    expect(screen.getByText('Пауза между запросами')).toBeTruthy()
   })
 
   it('provider_form_uses_schema', async () => {

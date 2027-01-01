@@ -1153,6 +1153,7 @@ fn apply_hive_settings_to_gateway_config(
         hive_settings.hive_fallback_daily_token_quota,
         hive_settings.fallback_reset_schedule(),
     );
+    config.apply_hive_request_interval(hive_settings.hive_request_interval_ms);
     config.apply_hive_route_model_weights(
         "hive",
         hive_settings

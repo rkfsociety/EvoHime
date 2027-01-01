@@ -27,6 +27,8 @@ struct HiveRequestLimitsUpdate {
     #[serde(default)]
     fallback_model_provided: bool,
     primary_limits: evohime_model_gateway::ProviderLimits,
+    #[serde(default)]
+    hive_request_interval_ms: Option<u64>,
     fallback_limits: evohime_model_gateway::ProviderLimits,
     primary_token_quota: u64,
     fallback_token_quota: u64,
@@ -524,6 +526,9 @@ impl IpcBridge {
         let mut settings = self.journal.hive_settings().await?;
         settings.migrate_legacy_model_settings_for_ipc();
         settings.hive_limit_settings_by_model = true;
+        if let Some(interval) = update.hive_request_interval_ms {
+            settings.hive_request_interval_ms = interval;
+        }
         let active_primary_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
             settings.hive_provider_profile.as_deref(),
             false,
@@ -1583,7 +1588,8 @@ impl IpcBridge {
                     attention_count,
                     daily_cost_nano_usd: None,
                     requests_today: 0,
-                    survey_stale: false,
+                    survey_stale: true,
+                    survey_phase: None,
                     last_scanned_at_ms: None,
                 }
             })
@@ -1635,6 +1641,7 @@ impl IpcBridge {
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),
             hive_fallback_model: settings.hive_fallback_model.clone(),
             hive_provider_limits: settings.hive_provider_limits,
+            hive_request_interval_ms: settings.hive_request_interval_ms,
             hive_fallback_provider_limits: settings.hive_fallback_provider_limits,
             hive_daily_token_quota: settings.hive_daily_token_quota,
             hive_fallback_daily_token_quota: settings.hive_fallback_daily_token_quota,

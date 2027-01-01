@@ -427,6 +427,8 @@ interface HiveHostResourcesView {
 // Match Core's default PressurePolicy maximum age. Its own freshness cap may
 // be stricter than this, and a disconnected or expired sample is never live.
 const HIVE_HOST_MAX_AGE_MS = 5_000
+// A last-known display is never an authoritative pressure sample.
+const HIVE_HOST_LAST_KNOWN_MS = 15_000
 
 function readHiveHostMetric(value: unknown): HiveHostMetricView | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
@@ -537,6 +539,7 @@ interface HiveStateView {
   readonly hiveFallbackProviderProfile: string | null
   readonly hiveFallbackModel: string | null
   readonly hiveProviderLimits: ProviderLimits
+  readonly hiveRequestIntervalMs: number
   readonly hiveFallbackProviderLimits: ProviderLimits
   readonly hiveDailyTokenQuota: number
   readonly hiveFallbackDailyTokenQuota: number
@@ -582,6 +585,19 @@ function parseHiveGitPushPolicy(value: unknown): HiveGitPushPolicyView {
   return value === 'after_each_commit' || value === 'after_goal_completion' ? value : 'manual'
 }
 
+type HiveProjectSurveyPhaseView = 'not_studied' | 'studying' | 'completed' | 'partial' | 'stale'
+
+function surveyPhaseLabel(phase: HiveProjectSurveyPhaseView | null): string {
+  switch (phase) {
+    case 'not_studied': return 'Не изучен'
+    case 'studying': return 'Изучается'
+    case 'completed': return 'Разведка завершена'
+    case 'partial': return 'Частично изучен'
+    case 'stale': return 'Нужно обновить знания'
+    default: return 'Статус изучения неизвестен'
+  }
+}
+
 interface HiveProjectSummaryView {
   readonly projectId: string
   readonly path: string
@@ -596,6 +612,8 @@ interface HiveProjectSummaryView {
   readonly dailyCostNanoUsd: number | null
   readonly requestsToday: number
   readonly surveyStale: boolean
+  readonly surveyPhase: HiveProjectSurveyPhaseView | null
+  readonly lastSurveyAtMs: number | null
   readonly paused: boolean | null
 }
 
@@ -1218,6 +1236,12 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
             dailyCostNanoUsd: typeof item['daily_cost_nano_usd'] === 'number' ? item['daily_cost_nano_usd'] : null,
             requestsToday: typeof item['requests_today'] === 'number' ? item['requests_today'] : 0,
             surveyStale: item['survey_stale'] === true,
+            surveyPhase: item['survey_phase'] === 'not_studied' || item['survey_phase'] === 'studying' ||
+              item['survey_phase'] === 'completed' || item['survey_phase'] === 'partial' || item['survey_phase'] === 'stale'
+              ? item['survey_phase'] : null,
+            lastSurveyAtMs: typeof item['last_scanned_at_ms'] === 'number' &&
+              Number.isSafeInteger(item['last_scanned_at_ms']) && item['last_scanned_at_ms'] > 0 &&
+              item['last_scanned_at_ms'] < 8_640_000_000_000_000 ? item['last_scanned_at_ms'] : null,
             paused: typeof item['paused'] === 'boolean' ? item['paused'] : null
           }]
         })
@@ -1238,6 +1262,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     hiveFallbackModel: typeof root['hive_fallback_model'] === 'string' && root['hive_fallback_model'].trim().length > 0
       ? root['hive_fallback_model'].slice(0, 128)
       : null,
+    hiveRequestIntervalMs: count(root['hive_request_interval_ms'], 3_600_000),
     hiveProviderLimits: {
       rpm: count(record(root['hive_provider_limits'])['rpm'], 4_294_967_295),
       rph: count(record(root['hive_provider_limits'])['rph'], 4_294_967_295),
@@ -2879,8 +2904,10 @@ function HiveProjectParallelLimitEditor({
             onClick={() => void save()}>{translate(pending ? 'Сохранение…' : 'Сохранить')}</button>
         </div>
       </div>
-      <small className="hive-settings-hint">{translate('Пусто — по умолчанию:')} {defaultLabel}. {translate('0 — автоматически; 1–256 — индивидуальная настройка.')}</small>
-      {directBatchCeiling !== null ? <small className="hive-settings-hint">{translate('Верхний предел одного прямого пакета:')} {directBatchCeiling}. {translate('Это не число свободных слотов.')}</small> : null}
+      <div className="hive-project-card__limit-hints">
+        <small className="hive-settings-hint">{translate('Пусто — по умолчанию:')} {defaultLabel}. {translate('0 — автоматически; 1–256 — индивидуальная настройка.')}</small>
+        {directBatchCeiling !== null ? <small className="hive-settings-hint">{translate('Верхний предел одного прямого пакета:')} {directBatchCeiling}. {translate('Это не число свободных слотов.')}</small> : null}
+      </div>
       {!isValid ? <p role="alert" className="hive-console__error">{translate('Укажи целое число от 0 до 256 или оставь поле пустым.')}</p> : null}
       {error ? <p role="alert" className="hive-console__error">{error}</p> : null}
       {confirmed ? <small role="status" className="hive-settings-hint">✓ {translate('Индивидуальный лимит сохранён')}</small> : null}
@@ -2984,6 +3011,7 @@ export function HiveDashboard({
   const [hivePrimaryResetDraft, setHivePrimaryResetDraft] = useState<HiveResetScheduleDraft>({ enabled: false, resetTime: '00:00', utcOffsetHours: 0 })
   const [hiveFallbackResetDraft, setHiveFallbackResetDraft] = useState<HiveResetScheduleDraft>({ enabled: false, resetTime: '00:00', utcOffsetHours: 0 })
   const [hiveMaxContextDraft, setHiveMaxContextDraft] = useState('0')
+  const [hiveRequestIntervalDraft, setHiveRequestIntervalDraft] = useState('0')
   const [hiveContextCompressionDraft, setHiveContextCompressionDraft] = useState('0')
   const [hiveLimitsBusy, setHiveLimitsBusy] = useState(false)
   const [hiveLimitsError, setHiveLimitsError] = useState<string | null>(null)
@@ -3042,20 +3070,37 @@ export function HiveDashboard({
   const coreHiveStateEvent = latest(events, 'hive_state.snapshot')
   const coreHiveState = useMemo(() => parseHiveState(coreHiveStateEvent), [coreHiveStateEvent])
   const hostSample = connected ? coreHiveState?.hostResources ?? null : null
-  // This is a one-shot repaint at expiry, not a sensor request. It also clears
-  // stale values if the existing Core refresh is delayed while the UI is open.
+  const [lastHostSample, setLastHostSample] = useState<HiveHostResourcesView | null>(null)
+  useEffect(() => {
+    if (!connected) {
+      setLastHostSample(null)
+      return
+    }
+    const now = Date.now()
+    if (!hostSample || now < hostSample.observedAtMs || now - hostSample.observedAtMs > HIVE_HOST_MAX_AGE_MS) return
+    if (![hostSample.cpu, hostSample.memoryAvailable, hostSample.storageFree, hostSample.gpu]
+      .some((metric) => currentHiveHostPercent(metric, now) !== null)) return
+    setLastHostSample((previous) => !previous || hostSample.observedAtMs > previous.observedAtMs ? hostSample : previous)
+  }, [connected, hostSample])
+  // Repaint on actual live or last-known expiry, without requesting a sensor sample.
   const [hostExpiryTick, setHostExpiryTick] = useState(0)
   useEffect(() => {
-    if (!hostSample) return
+    if (!connected) return
     const now = Date.now()
-    const snapshotExpiry = hostSample.observedAtMs + HIVE_HOST_MAX_AGE_MS
-    if (hostSample.observedAtMs > now || snapshotExpiry < now) return
-    const expiries = [hostSample.cpu, hostSample.memoryAvailable, hostSample.storageFree, hostSample.gpu]
-      .flatMap((metric) => metric && metric.observedAtMs <= now && metric.expiresAtMs >= now ? [metric.expiresAtMs] : [])
-    if (expiries.length === 0) return
-    const timer = window.setTimeout(() => setHostExpiryTick((tick) => tick + 1), Math.min(snapshotExpiry, ...expiries) - now + 1)
+    const expiries: number[] = []
+    if (hostSample && hostSample.observedAtMs <= now && hostSample.observedAtMs + HIVE_HOST_MAX_AGE_MS >= now) {
+      expiries.push(hostSample.observedAtMs + HIVE_HOST_MAX_AGE_MS)
+      for (const metric of [hostSample.cpu, hostSample.memoryAvailable, hostSample.storageFree, hostSample.gpu]) {
+        if (metric && metric.observedAtMs <= now && metric.expiresAtMs >= now) expiries.push(metric.expiresAtMs)
+      }
+    }
+    if (lastHostSample && lastHostSample.observedAtMs <= now && lastHostSample.observedAtMs + HIVE_HOST_LAST_KNOWN_MS >= now) {
+      expiries.push(lastHostSample.observedAtMs + HIVE_HOST_LAST_KNOWN_MS)
+    }
+    if (!expiries.length) return
+    const timer = window.setTimeout(() => setHostExpiryTick((tick) => tick + 1), Math.min(...expiries) - now + 1)
     return () => window.clearTimeout(timer)
-  }, [hostSample, hostExpiryTick])
+  }, [connected, hostSample, lastHostSample, hostExpiryTick])
   const hiveEventSource = directHiveStateEvent ?? coreHiveStateEvent
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
@@ -3403,6 +3448,9 @@ export function HiveDashboard({
     setHiveMaxContextDraft(String(hive.hiveMaxContextTokens ?? 0))
     setHiveContextCompressionDraft(String(hive.hiveContextCompressionTokens ?? 0))
   }, [hive?.hiveContextCompressionTokens, hive?.hiveMaxContextTokens, hive?.hiveReasoningEffort, autonomyOwner?.proactiveEvolutionEnabled])
+  useEffect(() => {
+    if (hive) setHiveRequestIntervalDraft(String(hive.hiveRequestIntervalMs))
+  }, [hive?.hiveRequestIntervalMs])
   const hiveSettingsResult = latest(events, 'hive_settings.saved')
   useEffect(() => {
     if (!hiveSettingsResult) return
@@ -4131,6 +4179,11 @@ export function HiveDashboard({
     const fallbackLimits = resolveLimits(hiveFallbackLimitsDraft)
     const values = [primaryLimits.rpm, primaryLimits.rph, primaryLimits.rp4h ?? 0, primaryLimits.rpd,
       fallbackLimits.rpm, fallbackLimits.rph, fallbackLimits.rp4h ?? 0, fallbackLimits.rpd]
+    const requestInterval = Number(hiveRequestIntervalDraft.trim() || '0')
+    if (!Number.isSafeInteger(requestInterval) || requestInterval < 0 || requestInterval > 3_600_000) {
+      setHiveLimitsError('Интервал запросов должен быть целым числом от 0 до 3600000 мс.')
+      return
+    }
     const primaryQuota = Number(hivePrimaryQuotaDraft)
     const fallbackQuota = Number(hiveFallbackQuotaDraft)
     if (values.some((value) => !Number.isInteger(value) || value < 0 || value > 4_294_967_295)
@@ -4220,6 +4273,7 @@ export function HiveDashboard({
         fallback_model: hiveFallbackModelDraft.trim() || null,
         fallback_model_provided: true,
         primary_limits: primaryLimits,
+        hive_request_interval_ms: requestInterval,
         fallback_limits: fallbackLimits,
         primary_token_quota: primaryQuota,
         fallback_token_quota: fallbackQuota,
@@ -4271,6 +4325,7 @@ export function HiveDashboard({
     hiveFallbackResetDraft,
     hiveFallbackTokenMultiplierDraft,
     hiveMaxContextDraft,
+    hiveRequestIntervalDraft,
     hiveModelDraft,
     hivePrimaryCacheMultiplierDraft,
     primaryLimitsEditorDraft,
@@ -5122,6 +5177,12 @@ export function HiveDashboard({
   const totalOnlineLabel = connected ? hive?.metrics.totalAgentsOnline ?? '—' : '—'
   const selectedCoreProject = coreHiveState?.projects.find((item) => selectedHiveProject !== null &&
     item.projectId === selectedHiveProject.projectId && sameRepositoryPath(item.path, selectedHiveProject.path))
+  const selectedSurveyPhase = connected ? selectedHiveProject?.surveyPhase ?? null : null
+  const selectedLastSurveyAt = connected ? selectedHiveProject?.lastSurveyAtMs ?? null : null
+  const selectedLifecycleOperation = !selectedCoreProject || selectedCoreProject.paused === null ||
+    selectedCoreProject.permissions.allow_autonomous_pulse === null ? null
+    : !selectedCoreProject.permissions.allow_autonomous_pulse ? 'start'
+      : selectedCoreProject.paused ? 'resume' : 'pause'
   const selectedConfiguredLimit = selectedCoreProject?.maxParallelSubagents ?? configuredParallelLimit
   const selectedCapacityLabel = selectedConfiguredLimit == null ? '—'
     : selectedConfiguredLimit === 0 ? translate('Авто') : String(selectedConfiguredLimit)
@@ -5310,13 +5371,39 @@ export function HiveDashboard({
   // the daemon's preferred Hive state is deliberately not their source.
   const hostNow = Date.now()
   const currentHost = hostSample && hostNow >= hostSample.observedAtMs && hostNow - hostSample.observedAtMs <= HIVE_HOST_MAX_AGE_MS ? hostSample : null
+  const rawHost = coreHiveStateEvent ? eventBody(coreHiveStateEvent)['host_resources'] : null
+  const displayHostMetric = (
+    key: 'cpu' | 'memoryAvailable' | 'storageFree' | 'gpu',
+    wireKey: string,
+    invert = false
+  ): { percent: number | null; stale: boolean } => {
+    const percent = currentHiveHostPercent(currentHost?.[key], hostNow, invert)
+    if (percent !== null) return { percent, stale: false }
+    const cached = lastHostSample?.[key]
+    if (!connected || !lastHostSample || !cached || hostNow < cached.observedAtMs ||
+      hostNow - cached.observedAtMs > HIVE_HOST_LAST_KNOWN_MS ||
+      hostNow - lastHostSample.observedAtMs > HIVE_HOST_LAST_KNOWN_MS) return { percent: null, stale: false }
+    // An older replay or explicit malformed/unsupported measurement must not
+    // resurrect cached values. Only a missing projection or a matching sample
+    // whose freshness expired can be displayed as visibly last-known.
+    const wire = rawHost && typeof rawHost === 'object' && !Array.isArray(rawHost)
+      ? (rawHost as Record<string, unknown>)[wireKey] : null
+    const sameSample = hostSample?.observedAtMs === lastHostSample.observedAtMs
+    const explicitlyStale = wire !== null && typeof wire === 'object' && !Array.isArray(wire) &&
+      (wire as Record<string, unknown>)['status'] === 'stale' &&
+      (wire as Record<string, unknown>)['observed_at_ms'] === cached.observedAtMs
+    const expiredMetric = hostSample?.[key]?.observedAtMs === cached.observedAtMs &&
+      hostNow > cached.expiresAtMs
+    if (rawHost != null && !(sameSample && (explicitlyStale || expiredMetric))) return { percent: null, stale: false }
+    return { percent: Math.round(invert ? 100 - cached.value : cached.value), stale: true }
+  }
   const overviewHost = [
-    { label: 'CPU', percent: currentHiveHostPercent(currentHost?.cpu, hostNow) },
-    { label: 'RAM', percent: currentHiveHostPercent(currentHost?.memoryAvailable, hostNow, true) },
-    { label: 'GPU', percent: currentHiveHostPercent(currentHost?.gpu, hostNow) },
-    { label: translate('Диск'), percent: currentHiveHostPercent(currentHost?.storageFree, hostNow, true) }
+    { label: 'CPU', ...displayHostMetric('cpu', 'cpu_percent') },
+    { label: 'RAM', ...displayHostMetric('memoryAvailable', 'memory_available_percent', true) },
+    { label: 'GPU', ...displayHostMetric('gpu', 'gpu_percent') },
+    { label: translate('Диск'), ...displayHostMetric('storageFree', 'storage_free_percent', true) }
   ]
-  const hostValueLabel = (percent: number | null): string => percent === null ? '—' : `${percent}%`
+  const hostValueLabel = (percent: number | null, stale = false): string => percent === null ? '—' : `${stale ? '~' : ''}${percent}%`
   const overviewRpm = connected && !codexHiveActive && budget.historyAvailable && budget.observedWindows.minute
     ? `${budget.requestsLastMinute} / ${budget.limits.rpm > 0 ? budget.limits.rpm : '—'}` : '—'
   const overviewBudget = connected && !codexHiveActive && spentUsd !== null
@@ -5349,7 +5436,26 @@ export function HiveDashboard({
                   </option>
                 ))}
               </select>
+              <span className="hive-toolbar__study" data-testid="hive-project-survey-status"
+                data-phase={selectedSurveyPhase ?? 'unknown'}
+                title={selectedLastSurveyAt ? `${translate(surveyPhaseLabel(selectedSurveyPhase))} · ${new Date(selectedLastSurveyAt).toLocaleString()}`
+                  : translate(surveyPhaseLabel(selectedSurveyPhase))}>
+                {translate(surveyPhaseLabel(selectedSurveyPhase))}
+              </span>
             </label>
+          ) : null}
+          {selectedHiveProject ? (
+            <button type="button" className="hive-link-button hive-toolbar__project-action"
+              data-testid="hive-toolbar-project-action"
+              aria-label={`${translate(selectedLifecycleOperation === 'start' ? 'Запустить проект'
+                : selectedLifecycleOperation === 'resume' ? 'Возобновить проект'
+                  : selectedLifecycleOperation === 'pause' ? 'Приостановить проект' : 'Состояние неизвестно')} ${selectedHiveProject.name}`}
+              disabled={!connected || watchedReposBusy || projectLifecyclePending !== null || !selectedCoreProject || selectedLifecycleOperation === null}
+              onClick={() => { if (selectedCoreProject && selectedLifecycleOperation) void setProjectLifecycle(selectedCoreProject.projectId, selectedLifecycleOperation) }}>
+              {translate(projectLifecyclePending && projectLifecyclePending.projectId === selectedCoreProject?.projectId ? 'Сохранение…'
+                : selectedLifecycleOperation === 'start' ? 'Запустить проект'
+                  : selectedLifecycleOperation === 'resume' ? 'Возобновить' : selectedLifecycleOperation === 'pause' ? 'Пауза' : 'Недоступно')}
+            </button>
           ) : null}
           <div className="hive-toolbar__status">
             <span className={`hive-toolbar__indicator${workingAgentCount > 0 && !paused && !waitingApproval
@@ -5372,7 +5478,7 @@ export function HiveDashboard({
               <span title={translate('Нет подтверждённой очереди Улья')}>{translate('Очередь:')} —</span>
               <span data-testid="hive-overview-budget">{translate('Бюджет:')} {overviewBudget}</span>
               <span>{`RPM: ${overviewRpm}`}</span>
-              <span title={translate('Ресурсы системы')} data-testid="hive-overview-host-summary">{overviewHost.map(({ label, percent }) => `${label} ${hostValueLabel(percent)}`).join(' · ')}</span>
+              <span title={translate(overviewHost.some(({ stale }) => stale) ? 'Последний замер — данные устарели' : 'Ресурсы системы')} data-testid="hive-overview-host-summary">{overviewHost.map(({ label, percent, stale }) => `${label} ${hostValueLabel(percent, stale)}`).join(' · ')}</span>
             </div>
           </div>
           <div className="hive-console__controls">
@@ -5975,11 +6081,12 @@ export function HiveDashboard({
             <section className="hive-overview__card" aria-label={translate('Ресурсы системы')}>
               <h3><UiIcon name="activity" size={15} />{translate('Ресурсы системы')}</h3>
               <dl className="hive-overview__rows hive-overview__resources" data-testid="hive-overview-resources">
-                {overviewHost.map(({ label, percent }) => (
-                  <div key={label} title={label === translate('Диск') ? translate('Занятое место на измеренном томе') : undefined}>
+                {overviewHost.map(({ label, percent, stale }) => (
+                  <div key={label} data-stale={stale} title={stale ? translate('Последний замер — данные устарели')
+                    : label === translate('Диск') ? translate('Занятое место на измеренном томе') : undefined}>
                     <dt>{label}</dt><dd><span aria-hidden="true" className="hive-overview__track">
                       {percent !== null ? <i style={{ width: `${percent}%` }} /> : null}
-                    </span>{hostValueLabel(percent)}</dd>
+                    </span>{hostValueLabel(percent, stale)}</dd>
                   </div>
                 ))}
               </dl>
@@ -6389,6 +6496,10 @@ export function HiveDashboard({
                                   {translate(coreProject.paused === null || coreProject.permissions.allow_autonomous_pulse === null ? 'Состояние неизвестно'
                                     : !coreProject.permissions.allow_autonomous_pulse ? 'Не запущен'
                                       : coreProject.paused ? 'На паузе' : 'Разрешён')}
+                                </span> : null}
+                                {registered ? <span className="hive-project-card__state hive-project-card__study"
+                                  data-phase={connected ? registered.surveyPhase ?? 'unknown' : 'unknown'}>
+                                  {translate(surveyPhaseLabel(connected ? registered.surveyPhase : null))}
                                 </span> : null}
                               </div>
                               {coreProject ? (
@@ -6828,6 +6939,27 @@ export function HiveDashboard({
                   ) : <section className="hive-settings-section hive-settings-limits-card">
                     <h3>{translate('Лимиты запросов и токенов Улья')}</h3>
                     <small className="hive-settings-hint">{translate('Настройки действуют только на изолированные основной и резервный маршруты Улья. Ноль означает без ограничения.')}</small>
+                    <label className="hive-provider" htmlFor="hive-request-interval-ms">
+                      <span>{translate('Минимальный интервал запросов Улья, мс (0 = авто)')}</span>
+                      <input
+                        id="hive-request-interval-ms"
+                        type="number"
+                        min={0}
+                        max={3_600_000}
+                        step={1}
+                        value={hiveRequestIntervalDraft}
+                        disabled={!connected || hiveLimitsBusy}
+                        onChange={(event) => {
+                          setHiveRequestIntervalDraft(event.target.value)
+                          setHiveLimitsError(null)
+                          setHiveLimitsSaved(false)
+                        }}
+                      />
+                    </label>
+                    <small className="hive-settings-hint">
+                      {translate('Авто: интервал по RPM. Ручное значение увеличивает минимум, не отменяя квоты провайдера.')}
+                      {primaryLimitsEditorDraft.rpm > 0 ? ` ${Math.max(Math.ceil(60_000 / primaryLimitsEditorDraft.rpm), Number(hiveRequestIntervalDraft) || 0)} ms` : ''}
+                    </small>
                     <div className="hive-settings-columns hive-limit-routes">
                       <HiveRequestLimitsEditor
                         title="Лимиты основного маршрута Улья"

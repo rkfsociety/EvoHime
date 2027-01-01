@@ -534,6 +534,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
                 "fallback_model": null,
                 "primary_model_provided": true,
                 "fallback_model_provided": true,
+                "hive_request_interval_ms": 484,
                 "primary_limits": {"rpm": 28, "rph": 0, "rp4h": 0, "rpd": 0},
                 "fallback_limits": {"rpm": 0, "rph": 0, "rp4h": 0, "rpd": 0},
                 "primary_token_quota": 15000000,
@@ -551,6 +552,14 @@ async fn hive_limits_are_saved_per_provider_and_model() {
         true
     );
 
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings")
+            .hive_request_interval_ms,
+        484
+    );
     let switched = bridge
         .set_hive_setting("hive_model", "model-b", "shell")
         .await
@@ -567,6 +576,16 @@ async fn hive_limits_are_saved_per_provider_and_model() {
             .hive_provider_limits
             .rpm,
         0
+    );
+
+    // Switching a model retains the explicitly saved Hive-only minimum.
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings")
+            .hive_request_interval_ms,
+        484
     );
 
     let saved_second = bridge

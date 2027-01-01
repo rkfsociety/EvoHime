@@ -810,6 +810,25 @@ pub async fn prepare_for_task(
     task_id: &str,
     base_root: &Path,
 ) -> Result<HiveWorktreeLease, String> {
+    prepare_for_task_with_basis(journal, task_id, base_root, true).await
+}
+
+/// Isolate a read-only task at the current committed local HEAD without fetching,
+/// fast-forwarding or changing the owner's primary working tree.
+pub async fn prepare_for_read_only_task(
+    journal: Option<&dyn HiveJournalProvider>,
+    task_id: &str,
+    base_root: &Path,
+) -> Result<HiveWorktreeLease, String> {
+    prepare_for_task_with_basis(journal, task_id, base_root, false).await
+}
+
+async fn prepare_for_task_with_basis(
+    journal: Option<&dyn HiveJournalProvider>,
+    task_id: &str,
+    base_root: &Path,
+    synchronize: bool,
+) -> Result<HiveWorktreeLease, String> {
     // Refuse ambiguous old lease identities before even synchronizing the
     // checkout. Never reset a branch or discard recoverable draft files.
     let worktree_id = sanitize_worktree_id(task_id);
@@ -829,9 +848,23 @@ pub async fn prepare_for_task(
     if branch.status.code() != Some(1) {
         return Err("hive_worktree_ref_probe_unavailable".into());
     }
-    let base_commit = synchronized_base_commit(base_root)
-        .await?
-        .ok_or_else(|| "hive_worktree_head_unavailable".to_owned())?;
+    let base_commit = if synchronize {
+        synchronized_base_commit(base_root)
+            .await?
+            .ok_or_else(|| "hive_worktree_head_unavailable".to_owned())?
+    } else {
+        let output = run_git(base_root, &["rev-parse", "--verify", "HEAD^{commit}"])
+            .await
+            .filter(|output| output.status.success())
+            .ok_or_else(|| "hive_worktree_head_unavailable".to_owned())?;
+        let commit = String::from_utf8(output.stdout)
+            .map_err(|_| "hive_worktree_head_unavailable".to_owned())?;
+        let commit = commit.trim();
+        if commit.is_empty() {
+            return Err("hive_worktree_head_unavailable".into());
+        }
+        commit.to_owned()
+    };
     // A competing creation is refused by create-only -b. The verified SHA
     // remains pinned even if another local process changes a moving ref.
     prepare_for_task_in_at(journal, task_id, base_root, None, Some(&base_commit)).await
@@ -1587,6 +1620,54 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(repo.path().join(".evohime")).unwrap(),
             "not a directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_only_worktree_preserves_dirty_base_and_history_marker() {
+        let remote = tempfile::tempdir().expect("bare remote");
+        let repo = tempfile::tempdir().expect("repository");
+        assert!(git(remote.path(), &["init", "--bare"]).status.success());
+        configured_repository(repo.path(), remote.path());
+        let head = git(repo.path(), &["rev-parse", "HEAD"]).stdout;
+        assert!(git(repo.path(), &["update-ref", "REBASE_HEAD", "HEAD"])
+            .status
+            .success());
+        std::fs::write(repo.path().join("README.md"), "owner draft\n").expect("dirty base");
+        let missing_remote = repo.path().join("missing-remote");
+        assert!(git(
+            repo.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &missing_remote.to_string_lossy()
+            ]
+        )
+        .status
+        .success());
+
+        assert_eq!(
+            prepare_for_task(None, "write-blocked", repo.path())
+                .await
+                .unwrap_err(),
+            "hive_git_sync_operation_in_progress"
+        );
+        let lease = prepare_for_read_only_task(None, "read-only-survey", repo.path())
+            .await
+            .expect("read-only committed snapshot");
+        assert_eq!(lease.base_commit, String::from_utf8_lossy(&head).trim());
+        assert_eq!(
+            std::fs::read_to_string(lease.worktree_root.join("README.md")).unwrap(),
+            "initial\n"
+        );
+        cleanup_if_clean(None, &lease, "read-only-survey").await;
+        assert!(!lease.worktree_root.exists());
+        assert_eq!(git(repo.path(), &["rev-parse", "HEAD"]).stdout, head);
+        assert_eq!(git(repo.path(), &["rev-parse", "REBASE_HEAD"]).stdout, head);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("README.md")).unwrap(),
+            "owner draft\n"
         );
     }
 
