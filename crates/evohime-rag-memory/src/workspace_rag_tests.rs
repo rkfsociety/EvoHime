@@ -315,6 +315,36 @@ fn new_documents_are_indexed_in_bounded_batches_and_reused_incrementally() {
 }
 
 #[test]
+fn reused_chunks_respect_run_budget_after_a_new_file() {
+    let mut fixture = Fixture::new("reuse-budget");
+    fixture.write("b.md", "existing evidence\n");
+    let first = fixture.index();
+    assert_eq!(first.chunks, 1);
+
+    // The scanner sorts a.md before the unchanged b.md.
+    fixture.write("a.md", "new evidence\n");
+    let config = IndexConfig {
+        max_chunks_per_run: 1,
+        ..IndexConfig::default()
+    };
+    let result = index_workspace(
+        fixture.database.connection_mut(),
+        &fixture.root,
+        &config,
+        false,
+        || false,
+        |_| {},
+    );
+    assert!(matches!(
+        result,
+        Err(RagError::InvalidConfig(message)) if message == "index run chunk budget exceeded"
+    ));
+    let status = get_index_status(fixture.database.connection(), &fixture.root).unwrap();
+    assert_eq!(status.generation, Some(first.generation));
+    assert_eq!(status.status, "published");
+}
+
+#[test]
 fn reusable_source_still_checks_secret_and_line_limits() {
     let config = IndexConfig::default();
     assert_eq!(

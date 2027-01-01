@@ -85,6 +85,29 @@ describe('workspace store', () => {
     return binding
   }
 
+  it('requires explicit project permission for elevated signed leases and caps the result', async () => {
+    const {store}=newStore()
+    const path='C:\\work\\project'
+    const binding=registered(store,path)
+    const service=new WorkspaceService({store,isDirectory:()=>true})
+    const lease=(mode:'read_only'|'ask'|'full') => service.withRegisteredMembership(
+      binding.projectId, binding.version, binding.identityDigest, async (_,effective)=>effective, mode)
+    expect(store.getPermissionMode(path)).toBe('ask')
+    expect(await lease('ask')).toBeNull()
+    expect(await lease('full')).toBeNull()
+    expect(await lease('read_only')).toBe('read_only')
+    store.setPermissionMode(path,'ask')
+    expect(await lease('ask')).toBe('ask')
+    expect(await lease('full')).toBeNull()
+    store.setPermissionMode(path,'full')
+    expect(await lease('full')).toBe('full')
+    expect(await lease('ask')).toBe('ask')
+    expect(await lease('read_only')).toBe('read_only')
+    store.setPermissionMode(path,'read_only')
+    expect(await lease('ask')).toBeNull()
+    expect(await lease('full')).toBeNull()
+  })
+
   it('does not prepare a source-write snapshot for old, Ask or read-only preferences', () => {
     const {store}=newStore()
     const path='C:\\work\\project'

@@ -4867,6 +4867,47 @@ mod tests {
     }
 
     #[test]
+    fn selected_modes_require_independent_live_grants() {
+        use crate::local_assistant_selected_seed::PermissionSelection::{Ask, Full, ReadOnly};
+
+        for (ask, full) in [(false, false), (true, false), (false, true), (true, true)] {
+            let database = db();
+            let kp = key();
+            let now = crate::task_memory::now_millis() as i64;
+            let pending = request_pairing(
+                &database,
+                &hex::encode(kp.public_key().as_ref()),
+                "request",
+                now,
+            )
+            .unwrap();
+            let id = pending["connection_id"].as_str().unwrap();
+            let fingerprint = pending["fingerprint"].as_str().unwrap();
+            let mut scope = all_projects_scope();
+            scope.allow_ordinary_tasks = true;
+            scope.allow_ordinary_task_selected = true;
+            scope.allow_ordinary_task_ask = ask;
+            scope.allow_ordinary_task_full = full;
+            approve_pairing(&database, id, 1, "approve", fingerprint, &scope, now).unwrap();
+            let record = load_active_connection(&database, id, now).unwrap();
+            for (mode, allowed) in [(ReadOnly, true), (Ask, ask), (Full, full)] {
+                assert_eq!(
+                    selected_task_mode_grant_allows(&database, &record, mode),
+                    if allowed {
+                        Ok(())
+                    } else {
+                        Err("permission_denied")
+                    }
+                );
+            }
+            assert_eq!(
+                active_scope(&record, record.expires_at_ms),
+                Err("grant_not_active")
+            );
+        }
+    }
+
+    #[test]
     fn selected_seed_scope_is_explicit_owner_only_and_fits_full_scope() {
         let settings = crate::hive_settings::HiveSettings::default();
         let mut input: ApproveRequest = serde_json::from_value(json!({

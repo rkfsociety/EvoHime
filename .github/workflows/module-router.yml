@@ -324,7 +324,7 @@ jobs:
                 $_.event -eq 'workflow_dispatch' -and
                 $_.head_branch -eq $env:REF -and
                 $_.head_sha -eq $env:SHA -and
-                $_.display_title -eq "batch-router-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -and
+                $_.display_title -ceq "$($item.Module) — batch-router-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -and
                 [int64]$_.id -gt $baselineRunId
               } | Sort-Object created_at -Descending)
               if ($runs.Count -gt 0) {
@@ -496,7 +496,7 @@ jobs:
           for ($i = 0; $i -lt 30 -and $null -eq $run; $i++) {
             $runsJson = gh api "repos/$env:REPOSITORY/actions/workflows/compatible-manifest.yml/runs?per_page=10"
             if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve compatible manifest run.' }
-            $run = @((($runsJson | ConvertFrom-Json).workflow_runs) | Where-Object { $_.event -eq 'workflow_dispatch' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $env:SHA -and [int64]$_.id -gt $baseline -and $_.display_title -ceq "compatible-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT" } | Sort-Object created_at -Descending | Select-Object -First 1)
+            $run = @((($runsJson | ConvertFrom-Json).workflow_runs) | Where-Object { $_.event -eq 'workflow_dispatch' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $env:SHA -and [int64]$_.id -gt $baseline -and $_.display_title -ceq "compatible-manifest — compatible-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT" } | Sort-Object created_at -Descending | Select-Object -First 1)
             if ($run.Count -eq 0) { $run = $null; Start-Sleep -Seconds 5 }
           }
           if ($null -eq $run) { throw 'Manifest run for this exact router receipt was not created.' }
@@ -523,7 +523,7 @@ jobs:
             for ($i = 0; $i -lt 30 -and $null -eq $installerRun; $i++) {
               $installerRunsJson = gh api "repos/$env:REPOSITORY/actions/workflows/installer.yml/runs?per_page=10"
               if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve installer run.' }
-              $installerRun = @((($installerRunsJson | ConvertFrom-Json).workflow_runs) | Where-Object { $_.event -eq 'workflow_dispatch' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $env:SHA -and $_.display_title -eq "batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT" -and [int64]$_.id -gt $installerBaseline } | Sort-Object created_at -Descending | Select-Object -First 1)
+              $installerRun = @((($installerRunsJson | ConvertFrom-Json).workflow_runs) | Where-Object { $_.event -eq 'workflow_dispatch' -and $_.head_branch -eq 'main' -and $_.head_sha -eq $env:SHA -and $_.display_title -ceq "installer — batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT" -and [int64]$_.id -gt $installerBaseline } | Sort-Object created_at -Descending | Select-Object -First 1)
               if ($installerRun.Count -eq 0) { $installerRun = $null; Start-Sleep -Seconds 5 }
             }
             if ($null -eq $installerRun) { throw 'Installer run for this exact batch was not created.' }

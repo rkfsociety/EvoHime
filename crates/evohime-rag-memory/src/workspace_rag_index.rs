@@ -133,6 +133,13 @@ pub fn index_workspace(
                     excluded += 1;
                     continue;
                 }
+                if chunks + unchanged_batch_chunks + new_batch_chunks + reused_chunks
+                    > config.max_chunks_per_run
+                {
+                    return Err(RagError::InvalidConfig(
+                        "index run chunk budget exceeded".into(),
+                    ));
+                }
                 unchanged_batch.push((relative.clone(), file_hash, snapshot.modified_ms));
                 unchanged_batch_chunks += reused_chunks;
                 if unchanged_batch.len() >= UNCHANGED_DOCUMENT_BATCH_SIZE

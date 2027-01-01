@@ -3812,7 +3812,18 @@ fn survey_record_matches_basis(record: &ProjectSurveyRecord, workspace: &str) ->
         return basis.git_commit == head
             && basis.scope_digest == survey_scope_digest(&root, &record.project_id)
             && !basis.task_id.is_empty()
-            && !basis.worktree_id.is_empty();
+            && !basis.worktree_id.is_empty()
+            // A dangling ref can still resolve to the saved OID.
+            && std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .args(["--no-replace-objects", "cat-file", "-t", head])
+                .output()
+                .is_ok_and(|output| {
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout).trim() == "commit"
+                });
     }
     // Explicit, weaker plain-directory mode, not a fallback for broken Git.
     record.basis.is_none()
@@ -6282,6 +6293,24 @@ mod tests {
         );
         assert!(stored.summary.contains("Частичная карта"));
         assert!(survey_record_matches_basis(&stored, &repo_path));
+        // Simulate a restored ref without the corresponding local object.
+        let empty = tempfile::tempdir().expect("empty repository");
+        init_git_repo(empty.path());
+        let root = empty.path().canonicalize().unwrap();
+        std::fs::write(root.join(".git/HEAD"), format!("{base}\n")).unwrap();
+        let mut dangling = stored.clone();
+        dangling.workspace_path = root.to_string_lossy().into_owned();
+        dangling.basis.as_mut().unwrap().scope_digest = survey_scope_digest(&root, project_id);
+        let observed = compute_project_fingerprint(&root).expect("ref still resolves");
+        assert_eq!(observed, dangling.fingerprint);
+        assert!(survey_prompt_context(
+            &dangling,
+            project_id,
+            &dangling.workspace_path,
+            Some(&observed),
+        )
+        .is_none());
+
         // A legacy model may have emitted a deterministic marker. It is still
         // only prose, never the typed runtime receipt stored beside the map.
         let mut forged = stored.clone();

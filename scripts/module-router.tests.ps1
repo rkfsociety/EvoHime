@@ -219,7 +219,17 @@ $finalizeBlock = (Get-WorkflowJob $router 'finalize')
 if ($dispatchOnly -match 'gh workflow run compatible-manifest\.yml' -or $finalizeBlock -notmatch 'gh workflow run compatible-manifest\.yml') { throw 'Manifest must run only after router receipt upload.' }
 if ($dispatchOnly -notmatch 'evohime\.batch-receipt\.v1' -or $dispatchBlock -notmatch 'gate_runs' -or $dispatchBlock -notmatch 'required_jobs') { throw 'Router does not create a receipt with exact gate and successful job evidence.' }
 if ($dispatchOnly -notmatch 'successfulJobs\.Count -lt 1' -or $dispatchBlock -notmatch 'jobs\.total_count -lt 1') { throw 'Router can accept a skipped or all-skipped child run.' }
-if ($dispatchOnly -notmatch 'display_title -eq "batch-router-\$env:GITHUB_RUN_ID-\$env:GITHUB_RUN_ATTEMPT"') { throw 'Router does not distinguish child runs from simultaneous batch launches.' }
+if (-not $dispatchOnly.Contains('display_title -ceq "$($item.Module) — batch-router-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"')) { throw 'Router must match the exact child title.' }
+if (-not $finalizeBlock.Contains('display_title -ceq "installer — batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"') -or
+    -not $finalizeBlock.Contains('display_title -ceq "compatible-manifest — compatible-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"')) { throw 'Finalization must match exact workflow titles.' }
+$workflowMap = ($dispatchOnly -split '\$workflowFiles = @\{', 2)[1].Split('}')[0]
+$entries = [regex]::Matches($workflowMap, "'([a-z0-9-]+)' = '([a-z0-9-]+\.yml)'")
+if ($entries.Count -lt 32) { throw 'Incomplete batch workflow map.' }
+foreach ($entry in $entries) {
+    $childFile = Join-Path $workflowRoot $entry.Groups[2].Value
+    $title = 'run-name: ${{ inputs.batch_run_id && ''MODULE'' || github.workflow }} — batch-router-${{ inputs.batch_run_id || ''manual'' }}-${{ inputs.batch_run_attempt || ''0'' }}'
+    if ((Get-Content -LiteralPath $childFile) -cnotcontains $title.Replace('MODULE', $entry.Groups[1].Value)) { throw "Incorrect batch title in $childFile" }
+}
 if ($dispatchOnly -notmatch 'batch_run_id=\$env:GITHUB_RUN_ID' -or $dispatchBlock -notmatch 'batch_run_attempt=\$env:GITHUB_RUN_ATTEMPT') { throw 'Router does not pass its exact run identity to child workflows.' }
 if ($router -notmatch 'actions/upload-artifact@v7' -or $router -notmatch 'evohime-batch-receipt-\$\{\{ github\.run_attempt \}\}') { throw 'Router does not persist the receipt artifact before finalization.' }
 if ($finalizeBlock -notmatch 'needs: \[changes, dispatch\]' -or $finalizeBlock -notmatch 'state\.conclusion -ne .success') { throw 'Manifest finalization is not downstream of successful dispatch and manifest completion.' }

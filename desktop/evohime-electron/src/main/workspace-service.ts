@@ -550,7 +550,8 @@ export class WorkspaceService {
    */
   async withRegisteredMembership<T>(
     projectId: string, version: number, identityDigest: string,
-    reserve: (path: string, permissionMode: PermissionMode) => Promise<T>
+    reserve: (path: string, permissionMode: PermissionMode) => Promise<T>,
+    signedMode?: PermissionMode
   ): Promise<T | null> {
     if (this.editing || this.membershipReserved) return null
     const entries = this.store.read().recent.filter(item => item.coreProject?.projectId === projectId)
@@ -559,7 +560,17 @@ export class WorkspaceService {
     const binding = this.registeredProject(entry.path)
     if (!binding || binding.projectId !== projectId || binding.version !== version || binding.identityDigest !== identityDigest) return null
     this.membershipReserved = true
-    try { return await reserve(entry.path, this.store.getPermissionMode(entry.path)) }
+    try {
+      // The UI defaults to ask. Signed elevated requests require a stored project choice.
+      if (signedMode !== undefined) {
+        const mode = entry.permissionMode
+        if (signedMode === 'read_only') return await reserve(entry.path, 'read_only')
+        if (signedMode === 'ask' && (mode === 'ask' || mode === 'full')) return await reserve(entry.path, 'ask')
+        if (signedMode === 'full' && mode === 'full') return await reserve(entry.path, 'full')
+        return null
+      }
+      return await reserve(entry.path, this.store.getPermissionMode(entry.path))
+    }
     finally { this.membershipReserved = false }
   }
 

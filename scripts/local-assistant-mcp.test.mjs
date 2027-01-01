@@ -704,7 +704,16 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal((await tool('control_task_submit_selected',{...selectedArgs,settings:{...selectedSettings,model:'paid'}})).rpcError,-32602)
     const staleSelected=(await tool('control_task_submit_selected',{...selectedArgs,settings:{...selectedSettings,revision:selectedLost}})).value
     assert.equal(staleSelected.error,'task_settings_not_available')
-    const selected=(await tool('control_task_submit_selected',selectedArgs)).value
+    const selectedSchema=(await rpc('tools/list')).result.tools.find(row=>row.name==='control_task_submit_selected').inputSchema.properties.settings
+    assert.deepEqual(selectedSchema.properties.permission_mode.enum,['read_only'])
+    assert(!selectedSchema.required.includes('permission_mode'))
+    for(const permission_mode of ['ask','requests','full','read-only',null,false]) {
+      assert.equal((await tool('control_task_submit_selected',{...selectedArgs,
+        settings:{...selectedSettings,permission_mode}})).rpcError,-32602)
+    }
+    const explicitReadOnly={...selectedArgs,settings:{...selectedSettings,permission_mode:'read_only'}}
+    const selected=(await tool('control_task_submit_selected',explicitReadOnly)).value
+    assert.equal(selected.effective_settings.permission_mode,'read_only')
     assert.equal(selected.state,'pending')
     assert.equal(selected.effective_settings.model,selectedSettings.model)
     assert.equal(selected.effective_settings.route_id,selectedSettings.route_id)
@@ -720,7 +729,7 @@ test('local MCP adapter uses fixed CLI argv, validates scope, redacts outputs an
     assert.equal(selectedUnknown.outcome,'unconfirmed')
     assert.equal(selectedUnknown.next,'control_task_status')
     await rm(join(root,'owner-selected-seed'))
-    assert.equal((await tool('control_task_submit_selected',selectedArgs)).value.error,'task_settings_not_available')
+    assert.equal((await tool('control_task_submit_selected',explicitReadOnly)).value.error,'task_settings_not_available')
     assert(!(await rpc('tools/list')).result.tools.some(row=>row.name==='control_task_submit_selected'))
     assert.equal((await tool('control_task_status',{project_id:ordinaryId,operation_id:selectedLost})).value.state,'pending')
     const finalSelectedCalls=(await readFile(join(root,'calls.jsonl'),'utf8')).split('\n').filter(Boolean).map(line=>JSON.parse(line))

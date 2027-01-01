@@ -1,5 +1,5 @@
 name: hive module
-run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
+run-name: ${{ inputs.batch_run_id && 'hive' || github.workflow }} — batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   workflow_call:

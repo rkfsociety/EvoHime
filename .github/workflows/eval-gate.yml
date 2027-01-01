@@ -1,5 +1,5 @@
 name: execution trace evaluation gates
-run-name: batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
+run-name: ${{ inputs.batch_run_id && 'eval-gate' || github.workflow }} — batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
 
 on:
   pull_request:

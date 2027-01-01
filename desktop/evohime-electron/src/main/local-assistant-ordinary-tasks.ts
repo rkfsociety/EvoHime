@@ -221,15 +221,11 @@ export class LocalAssistantOrdinaryTasks {
             fullPolicy=current
             fullWritePolicy=receipt
             return reserve(workspacePath,current,receipt)
-          })
+          }, 'full')
           result = protectedResult
         } else {
           const ordinaryResult = await this.workspaces.withRegisteredMembership(lease.project_id,lease.project_version,lease.identity_digest,
-            (workspacePath,permissionMode) => {
-              const rank = {read_only:0,ask:1,full:2} as const
-              if (modeV2 && rank[modeV2.settings.permission_mode] > rank[permissionMode]) return Promise.resolve('reservation_failed' as const)
-              return reserve(workspacePath)
-            })
+            workspacePath => reserve(workspacePath), modeV2?.settings.permission_mode)
           result = ordinaryResult
         }
         if (result !== null && typeof result === 'object') {

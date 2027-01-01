@@ -836,6 +836,60 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[tokio::test]
+    async fn stale_prepared_write_cannot_overwrite_a_committed_revision() {
+        struct Permit {
+            binding: OwnerFileEffectBinding,
+            finished: tokio::sync::oneshot::Sender<OwnerFileEffectTerminal>,
+        }
+
+        impl OwnerFileEffectPermit for Permit {
+            fn binding(&self) -> &OwnerFileEffectBinding {
+                &self.binding
+            }
+
+            fn may_start(&self) -> bool {
+                true
+            }
+
+            fn finish(self: Box<Self>, terminal: &OwnerFileEffectTerminal) {
+                let _ = self.finished.send(terminal.clone());
+            }
+        }
+
+        let (_fixture, root) = canonical_owner_effect_fixture();
+        let path = root.join("source.rs");
+        std::fs::write(&path, "original").unwrap();
+        let prepare = |content: &str| {
+            OwnerFileEffect::prepare(
+                &root,
+                "write",
+                serde_json::json!({
+                    "path": "source.rs", "content": content, "expected_hash": hash(b"original")
+                }),
+            )
+            .unwrap()
+        };
+        let first = prepare("first");
+        let stale = prepare("second");
+        let committed = OwnerFileEffectTerminal::Committed {
+            new_hash: hash(b"first"),
+            bytes: 5,
+        };
+        let rejected = OwnerFileEffectTerminal::Rejected {
+            code: "stale_revision",
+        };
+        for (effect, expected) in [(first, committed), (stale, rejected)] {
+            let (finished, observed) = tokio::sync::oneshot::channel();
+            let binding = effect.binding().clone();
+            let result = effect.spawn(Box::new(Permit { binding, finished })).await;
+            assert_eq!(result.unwrap(), expected);
+            assert_eq!(observed.await.unwrap(), expected);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn existing_file_and_hard_link_proof() {
         let (_fixture, root) = canonical_owner_effect_fixture();

@@ -9,6 +9,7 @@ import {
   readSync,
   rmSync
 } from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -269,7 +270,120 @@ function startupErrorCategory(run: CoreRun): string {
   return category ?? (run.stdoutBytes + run.stderrBytes > 0 ? 'unclassified-output' : 'none')
 }
 
-function safeCoreDiagnostics(run: CoreRun, target: CorePipeClient): string {
+const TRACE_PHASES = [
+  ['core storage opened', 'storage_total'],
+  ['core durable recovery completed', 'durable_recovery'],
+  ['core tool and asset setup completed', 'tools_and_assets'],
+  ['core model gateway setup completed', 'model_gateway'],
+  ['core coordinator setup completed', 'coordinator'],
+  ['image generation recovery completed before IPC startup', 'image_recovery'],
+  ['workflow recovery completed before IPC startup', 'workflow_recovery'],
+  ['provider catalog recovery completed before IPC startup', 'provider_catalogs'],
+  ['free access evidence recovery completed before IPC startup', 'free_access_evidence'],
+  ['core IPC bridge recovery completed', 'ipc_bridge'],
+  ['core initialization completed before IPC startup', 'initialized']
+] as const
+
+function stdoutStage(sample: Buffer[]): string {
+  const output = Buffer.concat(sample).toString('utf8')
+  let stage = 'unavailable'
+  let latest = -1
+  for (const [marker, phase] of TRACE_PHASES) {
+    const index = output.lastIndexOf(marker)
+    if (index > latest) {
+      stage = phase
+      latest = index
+    }
+  }
+  return stage
+}
+
+const PIPE_REASONS = new Set([
+  'connect-failed', 'socket-error', 'socket-closed', 'handshake-timeout',
+  'challenge-expired', 'auth-rejected', 'frame-error', 'Ожидание запуска Core'
+])
+const PIPE_CODES = new Set([
+  'ENOENT', 'EACCES', 'EPERM', 'EBUSY', 'ECONNREFUSED', 'ECONNRESET',
+  'EPIPE', 'ETIMEDOUT', 'EINVAL', 'ENOTFOUND', 'ENOTCONN', 'UNKNOWN'
+])
+const PIPE_EVENTS = new Set([
+  'ipc.connect_timeout', 'ipc.handshake_timeout', 'ipc.challenge_expired',
+  'ipc.auth_rejected', 'ipc.frame_rejected', 'ipc.event_decode_failed',
+  'ipc.version_mismatch', 'ipc.command_encode_failed', 'ipc.command_exceeds_peer_limit'
+])
+
+function safeLabel(value: unknown, allowed: ReadonlySet<string>): string {
+  if (value == null) return 'none'
+  return typeof value === 'string' && allowed.has(value) ? value : 'other'
+}
+
+class PipeProgress {
+  phase = 'pipe-connect'
+  lastFailure = 'none'
+  lastEvent = 'none'
+  lastCode = 'none'
+
+  record(event: string, fields?: Record<string, unknown>): void {
+    if (PIPE_EVENTS.has(event)) this.lastEvent = event
+    if (event !== 'ipc.reconnect_scheduled') return
+    const error = fields?.['error']
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : null
+    if (code != null) this.lastCode = safeLabel(code, PIPE_CODES)
+    this.lastFailure = this.phase + '/' + safeLabel(fields?.['reason'], PIPE_REASONS)
+  }
+
+  summary(state: Pick<ShellState, 'reason' | 'reconnectAttempts'>): string {
+    return [
+      'pipePhase=' + this.phase,
+      'stateReason=' + safeLabel(state.reason, PIPE_REASONS),
+      'reconnectAttempts=' + state.reconnectAttempts,
+      'lastFailure=' + this.lastFailure,
+      'lastEvent=' + this.lastEvent,
+      'lastSocketCode=' + this.lastCode
+    ].join(';')
+  }
+}
+
+class ObservedClient extends CorePipeClient {
+  progress = new PipeProgress()
+
+  override send(command: Parameters<CorePipeClient['send']>[0]): ReturnType<CorePipeClient['send']> {
+    const result = super.send(command)
+    if (command.handshake) {
+      this.progress.phase = result === 'queued' ? 'handshake-reply' : 'handshake-send-failed'
+    }
+    return result
+  }
+}
+
+describe('real Core failure diagnostics', () => {
+  it('recognizes split startup markers without exposing output', () => {
+    expect(stdoutStage([Buffer.from('secret core storage opened\ncore initialization '),
+      Buffer.from('completed before IPC startup secret')])).toBe('initialized')
+    expect(stdoutStage([Buffer.from('secret')])).toBe('unavailable')
+  })
+
+  it('keeps transport errors and distinguishes both sides of the challenge across retries', () => {
+    const progress = new PipeProgress()
+    const state = { reason: 'secret', reconnectAttempts: 3 }
+    progress.record('ipc.reconnect_scheduled', { reason: 'socket-error', error: { code: 'ENOENT' } })
+    expect(progress.summary(state)).toContain('lastFailure=pipe-connect/socket-error')
+    for (const phase of ['challenge', 'handshake-reply']) {
+      progress.phase = phase
+      progress.record('ipc.handshake_timeout')
+      progress.record('ipc.reconnect_scheduled', { reason: 'handshake-timeout', error: null })
+      progress.phase = 'pipe-connect'
+      expect(progress.summary(state)).toContain(
+        'stateReason=other;reconnectAttempts=3;lastFailure=' + phase +
+        '/handshake-timeout;lastEvent=ipc.handshake_timeout;lastSocketCode=ENOENT'
+      )
+    }
+    progress.record('ipc.reconnect_scheduled', { reason: 'secret', error: { code: 'secret' } })
+    expect(progress.summary(state)).not.toContain('secret')
+  })
+})
+
+function safeCoreDiagnostics(run: CoreRun, target: ObservedClient): string {
   const startup = startupLogSnapshot(run.dataDir)
   const processState = run.closedOut ? 'closed' : 'running'
   const exit = run.closedOut
@@ -278,6 +392,8 @@ function safeCoreDiagnostics(run: CoreRun, target: CorePipeClient): string {
   return [
     `process=${processState},${exit}`,
     `pipeClient=${target.state.connection}`,
+    target.progress.summary(target.state),
+    `stdoutStage=${stdoutStage(run.stdoutSample)}`,
     `pipeServerEvent=${startup.pipeListener ? 'ipc.listening-recorded' : 'not-recorded'}`,
     `startupStage=${startup.stage}`,
     `elapsedMs=${startup.elapsedMs ?? 'unknown'}`,
@@ -288,8 +404,16 @@ function safeCoreDiagnostics(run: CoreRun, target: CorePipeClient): string {
   ].join(';')
 }
 
-function createClient(pipeName: string): CorePipeClient {
-  const created = new CorePipeClient({
+function createClient(pipeName: string): ObservedClient {
+  const created: ObservedClient = new ObservedClient({
+    log: (_level, event, fields) => created.progress.record(event, fields),
+    createSocket: (path) => {
+      const progress = created.progress
+      progress.phase = 'pipe-connect'
+      const socket = connect({ path, allowHalfOpen: false })
+      socket.once('connect', () => { progress.phase = 'challenge' })
+      return socket
+    },
     launch: {
       pipeName,
       clientId: 'e2e-shell',
@@ -303,12 +427,15 @@ function createClient(pipeName: string): CorePipeClient {
     handshakeTimeoutMs: 5_000,
     backoff: { baseMs: 100, maxMs: 500, jitterRatio: 0 }
   })
+  created.on('state', (state: ShellState) => {
+    if (state.connection === 'connected') created.progress.phase = 'connected'
+  })
   client = created
   return created
 }
 
 function waitForState(
-  target: CorePipeClient,
+  target: ObservedClient,
   run: CoreRun,
   label: string,
   predicate: (state: ShellState) => boolean,
@@ -378,6 +505,7 @@ describe.runIf(coreExecutable !== null && process.platform === 'win32')('real Co
     requestCoreStop(firstRun)
     await waitForState(target, firstRun, 'reconnecting', (state) => state.connection === 'reconnecting')
 
+    target.progress = new PipeProgress()
     const restartedRun = startCore(pipeName)
     const recovered = await waitForState(target, restartedRun, 'reconnected', (state) => state.connection === 'connected')
     expect(recovered.protocol).toEqual({ major: 1, minor: 0 })

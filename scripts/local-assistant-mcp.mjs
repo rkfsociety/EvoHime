@@ -268,6 +268,7 @@ const selectedFixedSettings=Object.freeze({
   provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default'
 })
 const selectedSettingsSchema={type:'object',properties:{route_id:proposalIdSchema,revision:proposalIdSchema,
+  permission_mode:{type:'string',enum:['read_only'],description:'Optional explicit read-only constraint. Omission has the same signed meaning.'},
   ...Object.fromEntries(Object.entries(selectedFixedSettings).map(([key,value])=>[key,{type:'string',enum:[value]}]))},
   required:['route_id','revision',...Object.keys(selectedFixedSettings)],additionalProperties:false}
 const selectedSubmitSchema={type:'object',properties:{...ordinarySubmitSchema.properties,settings:selectedSettingsSchema},
@@ -706,10 +707,17 @@ function followupProjection(result,args) {
 }
 const validUuid=value=>typeof value==='string'&&value.length===36&&proposalIdPattern.test(value)
 function selectedSettingsValid(settings) {
-  return exactKeys(settings,['route_id','revision',...Object.keys(selectedFixedSettings)])&&
+  const keys=['route_id','revision',...Object.keys(selectedFixedSettings)]
+  if(objectValue(settings)&&Object.hasOwn(settings,'permission_mode')) {
+    if(settings.permission_mode!=='read_only')return false
+    keys.push('permission_mode')
+  }
+  return exactKeys(settings,keys)&&
     validUuid(settings.route_id)&&validUuid(settings.revision)&&settings.route_id!==settings.revision&&
     Object.entries(selectedFixedSettings).every(([key,value])=>settings[key]===value)
 }
+// CLI and Core omit ReadOnly from canonical signed settings. Validate before
+// canonicalizing and require the effective read_only mode on the receipt.
 function canonicalSelectedSettings(settings) {
   return {route_id:settings.route_id,revision:settings.revision,...selectedFixedSettings}
 }
