@@ -701,8 +701,10 @@ describe('provider form', () => {
     }
     renderProviderForm()
 
-    await screen.findByLabelText('Провайдер')
-    expect((screen.getByLabelText('Минимальный интервал, мс') as HTMLInputElement).value).toBe('4321')
+    // Wait for the saved provider summary to hydrate the pacing controls,
+    // not the always-present provider select.
+    const interval = await screen.findByLabelText('Минимальный интервал, мс')
+    expect((interval as HTMLInputElement).value).toBe('4321')
     expect((screen.getByLabelText('Минимальный интервал для бесплатных моделей, мс') as HTMLInputElement).value).toBe('18948')
     expect(screen.getByText('Пауза между запросами')).toBeTruthy()
   })

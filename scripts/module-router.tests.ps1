@@ -4,7 +4,7 @@ $router = Get-Content -LiteralPath (Join-Path $root '.github\workflows\module-ro
 if ($router -notmatch 'name: module router') { throw 'Central module router is missing.' }
 if ($router -notmatch '(?m)^  workflow_dispatch:' -or $router -notmatch '(?m)^  push:' -or $router -notmatch '(?m)^    branches: \[main\]\r?$' -or -not $router.Contains("- 'release-versions/**'")) { throw 'Router must preserve manual dispatch and run on main only for canonical release-version pushes.' }
 if ($router -match '(?m)^\s+uses:\s+\.\/\.github/workflows/') { throw 'Router still nests module workflows instead of dispatching separate runs.' }
-if ($router -notmatch 'gh workflow run') { throw 'Router does not dispatch independent module workflow runs.' }
+if ($router -notmatch 'Invoke-ExactWorkflowDispatch') { throw 'Router does not dispatch independent module workflow runs by returned ID.' }
 if ($router -match 'git diff|git log|MANUAL_BASE|base:') { throw 'Router still uses commit/path diff as the production release criterion.' }
 if ($router -notmatch 'module-\$module-v|Latest-Version|release-versions/\$module\.txt') { throw 'Router does not compare module versions with module releases.' }
 if ($router -notmatch 'release-versions/installer\.txt') { throw 'Router does not track installer version.' }
@@ -206,31 +206,37 @@ foreach ($module in $manifestModules) {
 }
 if ($router -notmatch 'MANUAL_MODULES') { throw 'Router does not expose an explicit manual module override.' }
 $dispatchBlock = ($router -split '(?m)^  dispatch:', 2)[1]
-if ($dispatchBlock -notmatch 'Resolve-DispatchedRun') { throw 'Router does not resolve dispatched module run ids.' }
-if ($dispatchBlock -notmatch 'Get-LatestWorkflowRunId') { throw 'Router does not record the prior workflow run before dispatch.' }
-if ($dispatchBlock -notmatch '\$baselineRunId') { throw 'Router does not select only workflow runs created after dispatch.' }
-$runIdFunction = $dispatchBlock.IndexOf('function Get-LatestWorkflowRunId', [StringComparison]::Ordinal)
-$dispatchLoop = $dispatchBlock.IndexOf('foreach ($module in $dispatchOrder)', [StringComparison]::Ordinal)
-if ($runIdFunction -lt 0 -or $dispatchLoop -lt $runIdFunction) { throw 'Router declares workflow lookup functions after dispatch begins.' }
+if ($dispatchBlock -notmatch 'Resolve-DispatchedRun' -or $dispatchBlock -notmatch 'Get-ExactWorkflowDispatchRun' -or $dispatchBlock -notmatch 'Invoke-ExactWorkflowDispatch') { throw 'Router does not bind returned dispatch run IDs.' }
+if ($dispatchBlock -match 'display_title|baselineRunId|Get-LatestWorkflowRunId') { throw 'Router still relies on UI titles or unrelated run registration.' }
 if ($dispatchBlock -notmatch 'gh run view') { throw 'Router does not wait for dispatched module workflows.' }
 if ($dispatchBlock -notmatch 'conclusion -ne .success') { throw 'Router does not fail when a dispatched module workflow fails.' }
 $dispatchOnly = Get-WorkflowJob $router 'dispatch'
 $finalizeBlock = (Get-WorkflowJob $router 'finalize')
-if ($dispatchOnly -match 'gh workflow run compatible-manifest\.yml' -or $finalizeBlock -notmatch 'gh workflow run compatible-manifest\.yml') { throw 'Manifest must run only after router receipt upload.' }
+if ($dispatchOnly -match "Invoke-ExactWorkflowDispatch .*compatible-manifest\.yml" -or $finalizeBlock -notmatch "Invoke-ExactWorkflowDispatch .*compatible-manifest\.yml") { throw 'Manifest must run only after router receipt upload.' }
 if ($dispatchOnly -notmatch 'evohime\.batch-receipt\.v1' -or $dispatchBlock -notmatch 'gate_runs' -or $dispatchBlock -notmatch 'required_jobs') { throw 'Router does not create a receipt with exact gate and successful job evidence.' }
 if ($dispatchOnly -notmatch 'successfulJobs\.Count -lt 1' -or $dispatchBlock -notmatch 'jobs\.total_count -lt 1') { throw 'Router can accept a skipped or all-skipped child run.' }
-if (-not $dispatchOnly.Contains('display_title -ceq "$($item.Module) — batch-router-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"')) { throw 'Router must match the exact child title.' }
-if (-not $finalizeBlock.Contains('display_title -ceq "installer — batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"') -or
-    -not $finalizeBlock.Contains('display_title -ceq "compatible-manifest — compatible-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"')) { throw 'Finalization must match exact workflow titles.' }
+if ($finalizeBlock -notmatch "Invoke-ExactWorkflowDispatch .*installer\.yml" -or $finalizeBlock -notmatch 'Get-ExactWorkflowDispatchRun') { throw 'Finalizer does not bind exact manifest and installer IDs.' }
+. (Join-Path $PSScriptRoot 'module-router-dispatch.ps1')
+if ((ConvertTo-ExactWorkflowRunId ([PSCustomObject]@{ workflow_run_id = 123 })) -ne 123) { throw 'Dispatch response ID not retained.' }
+$missingIdRejected = $false
+try { ConvertTo-ExactWorkflowRunId ([PSCustomObject]@{}) | Out-Null } catch { $missingIdRejected = $true }
+if (-not $missingIdRejected) { throw 'An ambiguous dispatch was accepted.' }
+$testSha = 'a' * 40
+$testRun = [PSCustomObject]@{ id = 123; event = 'workflow_dispatch'; head_branch = 'main'; head_sha = $testSha; path = '.github/workflows/core.yml'; run_attempt = 1; display_title = 'Readable workflow name' }
+Assert-ExactWorkflowDispatchRun $testRun 'core.yml' 'main' $testSha 123
+$testRun.id = 124
+$wrongIdRejected = $false
+try { Assert-ExactWorkflowDispatchRun $testRun 'core.yml' 'main' $testSha 123 } catch { $wrongIdRejected = $true }
+if (-not $wrongIdRejected) { throw 'A different run was accepted.' }
 $workflowMap = ($dispatchOnly -split '\$workflowFiles = @\{', 2)[1].Split('}')[0]
 $entries = [regex]::Matches($workflowMap, "'([a-z0-9-]+)' = '([a-z0-9-]+\.yml)'")
 if ($entries.Count -lt 32) { throw 'Incomplete batch workflow map.' }
 foreach ($entry in $entries) {
     $childFile = Join-Path $workflowRoot $entry.Groups[2].Value
-    $title = 'run-name: ${{ inputs.batch_run_id && ''MODULE'' || github.workflow }} — batch-router-${{ inputs.batch_run_id || ''manual'' }}-${{ inputs.batch_run_attempt || ''0'' }}'
-    if ((Get-Content -LiteralPath $childFile) -cnotcontains $title.Replace('MODULE', $entry.Groups[1].Value)) { throw "Incorrect batch title in $childFile" }
+    $title = 'run-name: ${{ github.workflow }}'
+    if ((Get-Content -LiteralPath $childFile) -cnotcontains $title) { throw "Incorrect readable title in $childFile" }
 }
-if ($dispatchOnly -notmatch 'batch_run_id=\$env:GITHUB_RUN_ID' -or $dispatchBlock -notmatch 'batch_run_attempt=\$env:GITHUB_RUN_ATTEMPT') { throw 'Router does not pass its exact run identity to child workflows.' }
+if ($dispatchOnly -notmatch 'batch_run_id = \[string\]\$env:GITHUB_RUN_ID' -or $dispatchBlock -notmatch 'batch_run_attempt = \[string\]\$env:GITHUB_RUN_ATTEMPT') { throw 'Router does not pass its exact run identity to child workflows.' }
 if ($router -notmatch 'actions/upload-artifact@v7' -or $router -notmatch 'evohime-batch-receipt-\$\{\{ github\.run_attempt \}\}') { throw 'Router does not persist the receipt artifact before finalization.' }
 if ($finalizeBlock -notmatch 'needs: \[changes, dispatch\]' -or $finalizeBlock -notmatch 'state\.conclusion -ne .success') { throw 'Manifest finalization is not downstream of successful dispatch and manifest completion.' }
 if ($dispatchOnly -notmatch 'Ошибки дочерних workflow до публикации совместимого комплекта') { throw 'Router does not preserve the previous compatible set on failed children.' }

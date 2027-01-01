@@ -2,6 +2,50 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ordinary-windows-1420-final-report-2027-01-01",
+      "date": "2027-01-01",
+      "platform": "Windows",
+      "version": "0.0.1420",
+      "model": "gpt-6-luna-stable:payg",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 2726754,
+        "outputTokens": 17382,
+        "totalTokens": 2744136,
+        "cachedTokens": 576809,
+        "durationSeconds": 699,
+        "modelRequests": 45,
+        "toolCalls": 92
+      },
+      "source": "docs/audit-ordinary-chat-1420-2027-01-01.md",
+      "note": {
+        "ru": "Реальный обычный чат; успешные запросы и инструменты, финальная сверка вернула неполный результат при изменении источников. Повторный запуск после исправления не подтверждён.",
+        "en": "Live ordinary chat; model requests and tools succeeded, but final review returned a partial outcome after source changes. Replay after the fix is unconfirmed."
+      }
+    },
+    {
+      "id": "mcp-windows-1420-readback-2027-01-01",
+      "date": "2027-01-01",
+      "platform": "Windows",
+      "version": "0.0.1420",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-ordinary-chat-1420-2027-01-01.md",
+      "note": {
+        "ru": "Привязка, чтение состояния обычного чата и обратимое управление проектом подтверждены; запуск собственной новой задачи и квитанция не подтверждены.",
+        "en": "Pairing, ordinary-chat state readback and reversible project control were confirmed; submitting a new task and reading its receipt remained unconfirmed."
+      }
+    },
+    {
       "id": "hive-windows-request-pacing-1419-2027-01-01",
       "date": "2027-01-01",
       "platform": "Windows",

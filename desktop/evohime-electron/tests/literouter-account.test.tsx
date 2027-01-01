@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { CoreEvent, EvoHimeApiV1, ProviderSummary, RendererCommand } from '../src/shared/api'
 import { LiteRouterAccount, LiteRouterChatQuota, chatQuotaSnapshot, accountRouteFor, accountUsageTotals, quotaValues } from '../src/renderer/src/LiteRouterAccount'
@@ -192,6 +192,52 @@ describe('LiteRouter account', () => {
     expect(screen.queryByText('3 / 10')).toBeNull()
     expect(screen.getByText('Модель · час')).toBeTruthy()
     await waitFor(() => expect(calls.filter(call => call.command === 'core.listModelCatalog' && (call.payload as { mode?: string }).mode === 'literouter_account').length).toBeGreaterThanOrEqual(2))
+  })
+
+  it('refreshes read-only account data within 15 seconds and on return to the visible composer', async () => {
+    installApi()
+    vi.useFakeTimers()
+    const view = render(<LiteRouterChatQuota connection="connected" events={[]} summary={summary} model="deepseek:free" running />)
+    try {
+      await act(async () => { await Promise.resolve() })
+      expect(calls).toHaveLength(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(calls).toHaveLength(2)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(calls).toHaveLength(3)
+      expect(calls.every(call => call.command === 'core.listModelCatalog' && (call.payload as { mode?: string }).mode === 'literouter_account')).toBe(true)
+      view.unmount()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(calls).toHaveLength(3)
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('explicit account refresh requests fresh balance rather than regular cache mode', async () => {
+    installApi()
+    const { rerender } = render(<ProviderStateProvider>
+      <LiteRouterAccount connection="connected" events={[]} />
+    </ProviderStateProvider>)
+    await waitFor(() => expect(calls.some(call => call.command === 'core.listModelCatalog')).toBe(true))
+    rerender(<ProviderStateProvider>
+      <LiteRouterAccount connection="connected" events={[event(snapshot({ fetched_at_ms: Date.now() }))]} />
+    </ProviderStateProvider>)
+    const button = screen.getByRole('button', { name: 'Обновить' })
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(button)
+    await waitFor(() => expect(calls).toContainEqual({ command: 'core.listModelCatalog', payload: { mode: 'literouter_account_refresh' } }))
+  })
+
+  it('marks a newly fetched but provider-stale balance as stale', () => {
+    installApi()
+    const scoped = event(JSON.stringify({
+      requested_route: '', route: 'default', credential_binding: 'credential:second', keys: ['default', 'literouter-key-first'],
+      snapshot: { fetched_at_ms: Date.now(), balance: { at: new Date(Date.now() - 300_000).toISOString(), daily: { limit: 5000, remaining: 4895 } } }
+    }))
+    render(<LiteRouterChatQuota connection="connected" events={[scoped]} summary={summary} model="gpt-6-luna-stable:payg" running />)
+    expect(screen.getByText('Нет свежих данных')).toBeTruthy()
   })
 
   it('labels old snapshots stale and leaves incompatible counters unknown', async () => {

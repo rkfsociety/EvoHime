@@ -105,10 +105,10 @@ Assert-Throws { Test-BatchReceiptShape $receipt $sha '123' '2' } 'missing requir
 $receipt.gate_runs += [PSCustomObject]@{ module = 'rustdoc'; run_id = '202'; run_attempt = '1'; required_jobs = @() }
 Assert-Throws { Test-BatchReceiptShape $receipt $sha '123' '2' } 'all-skipped or no successful required job'
 if ($workflow -notmatch 'evohime-batch-receipt-\$env:ROUTER_RUN_ATTEMPT' -or
-    -not $workflow.Contains('run-name: compatible-manifest — compatible-router-${{ inputs.router_run_id || ''manual'' }}-${{ inputs.router_run_attempt || ''0'' }}') -or
-    -not $workflow.Contains('$expectedTitle = "$($child.module) — batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"') -or
-    $workflow -notmatch 'display_title -cne \$expectedTitle' -or
-    $workflow -notmatch 'conclusion -cne' -or
+if ($workflow -notmatch 'evohime-batch-receipt-\$env:ROUTER_RUN_ATTEMPT' -or
+    -not $workflow.Contains('run-name: ${{ github.workflow }}') -or
+    -not $workflow.Contains('[string]$run.id -cne [string]$child.run_id') -or
+    $workflow -match 'display_title' -or
     $workflow -notmatch 'status -ceq ''completed''' -or
     $workflow -notmatch 'required_jobs' -or
     $workflow -notmatch 'runs/\$\(\$child.run_id\)/attempts/\$\(\$child.run_attempt\)/jobs') {

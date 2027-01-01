@@ -20,8 +20,12 @@
 и SHA-256. Перед заменой указателя проверяется отсутствие понижения версий
 компонентов. Для каждой позиции из `modules.manifest.json` (кроме installer)
 генератор требует точный публичный тег из `release-versions/<id>.txt`;
-предыдущая версия не может заменить отсутствующий релиз. Batch router запускается вручную после завершения текущих CI и связывает каждый
-дочерний workflow с точным SHA, router run ID и attempt. Перед module releases
+предыдущая версия не может заменить отсутствующий релиз. Batch router
+запускается при выпускном push или вручную и связывает каждый дочерний
+workflow с точным SHA, router run ID и attempt. Для связи применяется
+точный ID, возвращённый GitHub REST API при dispatch, а не видимое название
+запуска. После неясного результата POST повтор автоматически запрещён;
+неподтверждённый запуск не подменяется другим. Перед module releases
 обязательны native acceptance, AppContainer boundary, Rustdoc, eval, Core CI
 validation и Android validation-only. Router создаёт receipt с child run IDs,
 attempts и завершёнными успешными jobs. Compatible manifest принимает только

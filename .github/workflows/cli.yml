@@ -1,5 +1,5 @@
 name: cli module
-run-name: ${{ inputs.batch_run_id && 'cli' || github.workflow }} — batch-router-${{ inputs.batch_run_id || 'manual' }}-${{ inputs.batch_run_attempt || '0' }}
+run-name: ${{ github.workflow }}
 on:
   workflow_call:
   workflow_dispatch:

@@ -130,6 +130,8 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
   const activeModel = summary?.profiles?.literouter?.model ?? ''
   const summaryReady = summary !== null
   const [refreshTick, setRefreshTick] = useState(0)
+  const previousRefreshTick = useRef(0)
+  const [now, setNow] = useState(Date.now)
   const [data, setData] = useState<RecordValue>({})
   const [loading, setLoading] = useState(false)
   const previousKey = useRef<string | null>(null)
@@ -137,7 +139,16 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
   const previousRevision = useRef(revision)
   const accountEvent = events.find((item) => {
     if (item.eventType !== 'literouter.account') return false
-    try { return record(JSON.parse(item.payload))['cached_only'] !== true } catch { return true }
+    try {
+      const parsed = record(JSON.parse(item.payload))
+      if (parsed['cached_only'] === true) return false
+      if (typeof parsed['requested_route'] === 'string' && parsed['requested_route'] !== routeId) return false
+      if (selectedKey?.credentialBinding && parsed['credential_binding'] !== undefined
+        && parsed['credential_binding'] !== selectedKey.credentialBinding) return false
+      if (Array.isArray(parsed['keys']) && selectedKey && namedKeys.some((key) =>
+        !key.selected && !(parsed['keys'] as unknown[]).includes(`literouter-key-${key.id}`))) return false
+      return true
+    } catch { return true }
   })
 
   useEffect(() => {
@@ -168,27 +179,47 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
   }, [accountEvent, namedKeys, selectedKey, routeId])
 
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
     if (!api || connection !== 'connected' || !summaryReady || !keyId) return
-    setLoading(true)
-    void api.invoke('core.listModelCatalog', {
-      mode: 'literouter_account',
-      ...(routeId.length > 0 ? { profile: routeId } : {})
-    }).then((result) => {
-      if (!result.ok) {
+    const manual = previousRefreshTick.current !== refreshTick
+    previousRefreshTick.current = refreshTick
+    let pending = false
+    const refresh = (force = false) => {
+      if (document.visibilityState === 'hidden' || pending) return
+      pending = true
+      if (force) setLoading(true)
+      void api.invoke('core.listModelCatalog', {
+        mode: force ? 'literouter_account_refresh' : 'literouter_account',
+        ...(routeId.length > 0 ? { profile: routeId } : {})
+      }).then((result) => {
+        if (!result.ok) {
+          setLoading(false)
+          setData((old) => ({ ...old, error: 'account_unavailable' }))
+        }
+      }).catch(() => {
         setLoading(false)
         setData((old) => ({ ...old, error: 'account_unavailable' }))
-      }
-    }).catch(() => {
-      setLoading(false)
-      setData((old) => ({ ...old, error: 'account_unavailable' }))
-    })
+      }).finally(() => { pending = false })
+    }
+    refresh(manual)
+    const timer = window.setInterval(() => refresh(), CHAT_QUOTA_REFRESH_MS)
+    const visible = () => refresh()
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', visible)
+    }
   }, [api, connection, routeId, keyId, refreshTick, revision, summaryReady])
 
   const snapshot = record(data['snapshot'])
   const balance = record(snapshot['balance'])
   const hasBalance = Object.keys(balance).length > 0
   const failed = typeof data['error'] === 'string' || typeof snapshot['balance_error'] === 'string'
-  const stale = snapshot['stale'] === true || failed || connection !== 'connected'
+  const stale = failed || connection !== 'connected' || (hasBalance && !accountSnapshotFresh(snapshot, now))
   const status = connection !== 'connected' ? 'Нет подключения' : hasBalance && stale ? 'Данные устарели'
     : loading ? 'Загрузка…' : hasBalance ? 'Подключено'
     : failed ? 'Не удалось получить данные' : 'Нет данных'
@@ -206,7 +237,7 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
       <div className="provider-form__account-head">
         <div>
           <h3>LiteRouter · {translate('Аккаунт')}</h3>
-          <p role="status" className={stale || failed ? 'provider-form__account-stale' : 'provider-form__hint'}>{translate(status)}</p>
+          <p role="status" title={accountSnapshotTime(snapshot)} className={stale || failed ? 'provider-form__account-stale' : 'provider-form__hint'}>{translate(status)}</p>
         </div>
         <button type="button" disabled={loading || connection !== 'connected'} onClick={() => setRefreshTick((value) => value + 1)}>{translate('Обновить')}</button>
       </div>
@@ -237,8 +268,27 @@ export function LiteRouterAccount({ connection, events, revision = 0, showKey = 
 }
 
 
-const CHAT_QUOTA_REFRESH_MS = 60_000
+// Poll more frequently than the Core's one-minute account cache, so a poll
+// just before cache expiry cannot postpone the next update for a full minute.
+const CHAT_QUOTA_REFRESH_MS = 15_000
 const CHAT_QUOTA_STALE_MS = 120_000
+
+function accountSnapshotTime(snapshot: RecordValue): string {
+  const at = record(snapshot['balance'])['at']
+  if (typeof at === 'string' && Number.isFinite(Date.parse(at))) return formatDateTime(Date.parse(at))
+  const fetchedAt = snapshot['fetched_at_ms']
+  return typeof fetchedAt === 'number' && Number.isFinite(fetchedAt) ? formatDateTime(fetchedAt) : '—'
+}
+
+function accountSnapshotFresh(snapshot: RecordValue, now: number): boolean {
+  const fetchedAt = snapshot['fetched_at_ms']
+  const providerAt = record(snapshot['balance'])['at']
+  const observedAt = typeof providerAt === 'string' ? Date.parse(providerAt) : NaN
+  const freshTime = (time: number) => Number.isFinite(time) && time <= now + 30_000 && now - time <= CHAT_QUOTA_STALE_MS
+  return typeof fetchedAt === 'number' && freshTime(fetchedAt)
+    && (!Number.isFinite(observedAt) || freshTime(observedAt))
+    && snapshot['stale'] !== true && typeof snapshot['balance_error'] !== 'string'
+}
 
 /** Account snapshots are accepted only for the chosen route and the current named-key set. */
 export function chatQuotaSnapshot(events: readonly CoreEvent[], summary: ProviderSummary | null): RecordValue {
@@ -303,24 +353,26 @@ export function LiteRouterChatQuota({ connection, events, summary, model, runnin
     // one minute. Refresh during execution as well; the executing router may
     // use a different process cache, so cache-only polling can freeze quotas.
     if (!api || connection !== 'connected' || !configured || !keyId || !credentialBinding) return
+    let pending = false
     const refresh = () => {
-      if (document.visibilityState === 'hidden') return
+      if (document.visibilityState === 'hidden' || pending) return
+      pending = true
       void api.invoke('core.listModelCatalog', {
         mode: 'literouter_account',
         ...(routeId ? { profile: routeId } : {})
-      }).catch(() => undefined)
+      }).catch(() => undefined).finally(() => { pending = false })
     }
     refresh()
     const timer = window.setInterval(refresh, CHAT_QUOTA_REFRESH_MS)
-    return () => window.clearInterval(timer)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [api, connection, configured, keyId, routeId, credentialBinding, running])
 
   const snapshot = chatQuotaSnapshot(events, summary)
-  const fetchedAt = snapshot['fetched_at_ms']
-  const fresh = typeof fetchedAt === 'number' && Number.isFinite(fetchedAt)
-    && fetchedAt <= now + 30_000 && now - fetchedAt <= CHAT_QUOTA_STALE_MS
-    && snapshot['stale'] !== true && typeof snapshot['balance_error'] !== 'string'
-    && connection === 'connected'
+  const fresh = connection === 'connected' && accountSnapshotFresh(snapshot, now)
   const balance = record(snapshot['balance'])
   const free = record(balance['free'])
   const selectedModel = Array.isArray(free['per_model'])

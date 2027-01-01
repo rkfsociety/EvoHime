@@ -3107,6 +3107,17 @@ fn remove_stale_workspace_rag(
     sources.retain(|source| !source.source_ref_id.starts_with(&prefix));
 }
 
+fn stale_workspace_rag_report(confirmed_effects: &[String]) -> String {
+    if confirmed_effects.is_empty() {
+        "Источник workspace изменился во время ответа или не прошёл финальное перечитывание. Документальные утверждения не подтверждены; требуется обновить данные и сформировать ответ заново.".into()
+    } else {
+        format!(
+            "Core: исходные ссылки на документы устарели. Полный отчёт не подтверждён; ниже фактические результаты выполненных инструментов (на момент их выполнения):\n{}",
+            confirmed_effects.join("\n")
+        )
+    }
+}
+
 fn append_delivery_review_notice(message: &mut String, missing: &[String], unavailable: bool) {
     if unavailable {
         message.push_str(
@@ -6978,7 +6989,7 @@ impl ToolAgent {
         let max_reroutes = 1_u32;
         let mut rag_context_removed = false;
         let mut rag_report_degraded = false;
-        let mut confirmed_hive_effects = Vec::<String>::new();
+        let mut confirmed_delivery_effects = Vec::<String>::new();
         let mut provenance_source_refs = project_instruction_refs;
         provenance_source_refs.extend(strategy_example_refs);
         provenance_source_refs.extend(
@@ -9170,10 +9181,10 @@ impl ToolAgent {
                                 "task_id": task_id,
                                 "query_id": search.query_id,
                                 "reason_code": "changed_before_render_requires_regeneration",
-                                "can_regenerate": hive_world && has_next_step,
+                                "can_regenerate": has_next_step,
                             }),
                         );
-                        if hive_world && has_next_step {
+                        if has_next_step {
                             // Drop the exact injected RAG block and its immutable
                             // source refs. Never relabel old bytes as fresh evidence.
                             remove_stale_workspace_rag(
@@ -9192,14 +9203,7 @@ impl ToolAgent {
                             continue;
                         }
                         rag_report_degraded = true;
-                        final_message = if hive_world && !confirmed_hive_effects.is_empty() {
-                            format!(
-                                "Core: исходные ссылки на документы устарели. Полный отчёт не подтверждён; ниже фактические результаты выполненных инструментов (на момент их выполнения):\n{}",
-                                confirmed_hive_effects.join("\n")
-                            )
-                        } else {
-                            "Источник workspace изменился во время ответа или не прошёл финальное перечитывание. Документальные утверждения не подтверждены; требуется обновить данные и сформировать ответ заново.".into()
-                        };
+                        final_message = stale_workspace_rag_report(&confirmed_delivery_effects);
                         delivery_review_complete_in_run = false;
                     } else {
                         // Preserve the exact input snapshot if publishing
@@ -12146,7 +12150,7 @@ impl ToolAgent {
                             forced_final_reason = None;
                         }
                     }
-                    if confirmed_hive_effects.len() < 24 {
+                    if confirmed_delivery_effects.len() < 24 {
                         let fact = serde_json::json!({
                             "role": structured.get("role"),
                             "child_task_id": structured.get("child_task_id"),
@@ -12157,7 +12161,7 @@ impl ToolAgent {
                             "commit_head": structured.get("commit_head"),
                             "terminal_status": structured.get("terminal_status"),
                         });
-                        confirmed_hive_effects.push(format!(
+                        confirmed_delivery_effects.push(format!(
                             "hive_delegate_agent: {}",
                             bounded_tool_output(&fact.to_string(), 512)
                         ));
@@ -12280,12 +12284,11 @@ impl ToolAgent {
                         diff_check_passed = false;
                     }
                 }
-                if hive_world
-                    && outcome.ok
+                if outcome.ok
                     && (mutated || matches!(call.name.as_str(), "git_commit" | "git_push"))
-                    && confirmed_hive_effects.len() < 24
+                    && confirmed_delivery_effects.len() < 24
                 {
-                    confirmed_hive_effects.push(format!(
+                    confirmed_delivery_effects.push(format!(
                         "{}: {}",
                         call.name,
                         bounded_tool_output(&guarded_output, 512)
@@ -16787,6 +16790,20 @@ mod tests {
         assert_eq!(messages[1].content, "keep tool evidence");
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].source_ref_id, "instruction:1");
+    }
+
+    #[test]
+    fn stale_rag_report_preserves_confirmed_effects_without_claiming_completion() {
+        let effects = vec![
+            "git_commit: recorded commit".into(),
+            "git_push: accepted".into(),
+        ];
+        let report = super::stale_workspace_rag_report(&effects);
+        assert!(report.contains("Полный отчёт не подтверждён"));
+        assert!(report.contains("git_commit: recorded commit"));
+        assert!(report.contains("git_push: accepted"));
+        assert!(super::stale_workspace_rag_report(&[])
+            .contains("Документальные утверждения не подтверждены"));
     }
 
     #[test]

@@ -26,9 +26,9 @@ export default defineConfig({
     // too tight for the file-backed suites.
     testTimeout: 20_000,
     hookTimeout: 20_000,
-    // Keep the feedback loop deterministic: the first failing test stops the
-    // run before another file starts doing work.
-    bail: 1,
+    // On CI report all failures in one expensive validation batch.
+    // Keep the fail-fast behavior for interactive runs.
+    bail: process.env.CI ? 0 : 1,
     fileParallelism: false
   }
 })

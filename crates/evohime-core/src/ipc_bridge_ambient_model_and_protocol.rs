@@ -470,6 +470,7 @@ impl IpcBridge {
             Some(generated::command_envelope::Command::ModelCatalog(request)) => {
                 if request.mode == "literouter_account"
                     || request.mode == "literouter_account_cached"
+                    || request.mode == "literouter_account_refresh"
                 {
                     let mut keys = Vec::new();
                     let mut selected = None;
@@ -519,6 +520,11 @@ impl IpcBridge {
                                 evohime_model_gateway::literouter_account::cached_account_snapshot(
                                     &config,
                                 )
+                            } else if request.mode == "literouter_account_refresh" {
+                                evohime_model_gateway::literouter_account::refresh_account_snapshot(
+                                    &config,
+                                )
+                                .await
                             } else {
                                 evohime_model_gateway::literouter_account::account_snapshot(&config)
                                     .await

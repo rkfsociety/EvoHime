@@ -12,6 +12,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 const BASE: &str = "https://api.literouter.com/v1";
 const CACHE_AGE: Duration = Duration::from_secs(60);
+// Explicit refresh may revalidate early, but repeated clicks still coalesce.
+const MANUAL_REFRESH_CACHE_AGE: Duration = Duration::from_secs(15);
 const FREE_GAP: Duration = Duration::from_millis(7500);
 const MAX_BYTES: usize = 512 * 1024;
 const USAGE_DAYS: i64 = 30;
@@ -257,12 +259,28 @@ async fn get<T: serde::de::DeserializeOwned>(
 /// Fetches balance and usage from the official origin, caching for at least one minute.
 /// A failed refresh retains the previous balance for scheduling until its windows expire.
 pub async fn account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapshot, String> {
+    account_snapshot_with_cache_age(config, CACHE_AGE).await
+}
+
+/// Revalidates the official read-only balance on an explicit refresh while
+/// coalescing repeated requests within a short, per-credential interval.
+/// The provider may still return its own minute-cached balance.
+pub async fn refresh_account_snapshot(
+    config: &LiteRouterConfig,
+) -> Result<AccountSnapshot, String> {
+    account_snapshot_with_cache_age(config, MANUAL_REFRESH_CACHE_AGE).await
+}
+
+async fn account_snapshot_with_cache_age(
+    config: &LiteRouterConfig,
+    cache_age: Duration,
+) -> Result<AccountSnapshot, String> {
     let id = identity(config)?;
     let _guard = fetch_gate().lock().await;
     if let Ok(map) = entries().lock() {
         if let Some(entry) = map
             .get(&id)
-            .filter(|entry| entry.fetched.elapsed() < CACHE_AGE)
+            .filter(|entry| entry.fetched.elapsed() < cache_age)
         {
             return Ok(entry.snapshot.clone());
         }

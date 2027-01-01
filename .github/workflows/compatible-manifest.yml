@@ -1,5 +1,5 @@
 name: compatible release manifest
-run-name: compatible-manifest — compatible-router-${{ inputs.router_run_id || 'manual' }}-${{ inputs.router_run_attempt || '0' }}
+run-name: ${{ github.workflow }}
 
 on:
   workflow_dispatch:
@@ -85,8 +85,7 @@ jobs:
             $runJson = gh api "repos/$env:REPOSITORY/actions/runs/$($child.run_id)"
             if ($LASTEXITCODE -ne 0) { throw "Cannot verify child run $($child.run_id)." }
             $run = $runJson | ConvertFrom-Json
-            $expectedTitle = "$($child.module) — batch-router-$env:ROUTER_RUN_ID-$env:ROUTER_RUN_ATTEMPT"
-            if ($run.path -notmatch ('^\.github/workflows/' + [regex]::Escape([string]$child.workflow) + '(?:@.*)?$') -or $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'main' -or $run.head_sha -cne $env:SOURCE_SHA -or $run.display_title -cne $expectedTitle -or [string]$run.run_attempt -cne [string]$child.run_attempt -or $run.conclusion -cne 'success') { throw "Child run $($child.run_id) is not the exact successful batch child." }
+            if ($run.path -notmatch ('^\.github/workflows/' + [regex]::Escape([string]$child.workflow) + '(?:@.*)?$') -or $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'main' -or $run.head_sha -cne $env:SOURCE_SHA -or [string]$run.id -cne [string]$child.run_id -or [string]$run.run_attempt -cne [string]$child.run_attempt -or $run.conclusion -cne 'success') { throw "Child run $($child.run_id) is not the exact successful batch child." }
             $jobsJson = gh api "repos/$env:REPOSITORY/actions/runs/$($child.run_id)/attempts/$($child.run_attempt)/jobs?per_page=100"
             if ($LASTEXITCODE -ne 0) { throw "Cannot verify jobs for child run $($child.run_id)." }
             $jobs = $jobsJson | ConvertFrom-Json
