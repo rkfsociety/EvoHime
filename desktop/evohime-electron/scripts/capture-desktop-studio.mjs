@@ -273,6 +273,10 @@ async function verifyStableHiveLayout(page, width, height, exerciseRateLimit = f
       const r = element.querySelector(selector).getBoundingClientRect()
       return [r.x, r.y, r.width, r.height]
     }
+    const rects = selector => Array.from(element.querySelectorAll(selector), node => {
+      const r = node.getBoundingClientRect()
+      return [r.x, r.y, r.width, r.height]
+    }).flat()
     const buttons = Array.from(element.querySelectorAll('.hive-work-panel__tabs button'))
     const settings = element.querySelector('.hive-work-panel__body--settings')
     const firstSetting = settings?.firstElementChild
@@ -281,6 +285,9 @@ async function verifyStableHiveLayout(page, width, height, exerciseRateLimit = f
       goal: rect('.hive-current-goal'),
       agents: rect('.hive-hud-agents'),
       notices: rect('.hive-work-notices'),
+      toolbarStatus: rect('.hive-toolbar__status'),
+      workers: rects('.hive-toolbar__status > .hive-toolbar__workers'),
+      overview: rect('.hive-toolbar__status > .hive-toolbar__overview'),
       footer: rect('.hive-city-scene__footer'),
       work: rect('.hive-work-panel'),
       tabs: rect('.hive-work-panel__tabs'),
@@ -293,8 +300,9 @@ async function verifyStableHiveLayout(page, width, height, exerciseRateLimit = f
   })
   const baseline = await read()
   const check = (current, label) => {
-    const same = name => current[name].every((value, i) => Math.abs(value - baseline[name][i]) <= 1)
-    if (!['canvas', 'goal', 'agents', 'notices', 'footer', 'work', 'tabs'].every(same) ||
+    const same = name => current[name].length === baseline[name].length &&
+      current[name].every((value, i) => Math.abs(value - baseline[name][i]) <= 1)
+    if (!['canvas', 'goal', 'agents', 'notices', 'toolbarStatus', 'workers', 'overview', 'footer', 'work', 'tabs'].every(same) ||
         current.zoom !== baseline.zoom || !current.nowrap || !current.settingsAtTop ||
         current.heights.length !== 4 || !current.heights.every(height => Math.abs(height - 32) <= 1) ||
         (width >= 1920 && (current.work[2] < 360 || current.work[2] > 380))) {

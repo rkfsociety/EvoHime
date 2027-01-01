@@ -12855,6 +12855,13 @@ body {
     order: 0;
     min-width: 0;
     overflow: visible;
+    grid-template-rows: auto auto auto;
+  }
+  .hive-toolbar__status > .hive-toolbar__indicator { grid-row: 1; }
+  .hive-toolbar__status > .hive-toolbar__workers { grid-row: 2; }
+  .hive-toolbar__status > .hive-toolbar__overview {
+    grid-row: 3;
+    grid-column: 1 / -1;
   }
   .hive-toolbar .hive-console__controls {
     flex: 0 1 auto;
