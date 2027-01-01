@@ -263,17 +263,22 @@ const ordinarySubmitSchema={type:'object',properties:{project_id:ordinaryProject
   goal:{type:'string',minLength:1,maxLength:MAX_GOAL_BYTES,description:'Plain read-only project task, at most 2000 UTF-8 bytes. No permission override.'},
   settings:ordinarySettingsSchema},
   required:['project_id','operation_id','goal'],additionalProperties:false}
-// Selected seeds have no caller-controlled provider, model or reasoning override.
+// Exact configured Rout models only; Core binds the selected row and verifies zero price.
 const selectedFixedSettings=Object.freeze({
-  provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default'
+  provider:'openai_compatible',profile_id:'rout',reasoning_selection:'core_default'
 })
+const selectedModelPattern=/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$/
+const validSelectedModel=model=>typeof model==='string'&&model.length<=256&&selectedModelPattern.test(model)&&
+  !/[\r\n]/.test(model)&&!['cheapest','stable','fastest'].includes((model.split('@')[1]??'').toLowerCase())
+const selectedKeys=['provider','profile_id','model','reasoning_selection']
 const selectedSettingsSchema={type:'object',properties:{route_id:proposalIdSchema,revision:proposalIdSchema,
   permission_mode:{type:'string',enum:['read_only'],description:'Optional explicit read-only constraint. Omission has the same signed meaning.'},
-  ...Object.fromEntries(Object.entries(selectedFixedSettings).map(([key,value])=>[key,{type:'string',enum:[value]}]))},
-  required:['route_id','revision',...Object.keys(selectedFixedSettings)],additionalProperties:false}
+  ...Object.fromEntries(Object.entries(selectedFixedSettings).map(([key,value])=>[key,{type:'string',enum:[value]}])),
+  model:{type:'string',maxLength:256,pattern:selectedModelPattern.source,description:'Exact configured model from the signed catalog, not an arbitrary override.'}},
+  required:['route_id','revision',...selectedKeys],additionalProperties:false}
 const selectedSubmitSchema={type:'object',properties:{...ordinarySubmitSchema.properties,settings:selectedSettingsSchema},
   required:['project_id','operation_id','goal','settings'],additionalProperties:false}
-const selectedSeedTool={name:'control_task_submit_selected',description:'Queue a read-only ordinary task request on the exact owner-approved Rout/Qwen configured route from project_inventory. Supports only the signed route ID and revision, verified-free dispatch without fallback, and core-default reasoning. Configuration is not proof of dispatch. Keep the operation_id and query control_task_status after an uncertain result; never automatically retry.',inputSchema:selectedSubmitSchema}
+const selectedSeedTool={name:'control_task_submit_selected',description:'Queue a read-only ordinary task request on the exact owner-approved configured Rout route from project_inventory. Supports only the signed route ID and revision, verified-free dispatch without fallback, and core-default reasoning. Configuration is not proof of dispatch. Keep the operation_id and query control_task_status after an uncertain result; never automatically retry.',inputSchema:selectedSubmitSchema}
 const ordinaryProjectCreateSchema={type:'object',properties:{operation_id:proposalIdSchema,project_path_intent:{type:'string',minLength:1,maxLength:1024},project_name:{type:'string',minLength:1,maxLength:120}},required:['operation_id','project_path_intent','project_name'],additionalProperties:false}
 const ordinaryProjectCreateTool={name:'ordinary_project_create',description:'Create one regular owner-authorized project from a path intent. The Shell canonicalizes and checks owner policy. After any uncertain result, reuse the exact operation_id with ordinary_create_status; never submit a changed intent under that ID or retry the create automatically.',inputSchema:ordinaryProjectCreateSchema}
 const ordinaryCreateStatusTool={name:'ordinary_create_status',description:'Read one exact ordinary project creation receipt. Available under the signed status scope even while the owner Shell is offline. Does not retry or mutate.',inputSchema:{type:'object',properties:{operation_id:proposalIdSchema},required:['operation_id'],additionalProperties:false}}
@@ -710,26 +715,27 @@ function followupProjection(result,args) {
 }
 const validUuid=value=>typeof value==='string'&&value.length===36&&proposalIdPattern.test(value)
 function selectedSettingsValid(settings) {
-  const keys=['route_id','revision',...Object.keys(selectedFixedSettings)]
+  const keys=['route_id','revision',...selectedKeys]
   if(objectValue(settings)&&Object.hasOwn(settings,'permission_mode')) {
     if(settings.permission_mode!=='read_only')return false
     keys.push('permission_mode')
   }
   return exactKeys(settings,keys)&&
-    validUuid(settings.route_id)&&validUuid(settings.revision)&&settings.route_id!==settings.revision&&
+    validUuid(settings.route_id)&&validUuid(settings.revision)&&settings.route_id!==settings.revision&&validSelectedModel(settings.model)&&
     Object.entries(selectedFixedSettings).every(([key,value])=>settings[key]===value)
 }
 // CLI and Core omit ReadOnly from canonical signed settings. Validate before
 // canonicalizing and require the effective read_only mode on the receipt.
 function canonicalSelectedSettings(settings) {
-  return {route_id:settings.route_id,revision:settings.revision,...selectedFixedSettings}
+  return {route_id:settings.route_id,revision:settings.revision,provider:settings.provider,profile_id:settings.profile_id,
+    model:settings.model,reasoning_selection:settings.reasoning_selection}
 }
 function selectedSettingsDigest(settings) {
   return createHash('sha256').update(JSON.stringify(canonicalSelectedSettings(settings)),'utf8').digest('hex')
 }
 function selectedReceiptProjection(result,args) {
   const effective=result.effective_settings
-  if(!exactKeys(effective,['permission_mode','isolation_mode','route_policy','route_id','revision',...Object.keys(selectedFixedSettings)])||
+  if(!exactKeys(effective,['permission_mode','isolation_mode','route_policy','route_id','revision',...selectedKeys])||
      effective.permission_mode!=='read_only'||effective.isolation_mode!=='shared_workspace'||effective.route_policy!=='verified_free_only')
     throw new Error('local_bridge_invalid_response')
   const settings={route_id:effective.route_id,revision:effective.revision,
@@ -822,20 +828,25 @@ function ordinaryInventoryProjection(result) {
       throw new Error('local_bridge_invalid_response')
     projected.ordinary_task_selected_scope_allowed=result.ordinary_task_selected_scope_allowed
   }
-  if(Object.hasOwn(result,'ordinary_route_catalog')) {
-    const catalog=result.ordinary_route_catalog
-    if(projected.ordinary_task_scope_allowed!==true||!objectValue(catalog)||catalog.scope!=='configured_followup_compatible_default_only'||
+  for(const [field,legacy] of [['ordinary_route_catalog',true],['ordinary_route_catalog_v2',false]]) {
+    if(!Object.hasOwn(result,field))continue
+    const catalog=result[field]
+    const expectedScope=legacy?'configured_followup_compatible_default_only':'configured_verified_free_candidates'
+    if(projected.ordinary_task_scope_allowed!==true||!objectValue(catalog)||catalog.scope!==expectedScope||
       typeof catalog.selection_available!=='boolean'||catalog.selection_available&&(projected.ordinary_task_selected_scope_allowed!==true||catalog.state!=='configured')||catalog.truncated!==false||!Array.isArray(catalog.routes)||
-      !(catalog.state==='unavailable'&&catalog.routes.length===0||catalog.state==='configured'&&catalog.routes.length===1))throw new Error('local_bridge_invalid_response')
+      !(catalog.state==='unavailable'&&catalog.routes.length===0||catalog.state==='configured'&&catalog.routes.length>=1&&catalog.routes.length<=(legacy?1:32)))throw new Error('local_bridge_invalid_response')
+    const unique=new Set()
     const routes=catalog.routes.map(row=>{
       if(!objectValue(row)||![row.route_id,row.revision].every(id=>typeof id==='string'&&id.length===36&&proposalIdPattern.test(id))||
-        row.route_id===row.revision||row.provider!=='openai_compatible'||row.profile_id!=='rout'||row.model!=='qwen/qwen4-35b'||
-        row.availability!=='configured'||row.reasoning_effort_configurable!==false)throw new Error('local_bridge_invalid_response')
+        row.route_id===row.revision||unique.has(row.route_id)||row.provider!=='openai_compatible'||row.profile_id!=='rout'||!validSelectedModel(row.model)||
+        legacy&&row.model!=='qwen/qwen4-35b'||row.availability!=='configured'||row.reasoning_effort_configurable!==false)throw new Error('local_bridge_invalid_response')
+      unique.add(row.route_id)
       return {route_id:row.route_id,revision:row.revision,provider:'openai_compatible',profile_id:'rout',
-        model:'qwen/qwen4-35b',availability:'configured',reasoning_effort_configurable:false}
+        model:row.model,availability:'configured',reasoning_effort_configurable:false}
     })
-    projected.ordinary_route_catalog={scope:'configured_followup_compatible_default_only',selection_available:catalog.selection_available,
+    projected[field]={scope:catalog.scope,selection_available:catalog.selection_available,
       state:catalog.state,truncated:false,routes}
+
   }
   for(const scope of ['chat_management_scope_allowed','chat_deletion_scope_allowed','ordinary_followup_scope_allowed','ordinary_followup_status_scope_allowed']) {
     if(Object.hasOwn(result,scope)&&typeof result[scope]!=='boolean')throw new Error('local_bridge_invalid_response')
@@ -1080,7 +1091,7 @@ async function handle(request) {
     if(name==='project_inventory') {
       const inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId]))
       setFollowupAvailable(inventory.ordinary_followup_scope_allowed===true,inventory.ordinary_followup_status_scope_allowed===true)
-      setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&inventory.ordinary_route_catalog?.selection_available===true)
+      setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&(inventory.ordinary_route_catalog_v2??inventory.ordinary_route_catalog)?.selection_available===true)
       setOrdinaryCreateCapabilities(inventory)
       setOrdinaryChatReadbackAvailable(inventory.ordinary_chat_readback_supported===true&&inventory.ordinary_chat_readback_scope_allowed===true)
       reply(id,resultText(inventory))
@@ -1130,8 +1141,8 @@ async function handle(request) {
         let inventory
         try { inventory=ordinaryInventoryProjection(await usingKey(['bridge','project-inventory',grantId])) }
         catch { setSelectedSeedAvailable(false); reply(id,resultText({error:'task_preflight_unavailable'},true)); return }
-        setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&inventory.ordinary_route_catalog?.selection_available===true)
-        const selectedEligible=!selectedSubmit||selectedSeedAvailable&&inventory.ordinary_route_catalog.routes.some(row=>
+        setSelectedSeedAvailable(inventory.ordinary_task_selected_scope_allowed===true&&(inventory.ordinary_route_catalog_v2??inventory.ordinary_route_catalog)?.selection_available===true)
+        const selectedEligible=!selectedSubmit||selectedSeedAvailable&&(inventory.ordinary_route_catalog_v2??inventory.ordinary_route_catalog).routes.some(row=>
           row.route_id===args.settings.route_id&&row.revision===args.settings.revision&&
           row.provider===args.settings.provider&&row.profile_id===args.settings.profile_id&&row.model===args.settings.model)
         if(inventory.ordinary_task_scope_allowed!==true||!ordinarySettingsValid(inventory.ordinary_task_settings)||

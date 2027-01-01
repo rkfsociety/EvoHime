@@ -1718,6 +1718,13 @@ fn read_settings_locked(
     }
 }
 
+type SignedOrdinaryRoute = (
+    std::sync::Arc<evohime_model_gateway::ModelGateway>,
+    String,
+    String,
+    String,
+);
+
 impl IpcBridge {
     pub(crate) fn signed_followup_active_grant(
         db: &rusqlite::Connection,
@@ -1784,8 +1791,7 @@ impl IpcBridge {
                     let Some(config) = config.as_ref() else {
                         return false;
                     };
-                    config.default_route == pin.route
-                        && config.routes.get(&pin.route).is_some_and(|route| {
+                    config.routes.get(&pin.route).is_some_and(|route| {
                             route.configured()
                                 && route.literouter.model == pin.settings.model
                                 && evohime_model_gateway::ModelGateway::verified_free_route_identity_for_config(&pin.route, route)
@@ -1836,23 +1842,67 @@ impl IpcBridge {
         self.configured_signed_rout_gateway(true)
     }
 
-    /// Resolves the exact verified route offered by the signed ordinary-chat
-    /// catalog without consulting the user's global model selection. The
-    /// selected task carries its own immutable model binding through Shell and
-    /// Core, so changing that global selection must neither be required nor
-    /// silently override the signed route.
+    /// Resolves one exact configured route without depending on global selection.
+    /// A matching gateway generation and active-use zero-price proof remain required.
     pub(crate) fn configured_signed_ordinary_gateway(
         &self,
-    ) -> Result<
-        (
-            std::sync::Arc<evohime_model_gateway::ModelGateway>,
-            String,
-            String,
-            String,
-        ),
-        &'static str,
-    > {
-        self.configured_signed_rout_gateway(false)
+        route: &str,
+    ) -> Result<SignedOrdinaryRoute, &'static str> {
+        self.configured_signed_ordinary_gateways()?
+            .into_iter()
+            .find(|(_, candidate, _, _)| candidate == route)
+            .ok_or("verified_free_route_unavailable")
+    }
+
+    /// Observes configured Rout candidates, never a pricing or inference probe.
+    /// The gateway identity excludes internal Hive routes and binds the exact
+    /// configured provider, credential binding, endpoint and model.
+    pub(crate) fn configured_signed_ordinary_gateways(
+        &self,
+    ) -> Result<Vec<SignedOrdinaryRoute>, &'static str> {
+        use evohime_model_gateway::ModelGateway;
+        let config = self
+            .gateway_config
+            .read()
+            .map_err(|_| "verified_free_route_unavailable")?;
+        let config = config.as_ref().ok_or("verified_free_route_unavailable")?;
+        let gateway = self
+            .shared_gateway
+            .as_ref()
+            .ok_or("verified_free_route_unavailable")?
+            .read()
+            .map_err(|_| "verified_free_route_unavailable")?
+            .clone();
+        let mut routes = Vec::new();
+        for (route, candidate) in &config.routes {
+            let model = &candidate.literouter.model;
+            if route.is_empty()
+                || route.len() > 128
+                || !candidate.configured()
+                || !crate::local_assistant_selected_seed::valid_selected_model(model)
+            {
+                continue;
+            }
+            let Ok(identity) =
+                ModelGateway::verified_free_route_identity_for_config(route, candidate)
+            else {
+                continue;
+            };
+            if gateway
+                .verified_free_route_identity(route, model)
+                .ok()
+                .as_deref()
+                != Some(identity.as_str())
+            {
+                continue;
+            }
+            routes.push((gateway.clone(), route.clone(), model.clone(), identity));
+            if routes.len() > 32 {
+                return Err("verified_free_route_unavailable");
+            }
+        }
+        routes.sort_by(|left, right| left.1.cmp(&right.1));
+        Ok(routes)
     }
 
     fn configured_signed_rout_gateway(
@@ -2667,8 +2717,15 @@ impl IpcBridge {
                     if selected_seed_negotiated(client) {
                         result["ordinary_task_selected_scope_allowed"] = json!(selected_scope);
                     }
-                    result["ordinary_route_catalog"] =
+                    let catalog =
                         chat_control::ordinary_route_catalog_snapshot(self, selected_scope);
+                    result["ordinary_route_catalog"] =
+                        chat_control::ordinary_legacy_route_catalog_snapshot(
+                            self,
+                            selected_scope,
+                            &catalog,
+                        );
+                    result["ordinary_route_catalog_v2"] = catalog;
                 }
                 project_signed_followup_scope(
                     &mut result,

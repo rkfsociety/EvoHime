@@ -21,9 +21,9 @@ use std::{
 
 const MAX_PROJECTS: usize = 64;
 
-// This is an observation of the exact configured default compatible with the
-// existing signed-followup pin, not a catalog of all models. Keep opaque generation identifiers independent of
-// the configured name, credential, account and endpoint.
+// These are observations of configured verified-free candidates, not pricing
+// evidence. Keep public generation identifiers independent of the private
+// route name, credential, account and endpoint.
 struct RouteObservation<T> {
     gateway: std::sync::Weak<T>,
     identity: String,
@@ -58,7 +58,7 @@ fn observed_generation<T>(
 
 fn unavailable_route_catalog() -> Value {
     json!({
-        "scope": "configured_followup_compatible_default_only",
+        "scope": "configured_verified_free_candidates",
         "selection_available": false,
         "state": "unavailable",
         "truncated": false,
@@ -66,10 +66,10 @@ fn unavailable_route_catalog() -> Value {
     })
 }
 
-/// The caller must first verify the signed active ordinary-task grant. This
-/// only reports the exact default already recognized by the existing guarded
-/// followup route contract; no probe, model call, or arbitrary route scan.
-type RouteGenerations = HashMap<String, Option<RouteObservation<ModelGateway>>>;
+/// The caller verifies the signed ordinary-task grant before observing metadata.
+/// Admission still refreshes zero-price proof for the exact selected route.
+type RouteSlots = HashMap<String, Option<RouteObservation<ModelGateway>>>;
+type RouteGenerations = HashMap<String, RouteSlots>;
 fn generation_slot() -> &'static Mutex<RouteGenerations> {
     static GENERATION: OnceLock<Mutex<RouteGenerations>> = OnceLock::new();
     GENERATION.get_or_init(|| Mutex::new(HashMap::new()))
@@ -79,37 +79,103 @@ pub(super) fn ordinary_route_catalog_snapshot(bridge: &IpcBridge, selectable: bo
     let Ok(mut slots) = generation_slot().lock() else {
         return unavailable_route_catalog();
     };
-    let Ok((gateway, _, model, identity)) = bridge.configured_signed_ordinary_gateway() else {
+    let Ok(candidates) = bridge.configured_signed_ordinary_gateways() else {
         slots.remove(&bridge.core_instance_id);
         return unavailable_route_catalog();
     };
-    if model != "qwen/qwen4-35b" {
+    if candidates.is_empty() {
         slots.remove(&bridge.core_instance_id);
         return unavailable_route_catalog();
     }
-    slots.retain(|_, slot| {
-        slot.as_ref()
-            .is_some_and(|entry| entry.gateway.strong_count() > 0)
+    slots.retain(|_, routes| {
+        routes.retain(|_, slot| {
+            slot.as_ref()
+                .is_some_and(|entry| entry.gateway.strong_count() > 0)
+        });
+        !routes.is_empty()
     });
     if slots.len() >= 32 && !slots.contains_key(&bridge.core_instance_id) {
         return unavailable_route_catalog();
     }
-    let slot = slots.entry(bridge.core_instance_id.clone()).or_default();
-    let (route_id, revision) = observed_generation(slot, &gateway, &identity);
+    let slots = slots.entry(bridge.core_instance_id.clone()).or_default();
+    slots.retain(|name, _| candidates.iter().any(|(_, route, _, _)| route == name));
+    let routes: Vec<_> = candidates
+        .into_iter()
+        .map(|(gateway, route, model, identity)| {
+            let (route_id, revision) =
+                observed_generation(slots.entry(route).or_default(), &gateway, &identity);
+            json!({
+                "route_id": route_id,
+                "revision": revision,
+                "provider": "openai_compatible",
+                "profile_id": "rout",
+                "model": model,
+                "availability": "configured",
+                "reasoning_effort_configurable": false
+            })
+        })
+        .collect();
     json!({
-        "scope": "configured_followup_compatible_default_only",
+        "scope": "configured_verified_free_candidates",
         "selection_available": selectable && selected::owner_ready(&bridge.core_instance_id),
         "state": "configured",
         "truncated": false,
-        "routes": [{
-            "route_id": route_id,
-            "revision": revision,
-            "provider": "openai_compatible",
-            "profile_id": "rout",
-            "model": "qwen/qwen4-35b",
-            "availability": "configured",
-            "reasoning_effort_configurable": false
-        }]
+        "routes": routes
+    })
+}
+
+/// Preserve the original single-default Rout/Qwen projection for older pinned
+/// CLI/MCP clients. The additive v2 projection is never substituted for v1.
+pub(super) fn ordinary_legacy_route_catalog_snapshot(
+    bridge: &IpcBridge,
+    selectable: bool,
+    catalog: &Value,
+) -> Value {
+    let unavailable = || {
+        json!({
+            "scope":"configured_followup_compatible_default_only", "selection_available":false,
+            "state":"unavailable", "truncated":false, "routes":[]
+        })
+    };
+    let Ok((gateway, route, model, identity)) = bridge.configured_signed_rout_gateway(false) else {
+        return unavailable();
+    };
+    if model != "qwen/qwen4-35b" {
+        return unavailable();
+    }
+    let Ok(slots) = generation_slot().lock() else {
+        return unavailable();
+    };
+    let Some(entry) = slots
+        .get(&bridge.core_instance_id)
+        .and_then(|routes| routes.get(&route))
+        .and_then(Option::as_ref)
+    else {
+        return unavailable();
+    };
+    if entry.identity != identity
+        || !entry
+            .gateway
+            .upgrade()
+            .is_some_and(|previous| Arc::ptr_eq(&previous, &gateway))
+    {
+        return unavailable();
+    }
+    let handle = entry.handle.to_string();
+    let revision = entry.revision.to_string();
+    let Some(row) = catalog["routes"].as_array().and_then(|rows| {
+        rows.iter().find(|row| {
+            row["route_id"].as_str() == Some(handle.as_str())
+                && row["revision"].as_str() == Some(revision.as_str())
+                && row["model"] == "qwen/qwen4-35b"
+        })
+    }) else {
+        return unavailable();
+    };
+    json!({
+        "scope":"configured_followup_compatible_default_only",
+        "selection_available":selectable && selected::owner_ready(&bridge.core_instance_id),
+        "state":"configured", "truncated":false, "routes":[row]
     })
 }
 
@@ -127,15 +193,22 @@ fn resolve_selection(
     let slot = generation_slot()
         .lock()
         .map_err(|_| "verified_free_route_unavailable")?;
-    let (gateway, route, model, identity) = bridge.configured_signed_ordinary_gateway()?;
-    let entry = slot
+    if !settings.valid() {
+        return Err("verified_free_task_authority_stale");
+    }
+    let (route, entry) = slot
         .get(&bridge.core_instance_id)
-        .and_then(Option::as_ref)
+        .and_then(|routes| {
+            routes.iter().find_map(|(route, entry)| {
+                let entry = entry.as_ref()?;
+                (entry.handle.to_string() == settings.route_id
+                    && entry.revision.to_string() == settings.revision)
+                    .then_some((route, entry))
+            })
+        })
         .ok_or("verified_free_task_authority_stale")?;
-    if !settings.valid()
-        || entry.handle.to_string() != settings.route_id
-        || entry.revision.to_string() != settings.revision
-        || entry.identity != identity
+    let (gateway, route, model, identity) = bridge.configured_signed_ordinary_gateway(route)?;
+    if entry.identity != identity
         || model != settings.model
         || !entry
             .gateway
@@ -160,7 +233,7 @@ fn selected_gateway_status(bridge: &IpcBridge, request: &Request) -> Result<(), 
         return Ok(());
     };
     let (gateway, route, model, identity) = bridge
-        .configured_signed_ordinary_gateway()
+        .configured_signed_ordinary_gateway(&pin.route)
         .map_err(|_| "verified_free_task_authority_stale")?;
     if route != pin.route
         || model != pin.settings.model
@@ -659,7 +732,8 @@ async fn submit_inner(
         return Ok(result);
     }
     if let Some(prepared) = prepared.as_ref() {
-        let (gateway, route, model, identity) = bridge.configured_signed_ordinary_gateway()?;
+        let (gateway, route, model, identity) =
+            bridge.configured_signed_ordinary_gateway(&prepared.pin.route)?;
         if !Arc::ptr_eq(&gateway, &prepared.gateway)
             || route != prepared.pin.route
             || model != prepared.pin.settings.model
@@ -1491,9 +1565,21 @@ mod tests {
         ));
         let identity =
             ModelGateway::verified_free_route_identity_for_config("test-rout", &route).unwrap();
+        let other = ModelRouteConfig::openai_compatible(
+            "dummy-key",
+            "https://api.rout.my/v1",
+            "fixture/other-model",
+        )
+        .with_provider_profile(ProviderProfileId::Rout, None)
+        .with_credential_binding(Some(
+            "credential:00000000-0000-4000-8000-000000000002".into(),
+        ));
         let config = ModelGatewayConfig {
-            default_route: "test-rout".into(),
-            routes: std::collections::HashMap::from([("test-rout".into(), route)]),
+            default_route: "test-other".into(),
+            routes: std::collections::HashMap::from([
+                ("test-rout".into(), route),
+                ("test-other".into(), other),
+            ]),
         };
         let gateway = Arc::new(
             ModelGateway::from_config(&config)
@@ -1512,12 +1598,49 @@ mod tests {
         assert!(owner_request(&bridge, "modern", true, false).await.unwrap()["request"].is_null());
         let catalog = ordinary_route_catalog_snapshot(&bridge, true);
         assert_eq!(catalog["selection_available"], true);
-        let row = &catalog["routes"][0];
+        assert_eq!(catalog["scope"], "configured_verified_free_candidates");
+        let old_catalog = ordinary_legacy_route_catalog_snapshot(&bridge, true, &catalog);
+        assert_eq!(
+            old_catalog["scope"],
+            "configured_followup_compatible_default_only"
+        );
+        assert_eq!(old_catalog["state"], "unavailable");
+        let rows = catalog["routes"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let row = rows
+            .iter()
+            .find(|row| row["model"] == "qwen/qwen4-35b")
+            .unwrap();
+        let other_row = rows
+            .iter()
+            .find(|row| row["model"] == "fixture/other-model")
+            .unwrap();
+        assert_ne!(row["route_id"], other_row["route_id"]);
+        assert!(!catalog.to_string().contains("test-rout"));
+        assert!(!catalog.to_string().contains("dummy-key"));
         let settings: selected::Settings = serde_json::from_value(json!({
             "route_id":row["route_id"],"revision":row["revision"],"provider":"openai_compatible",
             "profile_id":"rout","model":"qwen/qwen4-35b","reasoning_selection":"core_default"
         }))
         .unwrap();
+        let mut wrong_model = settings.clone();
+        wrong_model.model = "fixture/other-model".into();
+        assert!(resolve_selection(&bridge, wrong_model, &crate::sha256_hex(b"goal")).is_err());
+        let other_settings: selected::Settings = serde_json::from_value(json!({
+            "route_id":other_row["route_id"],"revision":other_row["revision"],"provider":"openai_compatible",
+            "profile_id":"rout","model":"fixture/other-model","reasoning_selection":"core_default"
+        })).unwrap();
+        let (other_pin, _) =
+            resolve_selection(&bridge, other_settings, &crate::sha256_hex(b"goal")).unwrap();
+        assert_eq!(other_pin.route, "test-other");
+        // The metadata observation alone cannot authorize an inference: only
+        // test-rout has fresh synthetic zero-price evidence in this fixture.
+        assert!(bridge
+            .configured_signed_ordinary_gateway("test-other")
+            .unwrap()
+            .0
+            .restricted_verified_free_route("test-other", "fixture/other-model")
+            .is_err());
         let binding = settings.binding();
         assert_eq!(binding.provider.as_deref(), Some("openai_compatible"));
         assert_eq!(binding.profile_id.as_deref(), Some("rout"));

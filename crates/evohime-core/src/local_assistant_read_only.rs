@@ -82,7 +82,9 @@ fn selected_binding(binding: Option<&crate::SessionBinding>) -> bool {
             )
         ) && b.provider.as_deref() == Some("openai_compatible")
             && b.profile_id.as_deref() == Some("rout")
-            && b.model.as_deref() == Some("qwen/qwen4-35b")
+            && b.model
+                .as_deref()
+                .is_some_and(crate::local_assistant_selected_seed::valid_selected_model)
             && b.reasoning_effort.is_none()
             && b.pinned_workspace.is_none()
             && b.isolation_mode == crate::IsolationMode::SharedWorkspace
@@ -411,6 +413,11 @@ mod tests {
         ));
         assert!(!binding_allowed(Some(&b)));
         b.model = Some("different-model".into());
+        assert!(!binding_allowed_for_task(task, Some(&b)));
+        b.model = Some("fixture/other-model".into());
+        assert!(binding_allowed_for_task(task, Some(&b)));
+        assert!(requires_pinned_gateway(task));
+        b.model = Some("fixture/model@fastest".into());
         assert!(!binding_allowed_for_task(task, Some(&b)));
         b.model = Some("qwen/qwen4-35b".into());
         b.permission_mode = Some(evohime_permissions::PermissionMode::Allow);

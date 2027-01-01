@@ -142,6 +142,35 @@ fn digest(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// A configured Rout model must have an exact fully qualified pricing ID.
+/// Dynamic aliases cannot identify a signed immutable chat route.
+pub(crate) fn valid_selected_model(model: &str) -> bool {
+    fn part(value: &str) -> bool {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    }
+    if model.len() > 256 {
+        return false;
+    }
+    let base = match model.split_once('@') {
+        Some((base, slug))
+            if part(slug)
+                && !matches!(
+                    slug.to_ascii_lowercase().as_str(),
+                    "cheapest" | "stable" | "fastest"
+                ) =>
+        {
+            base
+        }
+        Some(_) => return false,
+        None => model,
+    };
+    base.split_once('/')
+        .is_some_and(|(maker, name)| part(maker) && part(name))
+}
+
 impl Settings {
     pub(crate) fn valid(&self) -> bool {
         uuid(&self.route_id)
@@ -149,7 +178,7 @@ impl Settings {
             && self.route_id != self.revision
             && self.provider == "openai_compatible"
             && self.profile_id == "rout"
-            && self.model == "qwen/qwen4-35b"
+            && valid_selected_model(&self.model)
             && self.reasoning_selection == "core_default"
     }
 
@@ -472,6 +501,26 @@ mod tests {
         receipt.permission_mode = PermissionSelection::Full;
         receipt.owner_policy_lineage = "not-a-uuid".into();
         assert!(!receipt.valid());
+    }
+
+    #[test]
+    fn selected_model_accepts_exact_ids_but_not_dynamic_routes_or_unbounded_names() {
+        let mut candidate = settings();
+        for model in ["fixture/other-model", "fixture/model@explicit"] {
+            candidate.model = model.into();
+            assert!(candidate.valid());
+        }
+        for model in [
+            "alias",
+            "fixture/model@cheapest",
+            "fixture/model@STABLE",
+            "fixture/model/extra",
+            "fixture/model\n",
+            "fixture/model@a@b",
+        ] {
+            candidate.model = model.into();
+            assert!(!candidate.valid());
+        }
     }
 
     #[test]

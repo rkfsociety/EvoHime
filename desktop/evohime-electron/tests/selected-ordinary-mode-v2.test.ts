@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
-import { parseSelectedOrdinaryModeV2Reservation, selectedOrdinaryModeV2ReceiptMatches, selectedOrdinaryModeV2Session } from '../src/main/selected-ordinary-seed'
+import { parseSelectedOrdinarySettings, parseSelectedOrdinaryModeV2Reservation, selectedOrdinaryModeV2ReceiptMatches, selectedOrdinaryModeV2Session } from '../src/main/selected-ordinary-seed'
 
 const base={route_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',revision:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   provider:'openai_compatible',profile_id:'rout',model:'qwen/qwen4-35b',reasoning_selection:'core_default'} as const
@@ -10,6 +10,12 @@ function reservation(permission_mode?:'read_only'|'ask'|'full') {
 }
 
 describe('selected ordinary permission modes v2',()=>{
+  it('accepts exact configured model identifiers, never aliases or dynamic routes',()=>{
+    expect(parseSelectedOrdinarySettings({...base,model:'fixture/other-model@explicit'})?.model).toBe('fixture/other-model@explicit')
+    for (const model of ['alias','fixture/model@cheapest','fixture/model@FASTEST','fixture/model/extra','fixture/model\n']) {
+      expect(parseSelectedOrdinarySettings({...base,model})).toBeNull()
+    }
+  })
   it('leaves read_only on the legacy parser and binds ask/full as the last signed field',()=>{
     const ask=reservation('ask'),full=reservation('full')
     expect(parseSelectedOrdinaryModeV2Reservation(base,createHash('sha256').update(JSON.stringify(base),'utf8').digest('hex'))).toBeNull()

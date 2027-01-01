@@ -4,13 +4,19 @@ import type { PermissionMode } from '@shared/api'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-/** Current selected seed contract, intentionally limited to the proven compatible route. */
+function validSelectedModel(model: unknown): model is string {
+  return typeof model === 'string' && model.length <= 256 && !/[\r\n]/.test(model)
+    && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$/.test(model)
+    && !['cheapest','stable','fastest'].includes((model.split('@')[1] ?? '').toLowerCase())
+}
+
+/** An exact configured Rout candidate; Core still proves the zero-price route before admission. */
 export interface SelectedOrdinarySettings {
   readonly route_id: string
   readonly revision: string
   readonly provider: 'openai_compatible'
   readonly profile_id: 'rout'
-  readonly model: 'qwen/qwen4-35b'
+  readonly model: string
   readonly reasoning_selection: 'core_default'
 }
 
@@ -54,7 +60,7 @@ export function parseSelectedOrdinarySettings(value: unknown): SelectedOrdinaryS
   const x = value as Record<string, unknown>
   if (Object.keys(x).length !== 6 || typeof x.route_id !== 'string' || x.route_id.length !== 36 || !UUID.test(x.route_id)
     || typeof x.revision !== 'string' || x.revision.length !== 36 || !UUID.test(x.revision) || x.route_id === x.revision
-    || x.provider !== 'openai_compatible' || x.profile_id !== 'rout' || x.model !== 'qwen/qwen4-35b'
+    || x.provider !== 'openai_compatible' || x.profile_id !== 'rout' || !validSelectedModel(x.model)
     || x.reasoning_selection !== 'core_default') return null
   return { route_id:x.route_id, revision:x.revision, provider:x.provider, profile_id:x.profile_id,
     model:x.model, reasoning_selection:x.reasoning_selection }

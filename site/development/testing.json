@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "mcp-windows-1417-catalog-2027-01-01",
+      "date": "2027-01-01",
+      "platform": "Windows",
+      "version": "0.0.1417",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-local-assistant-live-1417-2027-01-01.md",
+      "note": {
+        "ru": "Прежняя подписанная привязка восстановлена без нового согласия; метаданные проектов и Улья доступны. Каталог выбора модели недоступен; inference не запускался.",
+        "en": "Existing signed pairing recovered without another consent; project and Hive metadata were available. Model selection catalog was unavailable; no inference was run."
+      }
+    },
+    {
       "id": "windows-codex-model-1412-2026-12-31",
       "date": "2026-12-31",
       "platform": "Windows",
@@ -5065,10 +5083,10 @@
         "en": "API chat lacks explicit bound route"
       },
       "note": {
-        "ru": "Core 1012: literouter подтверждён при ожидаемом RouteMi/Qwen; нужен контракт выбора и проверка фактической модели. Комплект 1389: явный выбор отклонён до допуска задачи.",
-        "en": "Core 1012: LiteRouter confirmed while RouteMi/Qwen expected; explicit binding and actual model verification required. Release 1389: explicit choice rejected before admission."
+        "ru": "Core 1012/комплект 1389: ожидаемый явный маршрут не подтверждён. Комплект 1417: привязка активна, но каталог недоступен. Расширение Rout-каталога в исходниках требует CI и живой приёмки.",
+        "en": "Core 1012/release 1389: expected explicit route was not confirmed. Release 1417: pairing active, catalog unavailable. Rout catalog source changes require CI and installed acceptance."
       },
-      "source": "docs/audit-local-assistant-live-1389-2026-12-30.md",
+      "source": "docs/audit-local-assistant-live-1417-2027-01-01.md",
       "history": [
         {
           "date": "2026-12-29",
@@ -5076,6 +5094,10 @@
         },
         {
           "date": "2026-12-30",
+          "status": "open"
+        },
+        {
+          "date": "2027-01-01",
           "status": "open"
         }
       ]

@@ -804,6 +804,35 @@ struct SelectedTaskSettings {
     permission_mode: SelectedPermissionMode,
 }
 
+// Only exact Rout pricing IDs are transportable. This checks syntax, not
+// pricing; Core must bind the catalog row and verify zero price at admission.
+fn valid_selected_model(model: &str) -> bool {
+    fn part(value: &str) -> bool {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    }
+    if model.len() > 256 {
+        return false;
+    }
+    let base = match model.split_once('@') {
+        Some((base, slug))
+            if part(slug)
+                && !matches!(
+                    slug.to_ascii_lowercase().as_str(),
+                    "cheapest" | "stable" | "fastest"
+                ) =>
+        {
+            base
+        }
+        Some(_) => return false,
+        None => model,
+    };
+    base.split_once('/')
+        .is_some_and(|(maker, name)| part(maker) && part(name))
+}
+
 impl SelectedTaskSettings {
     fn parse(value: &Value) -> Result<Self, String> {
         let settings: Self = serde_json::from_value(value.clone())
@@ -813,7 +842,7 @@ impl SelectedTaskSettings {
             || settings.route_id == settings.revision
             || settings.provider != "openai_compatible"
             || settings.profile_id != "rout"
-            || settings.model != "qwen/qwen4-35b"
+            || !valid_selected_model(&settings.model)
             || settings.reasoning_selection != "core_default"
         {
             return Err("invalid_local_bridge_task_settings".into());
@@ -2035,25 +2064,38 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
     if value.get("ordinary_task_selected_scope_allowed").is_some() {
         result["ordinary_task_selected_scope_allowed"] = json!(selected_scope);
     }
-    if let Some(catalog) = value.get("ordinary_route_catalog") {
+    for (field, legacy) in [
+        ("ordinary_route_catalog", true),
+        ("ordinary_route_catalog_v2", false),
+    ] {
+        let Some(catalog) = value.get(field) else {
+            continue;
+        };
         if result["ordinary_task_scope_allowed"] != true {
             return Err(invalid.into());
         }
         let routes = catalog["routes"].as_array().ok_or(invalid)?;
         let state = catalog["state"].as_str().ok_or(invalid)?;
         let selection_available = catalog["selection_available"].as_bool().ok_or(invalid)?;
-        if catalog["scope"] != "configured_followup_compatible_default_only"
+        let scope = catalog["scope"].as_str().ok_or(invalid)?;
+        let expected_scope = if legacy {
+            "configured_followup_compatible_default_only"
+        } else {
+            "configured_verified_free_candidates"
+        };
+        if scope != expected_scope
             || (selection_available && (!selected_scope || state != "configured"))
             || catalog["truncated"] != false
-            || !matches!(
-                (state, routes.len()),
-                ("unavailable", 0) | ("configured", 1)
-            )
+            || !((state == "unavailable" && routes.is_empty())
+                || (state == "configured"
+                    && !routes.is_empty()
+                    && routes.len() <= if legacy { 1 } else { 32 }))
         {
             return Err(invalid.into());
         }
         let mut safe_routes = Vec::new();
-        if let Some(route) = routes.first() {
+        let mut unique = std::collections::HashSet::new();
+        for route in routes {
             let route_id = route["route_id"]
                 .as_str()
                 .filter(|id| valid_uuid(id))
@@ -2062,9 +2104,14 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
                 .as_str()
                 .filter(|id| valid_uuid(id) && *id != route_id)
                 .ok_or(invalid)?;
-            if route["provider"] != "openai_compatible"
+            let model = route["model"]
+                .as_str()
+                .filter(|id| valid_selected_model(id))
+                .ok_or(invalid)?;
+            if !unique.insert(route_id)
+                || route["provider"] != "openai_compatible"
                 || route["profile_id"] != "rout"
-                || route["model"] != "qwen/qwen4-35b"
+                || (legacy && model != "qwen/qwen4-35b")
                 || route["availability"] != "configured"
                 || route["reasoning_effort_configurable"] != false
             {
@@ -2073,12 +2120,12 @@ fn safe_ordinary_inventory(value: &Value) -> Result<Value, String> {
             safe_routes.push(json!({
                 "route_id": route_id, "revision": revision,
                 "provider": "openai_compatible", "profile_id": "rout",
-                "model": "qwen/qwen4-35b", "availability": "configured",
+                "model": model, "availability": "configured",
                 "reasoning_effort_configurable": false
             }));
         }
-        result["ordinary_route_catalog"] = json!({
-            "scope": "configured_followup_compatible_default_only",
+        result[field] = json!({
+            "scope": scope,
             "selection_available": selection_available,
             "state": state, "truncated": false, "routes": safe_routes
         });
@@ -3205,8 +3252,10 @@ where
             if result.get("ordinary_task_selected_scope_allowed").is_some() {
                 result["ordinary_task_selected_scope_allowed"] = json!(false);
             }
-            if let Some(catalog) = result.get_mut("ordinary_route_catalog") {
-                catalog["selection_available"] = json!(false);
+            for field in ["ordinary_route_catalog", "ordinary_route_catalog_v2"] {
+                if let Some(catalog) = result.get_mut(field) {
+                    catalog["selection_available"] = json!(false);
+                }
             }
         }
         Ok(result)
@@ -4033,6 +4082,40 @@ mod projection_tests {
             true
         );
         inventory["ordinary_route_catalog"]["selection_available"] = json!(false);
+        let first = inventory["ordinary_route_catalog"]["routes"][0].clone();
+        let mut second = first.clone();
+        second["route_id"] = json!("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+        second["revision"] = json!("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        second["model"] = json!("fixture/other-model@explicit");
+        inventory["ordinary_route_catalog"]["routes"] = json!([first.clone(), second.clone()]);
+        assert!(safe_ordinary_inventory(&inventory).is_err()); // old scope rejects multiple routes
+        let mut v2 = inventory["ordinary_route_catalog"].clone();
+        v2["scope"] = json!("configured_verified_free_candidates");
+        inventory["ordinary_route_catalog"]["routes"] = json!([first.clone()]);
+        inventory["ordinary_route_catalog_v2"] = v2;
+        let multi = safe_ordinary_inventory(&inventory).unwrap();
+        assert_eq!(
+            multi["ordinary_route_catalog"]["routes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            multi["ordinary_route_catalog_v2"]["routes"][1]["model"],
+            second["model"]
+        );
+        assert!(!multi.to_string().contains("private fixture"));
+        inventory["ordinary_route_catalog_v2"]["routes"][1]["route_id"] = first["route_id"].clone();
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory["ordinary_route_catalog_v2"]["routes"] = json!([first, second]);
+        inventory["ordinary_route_catalog_v2"]["routes"][1]["model"] =
+            json!("fixture/model@fastest");
+        assert!(safe_ordinary_inventory(&inventory).is_err());
+        inventory
+            .as_object_mut()
+            .unwrap()
+            .remove("ordinary_route_catalog_v2");
         inventory["ordinary_route_catalog"]["routes"][0]["model"] = json!("secret-token");
         assert!(safe_ordinary_inventory(&inventory).is_err());
         inventory["ordinary_route_catalog"]["state"] = json!("unavailable");
@@ -4095,6 +4178,16 @@ mod projection_tests {
         receipt.as_object_mut().unwrap().remove("settings_digest");
         assert!(safe_control_task(&receipt, &project_id, operation).is_err());
         settings["model"] = json!("paid-model");
+        assert!(SelectedTaskSettings::parse(&settings).is_err());
+        settings["model"] = json!("fixture/other-model");
+        assert_ne!(
+            SelectedTaskSettings::parse(&settings)
+                .unwrap()
+                .digest()
+                .unwrap(),
+            chosen.digest().unwrap()
+        );
+        settings["model"] = json!("fixture/model@cheapest");
         assert!(SelectedTaskSettings::parse(&settings).is_err());
         settings["model"] = json!("qwen/qwen4-35b");
         settings["permission_mode"] = json!("full");
