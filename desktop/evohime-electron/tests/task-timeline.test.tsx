@@ -299,7 +299,9 @@ describe('task timeline', () => {
       const option = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
       await waitFor(() => expect(option.textContent).toContain(reason))
       expect((option as HTMLOptionElement).disabled).toBe(true)
-      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask' || call.command === 'core.setPermissionMode')).toBe(false)
+      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask')).toBe(false)
+      // PermissionModePicker restores the existing workspace mode on mount; it must not elevate it.
+      expect(calls.filter(call => call.command === 'core.setPermissionMode').every(call => (call.payload as { mode: string }).mode === mode)).toBe(true)
     })
 
     it('creates the ordinary project-free conversation as part of the first Antigravity send', async () => {
