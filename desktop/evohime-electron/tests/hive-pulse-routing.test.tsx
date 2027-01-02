@@ -700,7 +700,15 @@ describe('Плавное движение в Солнечной системе',
       stage: 'pipeline', paused: false, primaryProjectConfigured: true, projectCount: 1,
       agentCount: 16, remodelSeed: 0
     })
-    const home = buildPulseLayout(world, false, true, true, 1.8, true).primary
+    // Compact systems may fit on one ring; use a genuinely dense system here.
+    const city = world.cities[0]!
+    const modules = Array.from({ length: 12 }, (_, index) => ({
+      ...city.modules[0]!, id: `dense-module-${index}`, relativePath: `dense-sector-${index}`,
+      sectorId: `dense-sector-${index}`, sectorLabel: `Sector ${index + 1}`
+    }))
+    const home = buildPulseLayout({ ...world, activeDispatches: [],
+      cities: [{ ...city, sectors: [], modules }] }, false, true, true, 1.8, true).primary
+    expect(home.clusters).toHaveLength(12)
     const sx = home.orbitStretch!.x, sy = home.orbitStretch!.y
     const radius = (node: { x: number; y: number }) => Math.hypot(node.x / sx, node.y / sy)
     expect(new Set(home.clusters.map(node => Math.round(radius(node)))).size).toBeGreaterThan(1)
