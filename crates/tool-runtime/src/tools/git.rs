@@ -220,10 +220,9 @@ async fn with_diff_check(
         Err(error) => {
             let diagnostic: String = error.to_string().chars().take(4096).collect();
             result.structured["diff_check"] = json!({"schema_version": 1, "passed": false});
-            result.output.insert_str(
-                0,
-                &format!("git diff --check: failed: {diagnostic}\n"),
-            );
+            result
+                .output
+                .insert_str(0, &format!("git diff --check: failed: {diagnostic}\n"));
         }
     }
     result
@@ -1866,7 +1865,8 @@ mod tests {
         let result = diff(&ctx, json!({"path": "notes.txt"}))
             .await
             .expect("patch remains available");
-        assert!(result.output.contains("+world "));
+        let patch = result.structured["stdout"].as_str().expect("patch stdout");
+        assert!(patch.contains("+world"));
         assert!(result.output.contains("git diff --check: failed"));
         assert_eq!(result.structured["diff_check"]["passed"], json!(false));
     }
