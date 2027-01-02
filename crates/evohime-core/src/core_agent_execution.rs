@@ -10003,6 +10003,7 @@ impl ToolAgent {
                             | "cargo_clippy"
                             | "cargo_build"
                             | "cargo_fmt"
+                            | "git_diff"
                     ) {
                     crate::agent_git_change_sets::verification_revision(&context.workspace_root)
                         .await

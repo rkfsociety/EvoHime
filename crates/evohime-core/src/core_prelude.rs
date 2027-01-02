@@ -1472,15 +1472,15 @@ impl DeliveryRequirements {
             self.mutation = false;
             dropped.push("mutation");
         }
+        let verification_available = available(DELIVERY_VERIFICATION_TOOL)
+            || (!self.verification_command && available("git_diff"));
         // A commit is only allowed after verification, so it needs both tools.
-        if self.commit
-            && (!available(DELIVERY_COMMIT_TOOL) || !available(DELIVERY_VERIFICATION_TOOL))
-        {
+        if self.commit && (!available(DELIVERY_COMMIT_TOOL) || !verification_available) {
             self.commit = false;
             self.diff_check = false;
             dropped.push("commit");
         }
-        if self.verification && !available(DELIVERY_VERIFICATION_TOOL) {
+        if self.verification && !verification_available {
             self.verification = false;
             self.diff_check = false;
             dropped.push("verification");
@@ -1505,6 +1505,9 @@ pub(crate) fn delivery_required_tool_ids(requirements: DeliveryRequirements) -> 
     }
     if requirements.verification || requirements.commit {
         ids.push(DELIVERY_VERIFICATION_TOOL);
+        if !requirements.verification_command || requirements.diff_check {
+            ids.push("git_diff");
+        }
     }
     if requirements.commit {
         ids.push(DELIVERY_COMMIT_TOOL);
@@ -1889,7 +1892,7 @@ pub(crate) fn classify_shell_verification(
 
 /// Classifies verification outcomes across both `bash` and structured
 /// verification tools (`run_script`, `cargo_test`, `cargo_check`,
-/// `cargo_clippy`, `cargo_build`, `cargo_fmt`).
+/// `cargo_clippy`, `cargo_build`, `cargo_fmt`, `git_diff`).
 pub(crate) fn classify_tool_verification(
     tool_name: &str,
     arguments: &str,
@@ -1897,6 +1900,17 @@ pub(crate) fn classify_tool_verification(
 ) -> (Option<bool>, Option<bool>) {
     match tool_name {
         TOOL_BASH => classify_shell_verification(arguments, outcome),
+        "git_diff" => {
+            let evidence = &outcome.structured["diff_check"];
+            if evidence["schema_version"].as_u64() != Some(1) {
+                return (None, None);
+            }
+            let passed = evidence["passed"].as_bool().map(|passed| {
+                passed && outcome.ok && outcome.structured["status_code"].as_i64() == Some(0)
+            });
+            // Static patch verification never substitutes for a requested build or test.
+            (None, passed)
+        }
         "run_script" => {
             let input = serde_json::from_str::<serde_json::Value>(arguments)
                 .unwrap_or(serde_json::Value::Null);

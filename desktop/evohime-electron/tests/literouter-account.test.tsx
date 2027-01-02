@@ -181,6 +181,7 @@ describe('LiteRouter account', () => {
     }))
     const props = { connection: 'connected' as const, events: [scoped], summary, model: 'deepseek:free', running: false }
     const view = render(<LiteRouterChatQuota {...props} />)
+    expect(screen.getByText('Лимиты LiteRouter')).toBeTruthy()
     expect(screen.getByText('188 / 200')).toBeTruthy()
     expect(screen.getByText('560 / 600')).toBeTruthy()
     expect(screen.getByText('3 / 10')).toBeTruthy()
@@ -230,6 +231,18 @@ describe('LiteRouter account', () => {
     await waitFor(() => expect(calls).toContainEqual({ command: 'core.listModelCatalog', payload: { mode: 'literouter_account_refresh' } }))
   })
 
+  it('keeps only the daily credit label for fresh premium data', () => {
+    installApi()
+    const scoped = event(JSON.stringify({
+      requested_route: '', route: 'default', credential_binding: 'credential:second', keys: ['default', 'literouter-key-first'],
+      snapshot: { fetched_at_ms: Date.now(), stale: false, balance: { daily: { limit: 5000, remaining: 4895 } } }
+    }))
+    render(<LiteRouterChatQuota connection="connected" events={[scoped]} summary={summary} model="gpt-6-luna-stable:payg" running />)
+    expect(screen.getByRole('region', { name: 'Лимиты LiteRouter' })).toBeTruthy()
+    expect(screen.queryByText('Лимиты LiteRouter')).toBeNull()
+    expect(screen.getByText('Дневные кредиты')).toBeTruthy()
+  })
+
   it('marks a newly fetched but provider-stale balance as stale', () => {
     installApi()
     const scoped = event(JSON.stringify({
@@ -238,6 +251,7 @@ describe('LiteRouter account', () => {
     }))
     render(<LiteRouterChatQuota connection="connected" events={[scoped]} summary={summary} model="gpt-6-luna-stable:payg" running />)
     expect(screen.getByText('Нет свежих данных')).toBeTruthy()
+    expect(screen.getByText('Лимиты LiteRouter')).toBeTruthy()
   })
 
   it('labels old snapshots stale and leaves incompatible counters unknown', async () => {

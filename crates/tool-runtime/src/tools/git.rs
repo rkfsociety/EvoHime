@@ -20,7 +20,7 @@ pub const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DIFF_NAME: &str = "git_diff";
 /// User-facing description of the repository diff tool.
 pub const DIFF_DESCRIPTION: &str =
-    "Show the working-tree patch. Set staged=true for the index; use git_show for a commit.";
+    "Show the working-tree patch and check it for whitespace errors. Set staged=true for the index; use git_show for a commit.";
 /// Permission required to inspect repository diffs.
 pub const DIFF_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a repository diff read.
@@ -183,7 +183,50 @@ pub async fn diff(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
         args.push("--");
         args.push(path);
     }
-    run_git(ctx, &args).await
+    let result = run_git(ctx, &args).await?;
+    Ok(with_diff_check(ctx, &args, false, result).await)
+}
+
+async fn with_diff_check(
+    ctx: &ToolContext,
+    args: &[&str],
+    restricted: bool,
+    mut result: ToolResult,
+) -> ToolResult {
+    let mut check_args = args.to_vec();
+    // The adapter adds this option before any user-supplied path.
+    let Some(index) = check_args.iter().position(|arg| *arg == "--unified=3") else {
+        return result;
+    };
+    check_args[index] = "--check";
+    let check = if restricted {
+        run_git_with_command(ctx, &check_args, local_assistant_git_command(ctx)).await
+    } else {
+        run_git(ctx, &check_args).await
+    };
+    match check {
+        Ok(check) => {
+            let passed = check.structured.get("status_code").and_then(Value::as_i64) == Some(0);
+            result.structured["diff_check"] = json!({"schema_version": 1, "passed": passed});
+            result.output.insert_str(
+                0,
+                if passed {
+                    "git diff --check: passed\n"
+                } else {
+                    "git diff --check: failed\n"
+                },
+            );
+        }
+        Err(error) => {
+            let diagnostic: String = error.to_string().chars().take(4096).collect();
+            result.structured["diff_check"] = json!({"schema_version": 1, "passed": false});
+            result.output.insert_str(
+                0,
+                &format!("git diff --check: failed: {diagnostic}\n"),
+            );
+        }
+    }
+    result
 }
 
 /// Appends the EvoHime GitHub co-author trailer to a commit message unless already present.
@@ -1477,7 +1520,12 @@ pub(crate) async fn local_assistant_read_only(
         }
         _ => return Err(ToolError::PermissionDenied(Permission::GitWrite)),
     }
-    run_git_with_command(ctx, &args, local_assistant_git_command(ctx)).await
+    let result = run_git_with_command(ctx, &args, local_assistant_git_command(ctx)).await?;
+    if name == DIFF_NAME {
+        Ok(with_diff_check(ctx, &args, true, result).await)
+    } else {
+        Ok(result)
+    }
 }
 
 async fn run_git(ctx: &ToolContext, args: &[&str]) -> Result<ToolResult, ToolError> {
@@ -1806,6 +1854,21 @@ mod tests {
         .expect("diff succeeds");
 
         assert!(result.output.contains("world"));
+        assert_eq!(result.structured["diff_check"]["passed"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn diff_reports_real_whitespace_check_failure_without_losing_patch() {
+        let (_dir, ctx, _) = init_repo();
+        std_fs::write(ctx.workspace_root.join("notes.txt"), "hello\n").expect("write");
+        run(ctx.workspace_root.as_path(), &["git", "add", "notes.txt"]);
+        std_fs::write(ctx.workspace_root.join("notes.txt"), "hello\nworld \n").expect("write");
+        let result = diff(&ctx, json!({"path": "notes.txt"}))
+            .await
+            .expect("patch remains available");
+        assert!(result.output.contains("+world "));
+        assert!(result.output.contains("git diff --check: failed"));
+        assert_eq!(result.structured["diff_check"]["passed"], json!(false));
     }
 
     #[tokio::test]
@@ -1819,6 +1882,7 @@ mod tests {
             .expect("staged diff");
         assert!(result.output.contains("+staged text"));
         assert!(!result.output.contains("worktree text"));
+        assert_eq!(result.structured["diff_check"]["passed"], json!(true));
     }
 
     #[tokio::test]

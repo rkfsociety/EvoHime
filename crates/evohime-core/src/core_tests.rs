@@ -1252,6 +1252,41 @@ mod tests {
     }
 
     #[test]
+    fn typed_git_diff_check_verifies_patch_without_claiming_tests() {
+        let requirements = super::DeliveryRequirements::from_prompt(
+            "Убери подпись, проверь diff, создай локальный commit.",
+        );
+        assert!(requirements.verification);
+        assert!(!requirements.verification_command);
+        assert!(super::delivery_required_tool_ids(requirements).contains(&"git_diff"));
+
+        for (structured, expected) in [
+            (serde_json::json!({"status_code": 0}), None),
+            (
+                serde_json::json!({"status_code": 0, "diff_check": {"schema_version": 1, "passed": true}}),
+                Some(true),
+            ),
+            (
+                serde_json::json!({"status_code": 0, "diff_check": {"schema_version": 1, "passed": false}}),
+                Some(false),
+            ),
+            (
+                serde_json::json!({"status_code": 1, "diff_check": {"schema_version": 1, "passed": true}}),
+                Some(false),
+            ),
+        ] {
+            let outcome = super::recovery::ToolOutcome::success(evohime_tool_runtime::ToolResult {
+                output: String::new(),
+                structured,
+            });
+            assert_eq!(
+                super::classify_tool_verification("git_diff", "{}", &outcome),
+                (None, expected)
+            );
+        }
+    }
+
+    #[test]
     fn workspace_rag_query_uses_hive_task_body_and_stays_bounded() {
         let prompt = [
             "[Hive Role: implementer]",

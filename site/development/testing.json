@@ -2,6 +2,81 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ordinary-windows-1420-greeting-2027-01-02",
+      "date": "2027-01-02",
+      "platform": "Windows",
+      "version": "0.0.1420",
+      "model": "GPT-6.3 Astra PAYG",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "inputTokens": 6126,
+        "outputTokens": 11,
+        "totalTokens": 6137,
+        "cachedTokens": 0,
+        "modelRequests": 1,
+        "toolCalls": 0
+      },
+      "source": "docs/runbook/eva-token-benchmark.md",
+      "note": {
+        "ru": "Реальное приветствие в рабочем проекте. Ответ без инструментов; 16,41 дневного кредита по дашборду. Условия не являются контролируемым A/B.",
+        "en": "Live greeting in a workspace. No tools; dashboard showed 16.41 daily credits. Not a controlled A/B."
+      }
+    },
+    {
+      "id": "ordinary-windows-1420-pull-2027-01-02",
+      "date": "2027-01-02",
+      "platform": "Windows",
+      "version": "0.0.1420",
+      "model": "GPT-6.3 Astra PAYG",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "inputTokens": 33653,
+        "outputTokens": 129,
+        "totalTokens": 33782,
+        "cachedTokens": 23729,
+        "modelRequests": 4
+      },
+      "source": "docs/runbook/eva-token-benchmark.md",
+      "note": {
+        "ru": "Реальный Git pull, 31,21 дневного кредита по дашборду; UI показал три действия, точный счётчик вызовов инструментов неизвестен.",
+        "en": "Live Git pull, 31.21 daily credits on the dashboard; UI showed three actions, exact tool-call count unknown."
+      }
+    },
+    {
+      "id": "ordinary-windows-1420-static-diff-2027-01-02",
+      "date": "2027-01-02",
+      "platform": "Windows",
+      "version": "0.0.1420",
+      "model": "GPT-6.3 Astra PAYG",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "inputTokens": 190708,
+        "outputTokens": 1234,
+        "totalTokens": 191942,
+        "cachedTokens": 38301,
+        "durationSeconds": 248.457,
+        "modelRequests": 16,
+        "toolCalls": 21
+      },
+      "source": "docs/runbook/eva-token-benchmark.md",
+      "note": {
+        "ru": "Изменена одна строка, локальный commit и diff подтверждены. Core ошибочно требовал дальнейшую проверку при запрете сборки и тестов. Повтор после исправления не выполнен.",
+        "en": "One line changed, local commit and diff confirmed. Core incorrectly demanded further verification when builds and tests were prohibited. Replay after fix remains pending."
+      }
+    },
+    {
       "id": "ordinary-windows-1420-final-report-2027-01-01",
       "date": "2027-01-01",
       "platform": "Windows",
@@ -5070,6 +5145,26 @@
     }
   ],
   "issues": [
+    {
+      "id": "core-typed-git-diff-static-delivery-2027-01-02",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Статический diff не закрывает требование проверки",
+        "en": "Static diff does not satisfy verification requirement"
+      },
+      "note": {
+        "ru": "В 1420 обычный чат выполнил правку и локальный commit, но завершился partial. Core не учитывает типизированный git_diff как проверку; требуется фактический git diff --check без подмены тестов, затем контролируемый повтор.",
+        "en": "In 1420 an ordinary chat completed the edit and local commit but ended partial. Core does not recognize typed git_diff as verification; execute real git diff --check without substituting tests, then replay."
+      },
+      "source": "docs/runbook/eva-token-benchmark.md",
+      "history": [
+        {
+          "date": "2027-01-02",
+          "status": "open"
+        }
+      ]
+    },
     {
       "id": "hive-external-autonomy-ui-stale-2026-12-31",
       "area": "ui",
