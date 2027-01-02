@@ -389,7 +389,7 @@ export function LiteRouterChatQuota({ connection, events, summary, model, runnin
   }
   const hasData = Object.keys(balance).length > 0
   return <section className="composer__literouter-quotas" aria-label={translate('Лимиты LiteRouter')}>
-    <span className="composer__quota-title">{translate('Лимиты LiteRouter')}</span>
+    {(rows[0]?.label !== 'Дневные кредиты' || !hasData || !fresh) && <span className="composer__quota-title">{translate('Лимиты LiteRouter')}</span>}
     {hasData && !fresh ? <span className="composer__quota-stale">{translate('Нет свежих данных')}</span>
       : !hasData || rows.length === 0 ? <span>{translate('Нет данных')}</span> : rows.map(({label,raw}) => {
       const quota = chatQuotaWindow(raw)
