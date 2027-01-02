@@ -276,7 +276,9 @@ jobs:
     name: Rust — тесты и security-гейты
     needs: [changes, documentation]
     runs-on: windows-latest
-    timeout-minutes: 60
+    # Cold Windows builds and release-evidence checks exceeded the old 60-minute job budget.
+    # Keep each bounded package test and every acceptance gate; allow headroom for packaging.
+    timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: 2
     steps:
@@ -480,12 +482,12 @@ jobs:
           if-no-files-found: error
 
   build-native:
-    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (!cancelled() && github.event_name == 'workflow_dispatch' && !contains(needs.*.result, 'failure') && needs.changes.outputs.native == 'true') }}
+    if: ${{ (inputs.source_sha == '' || inputs.source_sha == github.sha) && (always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.changes.result == 'success' && needs.changes.outputs.native == 'true' && (needs.documentation.result == 'success' || needs.documentation.result == 'skipped') && needs.rust-heavy.result == 'success' && needs.electron-heavy.result == 'success') }}
     name: Сборка — native package и smoke
-    # electron-heavy должен успешно собрать проверенный package.
+    # Both artifact producers must succeed, including all acceptance gates.
     needs: [changes, documentation, rust-heavy, electron-heavy]
-    # Пропущенная зависимость не должна пропускать этот job, а упавшая — должна
-    # его остановить: needs.* даёт skipped, поэтому условие пишется явно.
+    # Only optional documentation may be skipped; failed/cancelled producers
+    # must never trigger artifact downloads or packaging.
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:

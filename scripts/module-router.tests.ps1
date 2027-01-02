@@ -184,6 +184,13 @@ if ($moduleRelease -notmatch "'crates/evohime-cli-protocol'") { throw 'CLI modul
 if ($moduleRelease -match 'crates/evohime-model-gateway|crates/evohime-permissions') { throw 'Core module release routing contains stale crate paths.' }
 $nativeWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\windows.yml') -Raw
 if ($nativeWorkflow -notmatch 'actions/download-artifact@v8' -or $nativeWorkflow -notmatch 'build-windows-native\.ps1 -SkipBuild') { throw 'Native workflow still rebuilds instead of consuming checked artifacts.' }
+$nativeRust = [regex]::Match($nativeWorkflow, '(?ms)^  rust-heavy:\r?\n(.*?)(?=^  [a-z][a-z-]*:)').Groups[1].Value
+if ($nativeRust -notmatch '(?m)^    timeout-minutes: 90\s*$') { throw 'Native Rust acceptance requires the bounded 90-minute budget for cold builds and release evidence.' }
+$nativePackage = [regex]::Match($nativeWorkflow, '(?m)^  build-native:\r?\n    if: (.+)$').Groups[1].Value
+foreach ($condition in @("needs.changes.result == 'success'", "needs.rust-heavy.result == 'success'", "needs.electron-heavy.result == 'success'")) {
+    if (-not $nativePackage.Contains($condition)) { throw "Native package must require successful artifact producer: $condition" }
+}
+if ($nativePackage -match 'contains\(needs\.\*\.result') { throw 'Native packaging must not accept cancelled or skipped artifact producers.' }
 $installer = Get-Content -LiteralPath (Join-Path $root '.github\workflows\installer.yml') -Raw
 if ($installer -match '(?m)^\s{2}push:') { throw 'web installer workflow still has a direct push trigger.' }
 foreach ($separate in @('android.yml','pages.yml')) {
