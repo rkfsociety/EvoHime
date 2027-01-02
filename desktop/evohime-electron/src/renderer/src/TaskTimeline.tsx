@@ -956,12 +956,14 @@ export function TaskTimeline({
     && chatId !== PERSONAL_CHAT_ID && chatId !== HIVE_SYSTEM_CHAT_ID && !chat.archived
     && !chat.automationScheduleId && !chat.automationRunId && chat.session?.isolationMode !== 'isolated_worktree'
   const privateNativeChatStart = workspace === null && chatId === null
+  const projectNativeChatStart = workspace !== null && chatId === null
   const queueStatuses = useMemo(() => assistantTaskLocked ? signedTurn.queue : queueScope || privateNativeChatScope
     ? ordinaryQueueStatuses(projectedConversationEvents, queueReceipts) : new Map<string, QueueStatus>(),
   [assistantTaskLocked, signedTurn.queue, queueScope, privateNativeChatScope, projectedConversationEvents, queueReceipts])
   const eligibleQueueChat = queueCapability && connection === 'connected'
-    && (queueScope || nativePilotSelected && nativePrivateContextCapability
-      && (privateNativeChatScope || privateNativeChatStart) && activeWorkspacePermission === 'full')
+    && (queueScope || nativePilotSelected && activeWorkspacePermission === 'full'
+      && (projectNativeChatStart && nativeCapability && chatIsolationMode === 'shared_workspace'
+        || nativePrivateContextCapability && (privateNativeChatScope || privateNativeChatStart)))
 
   const taskEventScope = JSON.stringify([
     chatId,
@@ -1164,7 +1166,7 @@ export function TaskTimeline({
       : activeWorkspacePermission !== 'full' ? 'Для Antigravity в безпроектном чате нужен выбранный режим доступа «Полный».'
         : busy || queueBusy || running || hasPendingQueue ? 'Дождись свободной очереди перед выбором исполнителя.'
           : undefined
-    : !queueScope ? chatId === null || chat === null
+    : !queueScope && !projectNativeChatStart ? chatId === null || chat === null
       ? 'Откройте или создайте обычный чат перед выбором Antigravity.'
       : 'Откройте обычный чат, сохранённый в выбранном зарегистрированном проекте.'
       : !queueCapability || !nativeCapability ? 'Core не подтвердил native owner v2 и очередь обычного чата.'
@@ -1646,6 +1648,9 @@ export function TaskTimeline({
       { clientMessageId, taskId: nextTaskId, content: text, status: 'sending' }
     ))
 
+    // Preserve the native intent even if admission is rejected or unconfirmed.
+    // A retry must never send this turn through the ordinary provider.
+    if (nativePilotSelected) nativeAttempts.current.add(nextTaskId)
     const outcome = await api.invoke('core.startTask', {
       taskId: nextTaskId,
       prompt: text,
@@ -1724,11 +1729,11 @@ export function TaskTimeline({
     const originScope = JSON.stringify([workspace, chatId])
     const rawPrompt = prompt.trim()
     const parsedGoal = parseGoalSlashCommand(rawPrompt)
-    if(nativePilotSelected&&(!nativeCapability||!eligibleQueueChat||running||hasPendingQueue||queueBusy||busy||goalMode||parsedGoal.isGoalCommand||attachments.length>0||webSearchEnabled||!rawPrompt||rawPrompt.length>4096||new TextEncoder().encode(rawPrompt).byteLength>8192)){
+    if(nativePilotSelected&&(!nativeCapability||!eligibleQueueChat||nativeUnavailableReason!==undefined||running||hasPendingQueue||queueBusy||busy||goalMode||parsedGoal.isGoalCommand||attachments.length>0||webSearchEnabled||!rawPrompt||rawPrompt.length>4096||new TextEncoder().encode(rawPrompt).byteLength>8192)){
       setCommandError(locale==='en'?'Native pilot requires an idle ordinary chat and one plain prompt. Nothing was sent.':'Для нативного запуска нужен свободный обычный чат и один текстовый запрос. Ничего не отправлено.')
       return
     }
-    if (nativePilotSelected && workspace === null && chatId === null) {
+    if (nativePilotSelected && chatId === null) {
       const submitted = await launchTask(rawPrompt)
       if (submitted) {
         const savedDraft = drafts.current.get(originScope)
@@ -1803,7 +1808,7 @@ export function TaskTimeline({
     setAttachments([])
     setWebSearchEnabled(false)
     if (goalMode) setGoalMode(false)
-  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace, queueMode, eligibleQueueChat, submitQueuedTurn, running, hasPendingQueue, queueBusy, busy, nativePilotSelected, nativeCapability, locale])
+  }, [api, assistantTaskLocked, attachments, chatId, goalMode, launchTask, onChatOpened, prompt, webSearchEnabled, workspace, queueMode, eligibleQueueChat, submitQueuedTurn, running, hasPendingQueue, queueBusy, busy, nativePilotSelected, nativeCapability, nativeUnavailableReason, locale])
 
   const selectFiles = useCallback((files: readonly File[]) => {
     if (assistantTaskLocked || queueMode || files.length === 0) return
@@ -2301,7 +2306,7 @@ export function TaskTimeline({
             </div>
             {!connected ? <p className="shell__reason">{translate("Core недоступен: запуск и управление задачей приостановлены.")}</p> : null}
             </div>
-            {!assistantTaskLocked && providerMode === 'literouter' ? <LiteRouterChatQuota connection={connection}
+            {!assistantTaskLocked && !nativePilotSelected && providerMode === 'literouter' ? <LiteRouterChatQuota connection={connection}
               events={events} summary={providerSummary} model={chatModel} running={running} /> : null}
           </div>
 

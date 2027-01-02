@@ -254,6 +254,54 @@ describe('task timeline', () => {
       expect(calls.find(call => call.command === 'core.startTask')?.payload).toMatchObject({ conversationId: chatId, workspacePath: '', preferredRouteHint: 'antigravity_native' })
     })
 
+    it('selects Antigravity before a project chat exists and creates it on the first send', async () => {
+      const chat = { id: chatId, workspacePath: workspace, title: 'Обычный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
+      window.localStorage.removeItem(`evohime.chat-isolation-mode.${workspace.toLowerCase()}`)
+      respond = command => {
+        if (command === 'shell.getState') return ok({ connection: 'connected', capabilities: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'] })
+        if (command === 'chat.create' || command === 'chat.saveSessionSettings') return ok(chat)
+        if (command === 'core.startTask') return ok({ accepted: true, queued: true, queueState: 'queued' })
+        if (command === 'chat.appendPrompt') {
+          const message = calls.at(-1)!.payload as { taskId: string; clientMessageId: string; prompt: string }
+          return ok({ ...chat, taskIds: [message.taskId], messages: [{ ...message, atMs: 2 }] })
+        }
+        if (command === 'chat.list') return ok([])
+        return ok({ selected: workspace, permissionMode: 'full', options: [] })
+      }
+      render(<TaskTimeline {...props} chatId={null} events={[]} />)
+      const nativeOption = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      await waitFor(() => expect((nativeOption as HTMLOptionElement).disabled).toBe(false))
+      await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Исполнитель задачи' }), 'antigravity_cli')
+      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask')).toBe(false)
+      await userEvent.type(await screen.findByLabelText('Задача'), 'Начни проектный чат')
+      await userEvent.click(screen.getByRole('button', { name: 'Запустить задачу' }))
+      await waitFor(() => expect(calls.some(call => call.command === 'chat.appendPrompt')).toBe(true))
+      expect(calls.filter(call => call.command === 'chat.create')).toEqual([{ command: 'chat.create', payload: { workspacePath: workspace } }])
+      const starts = calls.filter(call => call.command === 'core.startTask')
+      expect(starts).toHaveLength(1)
+      expect(starts[0]?.payload).toMatchObject({
+        conversationId: chatId, workspacePath: workspace, preferredRouteHint: 'antigravity_native',
+        model: 'gemini-4-carbon-medium', permissionMode: 'full', isolationMode: 'shared_workspace'
+      })
+      expect(starts[0]?.payload).not.toHaveProperty('provider')
+      expect(starts[0]?.payload).not.toHaveProperty('profileId')
+      expect(calls.findIndex(call => call.command === 'chat.create')).toBeLessThan(calls.findIndex(call => call.command === 'core.startTask'))
+    })
+
+    it.each([
+      { caps: ['ordinary_chat_turn_queue', 'ordinary_chat_native_owner_v2'], mode: 'ask', reason: 'режим доступа «Полный»' },
+      { caps: ['ordinary_chat_turn_queue'], mode: 'full', reason: 'Core не подтвердил native owner v2' }
+    ])('keeps a new project Antigravity selection unavailable: $reason', async ({ caps, mode, reason }) => {
+      respond = command => command === 'shell.getState'
+        ? ok({ connection: 'connected', capabilities: caps })
+        : command === 'chat.list' ? ok([]) : ok({ selected: workspace, permissionMode: mode, options: [] })
+      render(<TaskTimeline {...props} chatId={null} events={[]} />)
+      const option = await screen.findByRole('option', { name: /Antigravity CLI · Carbon \/ Medium/ })
+      await waitFor(() => expect(option.textContent).toContain(reason))
+      expect((option as HTMLOptionElement).disabled).toBe(true)
+      expect(calls.some(call => call.command === 'chat.create' || call.command === 'core.startTask' || call.command === 'core.setPermissionMode')).toBe(false)
+    })
+
     it('creates the ordinary project-free conversation as part of the first Antigravity send', async () => {
       const chat = { id: chatId, workspacePath: null, title: 'Обычный чат', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] }
       respond = command => {
