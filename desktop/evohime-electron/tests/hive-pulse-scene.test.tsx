@@ -810,6 +810,33 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(wide.agents.map(({ id, x, y }) => ({ id, x, y }))).toEqual(withoutDispatches.agents.map(({ id, x, y }) => ({ id, x, y })))
   })
 
+  it('fits eight idle sectors onto a compact, phase-safe overview', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: true, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 2, remodelSeed: 0
+    })
+    const city = world.cities[0]!
+    const modules = Array.from({ length: 8 }, (_, index) => ({
+      ...city.modules[0]!, id: `sector-module-${index}`, relativePath: `sector-${index}`,
+      sectorId: `sector-${index}`, sectorLabel: `Core ${index + 1}`
+    }))
+    const layout = buildPulseLayout({ ...world, activeDispatches: [],
+      cities: [{ ...city, sectors: [], modules }] }, true, true, true, 2.4, true)
+    const { primary } = layout
+    expect(primary.clusters).toHaveLength(8)
+    const sx = primary.orbitStretch!.x, sy = primary.orbitStretch!.y
+    const rings = new Set(primary.clusters.map(cluster =>
+      Math.round(Math.hypot(cluster.x / sx, cluster.y / sy))))
+    expect(rings.size).toBe(1)
+    const camera = fitPulseLayoutCamera(layout, 1640, 625, overviewSceneInsets(1640, 625), undefined, true, true)
+    expect(camera.zoom).toBeGreaterThan(.20)
+    const safe = pulseCitySafePlanetRadius(primary)
+    for (const cluster of primary.clusters) {
+      expect(safe).toBeGreaterThanOrEqual(cosmicDisplayPlanetRadius(cluster))
+      expect(stellarBodyRadius(primary.queenRadius)).toBeGreaterThan(planetBodyRadius(cosmicDisplayPlanetRadius(cluster)))
+    }
+  })
+
   it('sizes labelled planets by full multiline names and keeps the Queen largest', () => {
     const short = planetLabelGeometry('Core')
     const label = 'Governance and Quality Assurance'

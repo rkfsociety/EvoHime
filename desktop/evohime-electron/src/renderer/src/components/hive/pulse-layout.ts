@@ -673,62 +673,92 @@ export function buildPrimaryPulseLayout(
       ? Math.max(cosmicHomes.outerRadius, retainedCosmicAgentEnvelope(city, firstOrbit)) : homeRadius
     const planetAgentEnvelope = Math.max(actualAgentEnvelope,
       Number.isFinite(minimumPlanetAgentEnvelope) ? Math.max(0, minimumPlanetAgentEnvelope) : 0)
-    let previousOuter = planetAgentEnvelope + 36
-    let offset = 0
-    let layer = 0
-    while (offset < sortedGroups.length) {
-      // Bounded ring sizes keep large workspaces legible without one enormous
-      // circumference. The radius is derived from every pair of actual bounds.
-      const orbitCount = Math.min(3, Math.max(2, Math.ceil(sortedGroups.length / 4)))
-      const chunkSize = cosmicOrbits ? Math.max(2, Math.ceil(sortedGroups.length / orbitCount)) : Math.min(16, 8 + layer * 4)
-      const chunk = sortedGroups.slice(offset, offset + chunkSize)
-      const radii = chunk.map(blockRadius)
-      const maxRadius = Math.max(...radii, 32)
-      const step = Math.PI * 2 / chunk.length
-      let ringRadius = previousOuter + maxRadius + 60
-      for (let a = 0; a < radii.length; a += 1) {
-        for (let b = a + 1; b < radii.length; b += 1) {
-          const chord = 2 * Math.sin((b - a) * step / 2)
-          if (chord > 0) ringRadius = Math.max(ringRadius, (radii[a]! + radii[b]! + 60) / chord)
+    if (planetSafeRadius !== undefined && sortedGroups.length) {
+      // Pack real clearances directly instead of inflating every ring by the
+      // worst gap on a single pair. Compare a few deterministic ring counts.
+      const planets = sortedGroups.map(group => {
+        const cluster = {
+          ...toClusterNode(group, 0, 0, agentsByGroup.get(group.id) ?? [], 0),
+          radius: blockRadius(group), modulePattern: 'honeycomb' as const
         }
-      }
-      chunk.forEach((group, index) => {
-        const angle = -Math.PI / 2 + (index + (layer % 2) * 0.5) * step
-        const x = Math.cos(angle) * ringRadius * stretchX
-        const y = Math.sin(angle) * ringRadius * stretchY
-        cityClusters.push({
-          ...toClusterNode(group, Math.atan2(y, x), Math.hypot(x, y), agentsByGroup.get(group.id) ?? [], 0),
-          x, y, radius: radii[index]!, modulePattern: 'honeycomb'
-        })
+        return { cluster, extent: cosmicClusterClearanceExtent(cluster, cosmicDisplayPlanetRadius(cluster)) }
       })
-      previousOuter = ringRadius + maxRadius
-      offset += chunk.length
-      layer += 1
-    }
-    if (planetSafeRadius !== undefined && Number.isFinite(planetSafeRadius)) {
-      const extents = cityClusters.map(cluster => cosmicClusterClearanceExtent(cluster, cosmicDisplayPlanetRadius(cluster)))
-      const centers = cityClusters.map(cluster => ({ x: cluster.x / stretchX, y: cluster.y / stretchY }))
-      let scale = 1
-      for (let a = 0; a < centers.length; a += 1) {
-        for (let b = a + 1; b < centers.length; b += 1) {
-          const left = centers[a]!, right = centers[b]!
-          const radialGap = Math.abs(Math.hypot(left.x, left.y) - Math.hypot(right.x, right.y))
-          // Same-ring chord stays fixed; independent rings can align at any phase.
-          const minimum = (radialGap < 1e-5 ? Math.hypot(left.x - right.x, left.y - right.y) : radialGap) * Math.min(stretchX, stretchY)
-          if (minimum > 0) scale = Math.max(scale, (extents[a]! + extents[b]! + 12) / minimum,
-            (planetSafeRadius + 1) / (minimum * .30))
+      const minStretch = Math.min(stretchX, stretchY)
+      const capGap = (planetSafeRadius + 1) / .30
+      const gap = (a: number, b: number): number => Math.max(a + b + 12, capGap) / minStretch
+      const centerClearance = Math.max(queenRadius + 9, planetAgentEnvelope)
+      const minRingCount = Math.min(planets.length, planets.length > 8 || city.modules.length > 48 ? 2 : 1)
+      const maxRingCount = Math.min(3, planets.length)
+      let best: PulseClusterNode[] = []
+      let bestOuter = Infinity
+      for (let ringCount = minRingCount; ringCount <= maxRingCount; ringCount += 1) {
+        const candidate: PulseClusterNode[] = []
+        const completed: { radius: number; extent: number }[] = []
+        let outer = 0
+        const chunkSize = Math.ceil(planets.length / ringCount)
+        for (let offset = 0, layer = 0; offset < planets.length; offset += chunkSize, layer += 1) {
+          const chunk = planets.slice(offset, offset + chunkSize)
+          const step = 2 * Math.PI / chunk.length
+          const maxExtent = Math.max(...chunk.map(planet => planet.extent))
+          let radius = Math.max(
+            (centerClearance + maxExtent + 46) / minStretch,
+            (planetSafeRadius + 1) / (.42 * minStretch)
+          )
+          for (const previous of completed) {
+            radius = Math.max(radius, previous.radius + gap(previous.extent, maxExtent))
+          }
+          for (let i = 0; i < chunk.length; i += 1) {
+            for (let j = i + 1; j < chunk.length; j += 1) {
+              const chord = 2 * Math.sin((j - i) * step / 2)
+              if (chord > 0) radius = Math.max(radius, gap(chunk[i]!.extent, chunk[j]!.extent) / chord)
+            }
+          }
+          chunk.forEach(({ cluster }, index) => {
+            const slot = -Math.PI / 2 + (index + (layer % 2) * .5) * step
+            const x = Math.cos(slot) * radius * stretchX
+            const y = Math.sin(slot) * radius * stretchY
+            candidate.push({ ...cluster, x, y, angle: Math.atan2(y, x), orbitRadius: Math.hypot(x, y) })
+          })
+          completed.push({ radius, extent: maxExtent })
+          outer = Math.max(outer, radius * Math.max(stretchX, stretchY) + maxExtent)
+        }
+        if (outer < bestOuter) {
+          best = candidate
+          bestOuter = outer
         }
       }
-      for (let index = 0; index < centers.length; index += 1) {
-        const center = centers[index]!
-        const distance = Math.hypot(center.x, center.y) * Math.min(stretchX, stretchY)
-        if (distance > 0) scale = Math.max(scale, (Math.max(queenRadius + 9, planetAgentEnvelope) + extents[index]! + 46) / distance,
-          (planetSafeRadius + 1) / (distance * .42))
-      }
-      for (const cluster of cityClusters) {
-        cluster.x *= scale
-        cluster.y *= scale
-        cluster.orbitRadius *= scale
+      cityClusters.push(...best)
+    } else {
+      let previousOuter = planetAgentEnvelope + 36
+      let offset = 0
+      let layer = 0
+      while (offset < sortedGroups.length) {
+        // Bounded ring sizes keep large workspaces legible without one enormous
+        // circumference. The radius is derived from every pair of actual bounds.
+        const chunkSize = Math.min(16, 8 + layer * 4)
+        const chunk = sortedGroups.slice(offset, offset + chunkSize)
+        const radii = chunk.map(blockRadius)
+        const maxRadius = Math.max(...radii, 32)
+        const step = Math.PI * 2 / chunk.length
+        let ringRadius = previousOuter + maxRadius + 60
+        for (let a = 0; a < radii.length; a += 1) {
+          for (let b = a + 1; b < radii.length; b += 1) {
+            const chord = 2 * Math.sin((b - a) * step / 2)
+            if (chord > 0) ringRadius = Math.max(ringRadius, (radii[a]! + radii[b]! + 60) / chord)
+          }
+        }
+        chunk.forEach((group, index) => {
+          const angle = -Math.PI / 2 + (index + (layer % 2) * 0.5) * step
+          const x = Math.cos(angle) * ringRadius * stretchX
+          const y = Math.sin(angle) * ringRadius * stretchY
+          cityClusters.push({
+            ...toClusterNode(group, Math.atan2(y, x), Math.hypot(x, y), agentsByGroup.get(group.id) ?? [], 0),
+            x, y, radius: radii[index]!, modulePattern: 'honeycomb'
+          })
+        })
+        previousOuter = ringRadius + maxRadius
+        offset += chunk.length
+        layer += 1
       }
     }
     return { city, centerX: 0, centerY: 0, queenRadius, cityBlocks: true, orbitStretch: { x: stretchX, y: stretchY }, ...(cosmicHomes ? { agentOrbits: cosmicHomes.orbits } : {}), planetAgentEnvelope, ...(planetSafeRadius !== undefined ? { planetSafeRadius } : {}), agents: homes, clusters: cityClusters }

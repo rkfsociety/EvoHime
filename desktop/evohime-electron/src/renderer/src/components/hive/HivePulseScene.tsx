@@ -1271,10 +1271,32 @@ function drawOrbitLabels(
       if (!lines.length) continue
       const width = Math.max(...lines.map((line) => measurePlanetLabelWidth(ctx, line)))
       const height = lines.length * PLANET_LABEL_LINE_PX
-      // The complete centered rectangle fits inside the circular body. At a
-      // distant zoom the entire label scales down instead of losing any words.
+      // Keep the complete centered rectangle inside the circular body when readable.
       const textRadius = Math.hypot(width / 2 + 4, height / 2 + 2)
       const fit = Math.min(1, radius * .86 / Math.max(1, textRadius))
+      // Preserve a readable screen-space font at overview zoom. If the
+      // full name no longer fits inside its planet, place the full label by
+      // its real anchor rather than shrinking it to an unreadable speck.
+      if (fit < .92) {
+        const fullLines = wrapPulseLabel(fullSectorLabelText(cluster.label), maxTextWidth - 22,
+          value => measurePlanetLabelWidth(ctx, value))
+        const fullVariant: SceneLabelVariant = {
+          lines: fullLines,
+          detail: '',
+          fontSize: PLANET_LABEL_FONT_PX,
+          lineHeight: PLANET_LABEL_LINE_PX,
+          width: Math.max(...fullLines.map(value => measurePlanetLabelWidth(ctx, value))) + 22,
+          height: fullLines.length * PLANET_LABEL_LINE_PX + 6
+        }
+        labels.push({
+          candidate: { id: `planet:${cluster.id}`, anchor: { ...position, radius },
+            outward: { x: pose.x - city.centerX, y: pose.y - city.centerY },
+            priority: isSelected ? 9 : isHovered ? 8 : 5, variants: [fullVariant] },
+          variants: [fullVariant], color: districtTint(cluster.accentHue, 1), active,
+          opacity: selected?.kind === 'agent' && !cluster.accessAgentIds.includes(selected.id) ? .36 : 1
+        })
+        continue
+      }
       const box: LabelBox = {
         x: position.x - (width + 8) * fit / 2,
         y: position.y - (height + 4) * fit / 2,
@@ -1346,7 +1368,8 @@ function drawOrbitLabels(
     })
     ctx.restore()
   }
-  const budget = dense ? Math.max(8, Math.min(24, Math.floor(viewport.width * viewport.height / 18_000))) : 32
+  const planetLabelCount = labels.filter(label => label.candidate.id.startsWith('planet:')).length
+  const budget = Math.max(planetLabelCount, dense ? Math.max(8, Math.min(24, Math.floor(viewport.width * viewport.height / 18_000))) : 32)
   const placed = admitOrbitLabels(labels.map(label => label.candidate), viewport, reserved, previous, budget)
   const byId = new Map(labels.map(label => [label.candidate.id, label] as const))
   const next = new Map<string, OrbitLabelSlot>()
@@ -2234,15 +2257,16 @@ export function HivePulseScene({
           ctx.beginPath()
           ctx.ellipse(0, 0, radial * sx, radial * sy, 0, 0, Math.PI * 2)
           ctx.strokeStyle = color
-          ctx.lineWidth = 1.35
+          ctx.lineWidth = 1.35 / Math.max(cam.zoom, Number.EPSILON)
           ctx.stroke()
           if (dashed) {
             ctx.save()
-            ctx.setLineDash([3, 16])
-            ctx.lineDashOffset = animateActivity ? -(ambientTime / 1000) * 14 : 0
+            const inverseZoom = 1 / Math.max(cam.zoom, Number.EPSILON)
+            ctx.setLineDash([3 * inverseZoom, 16 * inverseZoom])
+            ctx.lineDashOffset = animateActivity ? -(ambientTime / 1000) * 14 * inverseZoom : 0
             ctx.strokeStyle = color
             ctx.globalAlpha *= 0.55
-            ctx.lineWidth = 1.8
+            ctx.lineWidth = 1.8 * inverseZoom
             ctx.stroke()
             ctx.restore()
           }
@@ -2275,7 +2299,7 @@ export function HivePulseScene({
         } else {
           for (const radial of orbitRadii(initial.agents)) strokeOrbit(radial, palette.accent + '4a')
         }
-        for (const radial of clusterOrbits) strokeOrbit(radial, palette.accent + '88', true)
+        for (const radial of clusterOrbits) strokeOrbit(radial, palette.accent + 'b0', true)
 
         // Астрометрические засечки на внешней орбите (ощущение высокоточной звёздной карты).
         if (maxOrbit > 0) {

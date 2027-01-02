@@ -2,6 +2,31 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "hive-windows-1421-readonly-survey-2027-01-02",
+      "date": "2027-01-02",
+      "platform": "Windows",
+      "version": "0.0.1421",
+      "model": "qwen/qwen4-35b",
+      "provider": "RouteMi",
+      "component": "hive",
+      "phase": "before",
+      "series": null,
+      "outcome": "success",
+      "metrics": {
+        "inputTokens": 876655,
+        "outputTokens": 20617,
+        "totalTokens": 897272,
+        "durationSeconds": 444,
+        "modelRequests": 39,
+        "toolCalls": 67
+      },
+      "source": "docs/runbook/eva-token-benchmark.md",
+      "note": {
+        "ru": "Реальный Survey локального проекта только для чтения: два исследователя и архитектор приняты, свежий scan подтверждён подписанным MCP, активных агентов 0. 38 ответов из 39 запросов; токены только по полученным ответам. Сработали ограничение занятого специалиста, бюджет вывода, 8 RPM и повторная проверка закрывающего тега карты. Не контролируемый A/B.",
+        "en": "Live read-only survey of a local project: two researchers and an architect accepted; fresh scan confirmed by signed MCP, zero active agents. 38 responses across 39 requests; tokens cover returned responses only. Specialist busy, output budget, 8 RPM and repeated closing-tag validation occurred. Not a controlled A/B."
+      }
+    },
+    {
       "id": "ordinary-windows-1420-greeting-2027-01-02",
       "date": "2027-01-02",
       "platform": "Windows",

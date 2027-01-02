@@ -1315,6 +1315,8 @@ impl SurveySynthesis {
     fn guidance(&self) -> &'static str {
         match self {
             Self::Ready => "",
+            Self::InvalidArtifact(error) if error == "missing blueprint closing tag" =>
+                "Предыдущий блок оборван. Не продолжай его и не повторяй исследование: верни заново один короткий полный JSON-блок по подтверждённым фактам. Объедини мелкие элементы в реальные крупные каталоги, убери пояснения и неподтверждённые связи, сохрани все обязательные поля и обязательно закончи </hive_city_blueprint>.",
             Self::InvalidArtifact(_) =>
                 "Исправь только структурный блок карты по уже подтверждённым фактам. Не начинай повторное изучение workspace. Если проверенный блок невозможно сформировать, сообщи причину.",
             Self::MissingEvidence =>
@@ -18875,6 +18877,10 @@ mod conversation_history_tests {
         assert!(SurveySynthesis::InvalidArtifact("missing".into())
             .missing()
             .is_some());
+        let truncated = SurveySynthesis::InvalidArtifact("missing blueprint closing tag".into());
+        assert!(truncated.missing().is_some());
+        assert!(truncated.guidance().contains("</hive_city_blueprint>"));
+        assert!(truncated.guidance().contains("Не продолжай"));
     }
 
     #[test]
