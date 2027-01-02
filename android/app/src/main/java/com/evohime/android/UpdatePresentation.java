@@ -42,7 +42,9 @@ final class UpdatePresentation {
             return english?"Allow installs from EvoHime in Android settings":message;
         if(message.startsWith("Завершите текущую работу перед установкой"))
             return english?"Finish current work before installation":message;
-        if(message.startsWith("Подготовка установки")||message.startsWith("Подтвердите установку")||message.startsWith("Обновление готово"))
+        if(message.startsWith("Обновление готово"))
+            return english?"APK verified · tap to install":"APK проверен · нажмите для установки";
+        if(message.startsWith("Подготовка установки")||message.startsWith("Подтвердите установку"))
             return english?"APK verified · Android will ask to install":"APK проверен · подтвердите установку Android";
         if(message.startsWith("Установка прервана")||message.startsWith("Установка из Евы не разрешена"))
             return english?"Installation needs attention. Tap to retry":"Нужно продолжить установку. Нажмите для повтора";
@@ -51,8 +53,9 @@ final class UpdatePresentation {
     static String bannerAccessibilityLabel(String status,boolean english){
         return bannerTitle(english)+(status.isEmpty()?"":", "+status);
     }
-    static boolean shouldInstallVerified(boolean available,String availableVersion,boolean verifiedFile,String verifiedVersion){
-        return available&&verifiedFile&&availableVersion!=null&&availableVersion.equals(verifiedVersion);
+    static boolean shouldInstallVerified(AndroidUpdate available,boolean verifiedFile,AndroidUpdate verified){
+        return verifiedFile&&available!=null&&verified!=null&&available.version.equals(verified.version)
+            &&available.size==verified.size&&available.digest.equals(verified.digest);
     }
     static int downloadPercent(String message){
         int marker=message.lastIndexOf(' ');

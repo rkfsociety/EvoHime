@@ -52,13 +52,20 @@ public final class UpdatePresentationTest {
         assertEquals("Failed to download or verify APK. Tap to retry",UpdatePresentation.bannerStatus("Не удалось загрузить или проверить APK. Повторите попытку.",true));
         assertEquals("Не удалось проверить обновления. Повторите попытку чуть позже.",UpdatePresentation.bannerStatus("Не удалось проверить обновления. Повторите попытку чуть позже.",false));
         assertEquals(100,UpdatePresentation.downloadPercent("Загрузка APK… 100%"));
+        assertEquals("APK проверен · нажмите для установки",UpdatePresentation.bannerStatus("Обновление готово к установке",false));
+        assertEquals("APK verified · tap to install",UpdatePresentation.bannerStatus("Обновление готово к установке",true));
+        assertEquals("Завершите текущую работу перед установкой.",UpdatePresentation.bannerStatus("Завершите текущую работу перед установкой.",false));
         assertEquals("Не удалось начать установку. Нажмите для повтора",UpdatePresentation.bannerStatus("Не удалось начать установку. Повторите попытку.",false));
         assertEquals("Failed to start installation. Tap to retry",UpdatePresentation.bannerStatus("Не удалось начать установку. Повторите попытку.",true));
     }
-    @Test public void verifiedDownloadUsesExistingInstallPathOnlyForMatchingAvailableRelease(){
-        assertTrue(UpdatePresentation.shouldInstallVerified(true,"0.0.256",true,"0.0.256"));
-        assertFalse(UpdatePresentation.shouldInstallVerified(false,"0.0.256",true,"0.0.256"));
-        assertFalse(UpdatePresentation.shouldInstallVerified(true,"0.0.257",true,"0.0.256"));
-        assertFalse(UpdatePresentation.shouldInstallVerified(true,"0.0.256",false,"0.0.256"));
+    @Test public void verifiedDownloadUsesExistingInstallPathOnlyForMatchingAvailableRelease() throws Exception{
+        String hash="sha256:"+String.join("",java.util.Collections.nCopies(64,"a"));
+        AndroidUpdate verified=new AndroidUpdate("0.0.256",123,hash,1,2);
+        assertTrue(UpdatePresentation.shouldInstallVerified(new AndroidUpdate("0.0.256",123,hash,3,4),true,verified));
+        assertFalse(UpdatePresentation.shouldInstallVerified(null,true,verified));
+        assertFalse(UpdatePresentation.shouldInstallVerified(new AndroidUpdate("0.0.257",123,hash),true,verified));
+        assertFalse(UpdatePresentation.shouldInstallVerified(verified,false,verified));
+        assertFalse(UpdatePresentation.shouldInstallVerified(new AndroidUpdate("0.0.256",124,hash),true,verified));
+        assertFalse(UpdatePresentation.shouldInstallVerified(new AndroidUpdate("0.0.256",123,"sha256:"+String.join("",java.util.Collections.nCopies(64,"b"))),true,verified));
     }
 }

@@ -32,6 +32,22 @@ public class AndroidUpdateChecksTest {
         assertNotSame(first,refreshed);assertEquals(2,calls.get());assertEquals(100100,refreshed.checkedAtMillis);
     }
 
+    @Test public void foregroundRefreshHonorsAbsenceThrottleAndFailureBackoff() throws Exception{
+        AndroidUpdateChecks checks=new AndroidUpdateChecks();AtomicLong now=new AtomicLong(1000);
+        assertFalse(checks.shouldRefreshOnForeground(0,60000));
+        AndroidUpdateChecks.Snapshot first=checks.check(false,now::get,()->100L,this::payload);
+        assertFalse(checks.shouldRefreshOnForeground(-1,62000));
+        assertFalse(checks.shouldRefreshOnForeground(62000,61000));
+        assertFalse(checks.shouldRefreshOnForeground(2000,61999));
+        assertTrue(checks.shouldRefreshOnForeground(2000,62000));
+        assertFalse(checks.shouldRefreshOnForeground(2000,first.nextAutomaticAt));
+        now.set(62000);checks.check(true,now::get,()->200L,this::payload);
+        assertFalse(checks.shouldRefreshOnForeground(1000,63000));
+        now.set(92000);checks.check(true,now::get,()->300L,()->{throw new IOException("fixture");});
+        assertFalse(checks.shouldRefreshOnForeground(1000,100000));
+        assertFalse(checks.shouldRefreshOnForeground(1000,140000));
+    }
+
     @Test public void manualRefreshIsBoundedButDoesNotWaitFifteenMinutes() throws Exception{
         AndroidUpdateChecks checks=new AndroidUpdateChecks();AtomicLong now=new AtomicLong(0);AtomicInteger calls=new AtomicInteger();
         AndroidUpdateChecks.Loader loader=()->{calls.incrementAndGet();return payload();};

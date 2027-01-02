@@ -12,6 +12,7 @@ final class AndroidUpdateChecks {
     static final long AUTOMATIC_INTERVAL_MS=15*60*1000L;
     static final long MANUAL_INTERVAL_MS=30*1000L;
     private static final long RETRY_BASE_MS=60*1000L;
+    private static final long FOREGROUND_REFRESH_AFTER_MS=60*1000L;
     private static final int MAX_FAILURES=5;
 
     interface Loader { Payload load() throws Exception; }
@@ -42,6 +43,16 @@ final class AndroidUpdateChecks {
         Snapshot snapshot=last;
         if(snapshot==null||!snapshot.successful()||elapsedNow<snapshot.completedElapsed||elapsedNow>=snapshot.nextAutomaticAt)return null;
         return snapshot;
+    }
+
+    /** Returning after a meaningful absence can refresh a successful cached check.
+     * Failed checks keep their automatic backoff; quick activity transitions do not fetch.
+     */
+    boolean shouldRefreshOnForeground(long pausedAt,long elapsedNow){
+        Snapshot snapshot=last;
+        return pausedAt>=0&&elapsedNow>=pausedAt&&elapsedNow-pausedAt>=FOREGROUND_REFRESH_AFTER_MS
+            &&snapshot!=null&&snapshot.successful()&&elapsedNow>=snapshot.nextManualAt
+            &&elapsedNow<snapshot.nextAutomaticAt;
     }
 
     // Holding this lock during the bounded network operation is deliberate:

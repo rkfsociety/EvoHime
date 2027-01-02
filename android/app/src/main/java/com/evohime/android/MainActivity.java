@@ -269,7 +269,7 @@ public final class MainActivity extends Activity {
     private android.widget.ProgressBar updateProgress;
     private String updateMessage="Проверка ещё не выполнена",updateChangeLog="";
     private long updateCheckedAt;
-    private long nextUpdateCheck;
+    private long nextUpdateCheck,lastUpdatePause=-1;
     private int updateInsetLeft,updateInsetTop,updateInsetRight;
     private final android.os.Handler updateHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateTick=this::pollUpdates;
@@ -4626,8 +4626,11 @@ public final class MainActivity extends Activity {
             else {updateMessage="Установка из Евы не разрешена.";renderUpdate();}
         }
         pollUpdates();
+        if(UPDATE_CHECKS.shouldRefreshOnForeground(lastUpdatePause,android.os.SystemClock.elapsedRealtime()))checkUpdates(true);
+        lastUpdatePause=-1;
     }
     @Override protected void onPause(){
+        lastUpdatePause=android.os.SystemClock.elapsedRealtime();
         rememberDraft();
         if(currentPage==0)deactivateChatInput();
         updateForeground=false;coreHandler.removeCallbacks(taskListTick);coreHandler.removeCallbacks(taskDetailTick);coreHandler.removeCallbacks(chatQuotaTick);updateHandler.removeCallbacks(updateTick);coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
@@ -6075,7 +6078,7 @@ public final class MainActivity extends Activity {
             asset=download.candidate;busy=true;updateMessage="Загрузка APK… "+download.percent+"%";renderUpdate();
         }else if(download.stage==AndroidUpdateDownload.Stage.READY){
             AndroidUpdateDownload.Snapshot ready=UPDATE_DOWNLOAD.takeReady();
-            if(ready!=null){asset=ready.candidate;verifiedUpdateFile=ready.file;verifiedMetadata=ready.candidate;busy=false;updateMessage="Обновление готово к установке";renderUpdate();if(!updateWorkActive())installVerifiedUpdate();}
+            if(ready!=null){asset=ready.candidate;verifiedUpdateFile=ready.file;verifiedMetadata=ready.candidate;busy=false;updateMessage="Обновление готово к установке";renderUpdate();installVerifiedUpdate();}
         }else if(download.stage==AndroidUpdateDownload.Stage.FAILED){
             AndroidUpdateDownload.Snapshot failed=UPDATE_DOWNLOAD.takeFailed();
             if(failed!=null&&AndroidUpdateDownload.isCurrentNewerCandidate(failed.candidate,asset,BuildConfig.VERSION_NAME)){
@@ -6130,7 +6133,8 @@ public final class MainActivity extends Activity {
                 if(snapshot.successful()){
                     AndroidUpdate metadata=snapshot.payload.metadata;
                     asset=metadata.isNewerThan(BuildConfig.VERSION_NAME)?metadata:null;
-                    updateMessage=asset==null?"Установлена последняя версия":"Доступно обновление";
+                    updateMessage=asset==null?"Установлена последняя версия":hasVerifiedUpdateForCurrentRelease()
+                        ?(updateWorkActive()?"Завершите текущую работу перед установкой.":"Обновление готово к установке"):"Доступно обновление";
                     updateChangeLog=snapshot.payload.notes;
                     updateCheckedAt=snapshot.checkedAtMillis;
                     renderUpdate();
@@ -6142,11 +6146,14 @@ public final class MainActivity extends Activity {
         },"eva-release-check").start();
     }
     private boolean updateWorkActive(){return anyChatWork()||githubAccountBusy||!deletingChats.isEmpty();}
+    private boolean hasVerifiedUpdateForCurrentRelease(){
+        return UpdatePresentation.shouldInstallVerified(asset,verifiedUpdateFile!=null&&verifiedUpdateFile.isFile(),verifiedMetadata);
+    }
     private void updatePrimaryAction(){
         if(busy||updateInstalling||updatePermissionPending)return;
         AndroidUpdateDownload.Snapshot inFlight=UPDATE_DOWNLOAD.snapshot();
         if(inFlight.stage==AndroidUpdateDownload.Stage.DOWNLOADING){busy=true;updateMessage="Загрузка APK… "+inFlight.percent+"%";renderUpdate();return;}
-        if(verifiedUpdateFile!=null&&verifiedMetadata!=null&&UpdatePresentation.shouldInstallVerified(asset!=null,asset==null?null:asset.version,true,verifiedMetadata.version)){
+        if(hasVerifiedUpdateForCurrentRelease()){
             installVerifiedUpdate();return;
         }
         if(asset==null){checkUpdates();return;}
